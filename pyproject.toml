@@ -6,7 +6,14 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "sairam0424" }]
-dependencies = []
+dependencies = [
+    "typer>=0.29,<0.30",
+]
+
+[project.scripts]
+yakiire = "yakiire.cli:main"
+yk = "yakiire.cli:main"
+yakiire-hook = "yakiire.telemetry.hook:main"
 
 [dependency-groups]
 dev = [
