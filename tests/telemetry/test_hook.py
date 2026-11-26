@@ -1,0 +1,501 @@
+"""The emitter's projection and its failure behaviour (S05 T1 golden and failure injection)."""
+
+import json
+import os
+import stat
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.core.redact_helpers import github_token, survivors
+from yakiire.telemetry import hook, privacy
+
+NOW_MS = 1_795_687_203_600  # 2026-11-26T10:00:03.600Z
+ENVELOPE_ID = "01JD0000000000000000000001"
+SHA = "a" * 64
+SESSION = "391f3fdd-ec91-41a6-9d59-be5834a03a5c"
+PROMPT = "297d0420-186a-4a8c-b1ad-9c1a72006e91"
+TOOL_USE = "toolu_bdrk_01YWvH4NCejbEBkLmBAgHesf"
+
+
+def context(**overrides: Any) -> hook.EmitterContext:
+    values: dict[str, Any] = {
+        "agent": "claude-code",
+        "user_ref": "ur-1",
+        "now_ms": NOW_MS,
+        "envelope_id": ENVELOPE_ID,
+        "installed": {"probe-skill": {"version": "1.2.0", "sha256": SHA}},
+    }
+    values.update(overrides)
+    return hook.EmitterContext(**values)
+
+
+PRE_TOOL_USE: dict[str, Any] = {
+    "session_id": SESSION,
+    "prompt_id": PROMPT,
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Skill",
+    "tool_input": {"skill": "probe-skill"},
+    "tool_use_id": TOOL_USE,
+    "cwd": "/Users/someone/project",
+    "transcript_path": "/Users/someone/.claude/projects/p/s.jsonl",
+    "permission_mode": "default",
+    "effort": "high",
+}
+
+# S05 section 6, T1: the exact line the spec expects for the payload above.
+T1_LINE = (
+    '{"schema":1,"envelope_id":"01JD0000000000000000000001",'
+    '"emitted_at":"2026-11-26T10:00:03.600Z","agent":"claude-code","event":"skill.agent_chosen",'
+    f'"session_id":"{SESSION}","prompt_id":"{PROMPT}","tool_use_id":"{TOOL_USE}",'
+    f'"skill":"probe-skill","skill_version":"1.2.0","skill_sha256":"{SHA}",'
+    '"has_args":false,"args_len":0,"user_ref":"ur-1","is_eval":false}\n'
+)
+
+
+def project(payload: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    envelope = hook.build_envelope(payload, context(**overrides))
+    assert envelope is not None
+    return dict(envelope)
+
+
+# --- the golden ---------------------------------------------------------------------------------
+
+
+def test_t1_golden_projection_is_byte_exact() -> None:
+    envelope = hook.build_envelope(PRE_TOOL_USE, context())
+    assert envelope is not None
+    assert hook.serialize(envelope) == T1_LINE.encode()
+
+
+def test_t1_typed_variant_never_carries_the_text() -> None:
+    typed = {
+        "session_id": SESSION,
+        "prompt_id": PROMPT,
+        "hook_event_name": "UserPromptExpansion",
+        "expansion_type": "slash_command",
+        "command_name": "probe-skill",
+        "command_args": "my secret CANARY-1",
+        "command_source": "projectSettings",
+        "prompt": "/probe-skill my secret CANARY-1",
+    }
+    envelope = project(typed)
+    assert envelope["event"] == "skill.user_typed"
+    assert envelope["has_args"] is True
+    assert envelope["args_len"] == 18
+    assert envelope["command_source"] == "projectSettings"
+    assert envelope["expansion_type"] == "slash_command"
+    line = hook.serialize(envelope)
+    assert line is not None
+    assert b"CANARY-1" not in line
+
+
+# --- the event mapping --------------------------------------------------------------------------
+
+
+def test_post_tool_use_is_skill_loaded_with_success_and_duration() -> None:
+    payload = {
+        **PRE_TOOL_USE,
+        "hook_event_name": "PostToolUse",
+        "tool_response": {"success": True, "commandName": "probe-skill"},
+        "duration_ms": 5,
+    }
+    envelope = project(payload)
+    assert envelope["event"] == "skill.loaded"
+    assert envelope["success"] is True
+    assert envelope["duration_ms"] == 5
+    assert "commandName" not in json.dumps(envelope)
+
+
+def test_post_tool_use_failure_is_skill_load_failed() -> None:
+    envelope = project({**PRE_TOOL_USE, "hook_event_name": "PostToolUseFailure"})
+    assert envelope["event"] == "skill.load_failed"
+
+
+def test_other_tools_only_become_tool_called_before_use() -> None:
+    bash = {**PRE_TOOL_USE, "tool_name": "Bash", "tool_input": {"command": "rm -rf /"}}
+    envelope = project(bash)
+    assert envelope["event"] == "tool.called"
+    assert envelope["tool_name"] == "Bash"
+    assert "skill" not in envelope
+    assert "rm -rf" not in json.dumps(envelope)
+    assert hook.build_envelope({**bash, "hook_event_name": "PostToolUse"}, context()) is None
+    assert hook.build_envelope({**bash, "hook_event_name": "PostToolUseFailure"}, context()) is None
+
+
+def test_a_skill_call_never_becomes_tool_called_even_with_all_tools_installed() -> None:
+    """With --all-tools both PreToolUse groups match; the mapping must not depend on that."""
+    assert project(PRE_TOOL_USE)["event"] == "skill.agent_chosen"
+
+
+def test_mcp_server_name_is_kept_as_a_safe_name() -> None:
+    mcp = {**PRE_TOOL_USE, "tool_name": "mcp__x__y", "mcp_server": {"name": "my-server"}}
+    assert project(mcp)["mcp_server"] == "my-server"
+    odd = {**mcp, "mcp_server": {"name": "bad name; drop"}}
+    assert str(project(odd)["mcp_server"]).startswith("invalid:")
+
+
+def test_mcp_prompt_expansions_are_dropped() -> None:
+    payload = {
+        "session_id": SESSION,
+        "hook_event_name": "UserPromptExpansion",
+        "expansion_type": "mcp_prompt",
+    }
+    assert hook.build_envelope(payload, context()) is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "event", "extra"),
+    [
+        (
+            {"hook_event_name": "SessionStart", "source": "resume", "model": "claude-sonnet-5-5"},
+            "session.started",
+            {"source": "resume", "model": "claude-sonnet-5-5"},
+        ),
+        (
+            {"hook_event_name": "SessionEnd", "reason": "clear"},
+            "session.ended",
+            {"reason": "clear"},
+        ),
+        (
+            {"hook_event_name": "SubagentStart", "agent_id": "agent-1", "agent_type": "Explore"},
+            "subagent.started",
+            {"agent_id": "agent-1", "agent_type": "Explore"},
+        ),
+        (
+            {"hook_event_name": "SubagentStop", "agent_id": "agent-1", "agent_type": "Explore"},
+            "subagent.stopped",
+            {"agent_id": "agent-1", "agent_type": "Explore"},
+        ),
+        (
+            {
+                "hook_event_name": "PreSkillShellCommand",
+                "command_name": "probe-skill",
+                "command_source": "plugin",
+                "invoked_by": "user",
+                "tool_use_id": "toolu_1",
+            },
+            "skill.shell_injected",
+            {
+                "skill": "probe-skill",
+                "command_source": "plugin",
+                "invoked_by": "user",
+                "tool_use_id": "toolu_1",
+            },
+        ),
+    ],
+)
+def test_session_subagent_and_shell_events(
+    payload: dict[str, Any], event: str, extra: dict[str, Any]
+) -> None:
+    envelope = project({"session_id": SESSION, **payload})
+    assert envelope["event"] == event
+    for key, value in extra.items():
+        assert envelope[key] == value
+
+
+def test_unknown_events_and_missing_sessions_are_skipped() -> None:
+    assert (
+        hook.build_envelope({"session_id": SESSION, "hook_event_name": "Notification"}, context())
+        is None
+    )
+    assert hook.build_envelope({"hook_event_name": "SessionStart"}, context()) is None
+    assert (
+        hook.build_envelope(
+            {"session_id": "has space", "hook_event_name": "SessionStart"}, context()
+        )
+        is None
+    )
+    assert hook.build_envelope({}, context()) is None
+
+
+def test_an_unlisted_invoker_is_dropped() -> None:
+    payload = {
+        "session_id": SESSION,
+        "hook_event_name": "PreSkillShellCommand",
+        "command_name": "s",
+        "invoked_by": "some free text",
+    }
+    assert "invoked_by" not in project(payload)
+
+
+# --- names, versions, flags -----------------------------------------------------------------------
+
+
+def test_a_hostile_skill_name_is_hashed() -> None:
+    bad = {**PRE_TOOL_USE, "tool_input": {"skill": "x y; rm"}}
+    assert str(project(bad)["skill"]).startswith("invalid:")
+
+
+def test_installed_stamp_adds_version_and_hash_only_when_known_and_valid() -> None:
+    unknown = {**PRE_TOOL_USE, "tool_input": {"skill": "other-skill"}}
+    assert "skill_version" not in project(unknown)
+    bad_sha = {"probe-skill": {"version": "1.2.0", "sha256": "not-a-hash"}}
+    envelope = project(PRE_TOOL_USE, installed=bad_sha)
+    assert envelope["skill_version"] == "1.2.0"
+    assert "skill_sha256" not in envelope
+
+
+def test_team_is_included_when_set() -> None:
+    assert project(PRE_TOOL_USE, team="platform")["team"] == "platform"
+
+
+def test_args_are_measured_never_stored() -> None:
+    with_args = {
+        **PRE_TOOL_USE,
+        "tool_input": {"skill": "probe-skill", "args": "ssh key pass phrase"},
+    }
+    envelope = project(with_args)
+    assert envelope["has_args"] is True
+    assert envelope["args_len"] == len("ssh key pass phrase")
+    line = hook.serialize(envelope)
+    assert line is not None
+    assert b"pass phrase" not in line
+
+
+def test_empty_args_do_not_count() -> None:
+    empty = {**PRE_TOOL_USE, "tool_input": {"skill": "probe-skill", "args": ""}}
+    envelope = project(empty)
+    assert envelope["has_args"] is True  # the key is present, as the spec says
+    assert envelope["args_len"] == 0
+
+
+def test_envelope_keys_follow_the_allowlist_order() -> None:
+    keys = list(project(PRE_TOOL_USE))
+    assert keys == [k for k in privacy.ENVELOPE_FIELDS if k in keys]
+
+
+def test_the_largest_envelope_stays_under_the_cap() -> None:
+    name = "p" * 64 + ":" + "s" * 64
+    payload = {
+        **PRE_TOOL_USE,
+        "tool_input": {"skill": name},
+        "session_id": "s" * 64,
+        "prompt_id": "p" * 64,
+        "agent_id": "a" * 64,
+        "tool_use_id": "t" * 96,
+        "tool_response": {"success": True},
+        "duration_ms": 10**9,
+        "hook_event_name": "PostToolUse",
+    }
+    line = hook.serialize(project(payload, team="t" * 64, user_ref="u" * 64))
+    assert line is not None
+    assert len(line) <= privacy.MAX_ENVELOPE_BYTES
+
+
+def test_an_oversized_envelope_is_refused() -> None:
+    assert hook.serialize({"x": "y" * 5000}) is None
+
+
+# --- eval traffic ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cwd", "expected"),
+    [
+        ("/private/tmp/e-abc123/work", True),
+        ("/tmp/e-abc123", True),
+        ("/tmp/e-abc123/deep/dir", True),
+        ("/tmp/e-/x", False),  # an empty run id is not an eval directory
+        ("/tmp/e-", False),
+        ("/tmp/elsewhere", False),
+        ("/Users/someone/project", False),
+        (None, False),
+        (42, False),
+    ],
+)
+def test_eval_traffic_by_working_directory(cwd: object, expected: bool) -> None:
+    assert hook.is_eval_traffic(cwd, {}) is expected
+
+
+def test_eval_traffic_by_environment() -> None:
+    assert hook.is_eval_traffic("/work", {"YAKIIRE_EVAL": "1"})
+    assert hook.is_eval_traffic("/work", {"EVAL_YAKIIRE": "1"})
+    assert not hook.is_eval_traffic("/work", {"YAKIIRE_EVAL": "0", "PATH": "/bin"})
+
+
+# --- ids and time ------------------------------------------------------------
+
+
+def test_time_format_matches_the_core_clock() -> None:
+    assert hook.format_utc_ms(NOW_MS) == "2026-11-26T10:00:03.600Z"
+    assert hook.format_utc_ms(7) == "1970-01-01T00:00:00.007Z"
+
+
+def test_envelope_ids_are_valid_distinct_ulids() -> None:
+    from yakiire.core.ids import is_ulid, ulid_timestamp_ms
+
+    made = {hook.new_envelope_id(NOW_MS) for _ in range(200)}
+    assert len(made) == 200
+    assert all(is_ulid(v) and ulid_timestamp_ms(v) == NOW_MS for v in made)
+
+
+# --- run(): the whole path and its failure behaviour ----------------------------------------
+
+
+def make_home(tmp_path: Path, *, enabled: bool = True, team: str | None = None) -> Path:
+    home = tmp_path / "home"
+    (home / "telemetry" / "spool").mkdir(parents=True)
+    identity = {"schema": 1, "user_ref": "ur-" + "0" * 32, "team": team, "enabled": enabled}
+    (home / "telemetry" / "identity.json").write_text(json.dumps(identity))
+    return home
+
+
+def spooled(home: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for path in sorted((home / "telemetry" / "spool").glob("*.jsonl")):
+        rows.extend(json.loads(line) for line in path.read_text().splitlines())
+    return rows
+
+
+def emit(home: Path, payload: object, environ: dict[str, str] | None = None) -> int:
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    return hook.run(raw, str(home), environ=environ or {}, now_ms=NOW_MS)
+
+
+def test_a_normal_event_is_spooled_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    home = make_home(tmp_path)
+    assert emit(home, PRE_TOOL_USE) == 0
+    [row] = spooled(home)
+    assert row["event"] == "skill.agent_chosen"
+    assert row["user_ref"] == "ur-" + "0" * 32
+    assert row["is_eval"] is False
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
+def test_the_team_from_identity_is_stamped(tmp_path: Path) -> None:
+    home = make_home(tmp_path, team="platform")
+    emit(home, PRE_TOOL_USE)
+    assert spooled(home)[0]["team"] == "platform"
+
+
+def test_installed_skills_file_adds_the_version(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    (home / "state").mkdir()
+    (home / "state" / "installed-skills.json").write_text(
+        json.dumps({"schema": 1, "skills": {"probe-skill": {"version": "2.0.0", "sha256": SHA}}})
+    )
+    emit(home, PRE_TOOL_USE)
+    row = spooled(home)[0]
+    assert row["skill_version"] == "2.0.0"
+    assert row["skill_sha256"] == SHA
+
+
+def test_a_broken_installed_skills_file_does_not_stop_the_event(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    (home / "state").mkdir()
+    (home / "state" / "installed-skills.json").write_text("{not json")
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert "skill_version" not in spooled(home)[0]
+
+
+def test_bad_json_writes_a_content_free_error_and_no_event(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    assert emit(home, b"{") == 0
+    assert spooled(home) == []
+    lines = (home / "telemetry" / "emitter-errors.jsonl").read_text().splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0]) == {"ts": "2026-11-26T10:00:03.600Z", "err": "bad_json"}
+
+
+@pytest.mark.parametrize("raw", [b"[]", b"5", b'"text"', b"null", b""])
+def test_json_that_is_not_an_object_is_bad_json(tmp_path: Path, raw: bytes) -> None:
+    home = make_home(tmp_path)
+    assert emit(home, raw) == 0
+    assert spooled(home) == []
+    assert (home / "telemetry" / "emitter-errors.jsonl").exists()
+
+
+def test_an_oversized_payload_is_refused_without_parsing(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    assert emit(home, b" " * (hook.MAX_STDIN_BYTES + 1)) == 0
+    assert spooled(home) == []
+
+
+@pytest.mark.parametrize("environ", [{"DO_NOT_TRACK": "1"}, {"YAKIIRE_TELEMETRY": "off"}])
+def test_opt_out_writes_nothing_at_all(tmp_path: Path, environ: dict[str, str]) -> None:
+    home = make_home(tmp_path)
+    assert emit(home, PRE_TOOL_USE, environ) == 0
+    assert spooled(home) == []
+    assert not (home / "telemetry" / "emitter-errors.jsonl").exists()
+    assert not (home / "telemetry" / "dropped.count").exists()
+
+
+def test_do_not_track_other_than_1_does_not_opt_out(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    emit(home, PRE_TOOL_USE, {"DO_NOT_TRACK": "0"})
+    assert len(spooled(home)) == 1
+
+
+def test_consent_off_or_missing_identity_writes_nothing(tmp_path: Path) -> None:
+    off = make_home(tmp_path / "a", enabled=False)
+    assert emit(off, PRE_TOOL_USE) == 0
+    assert spooled(off) == []
+    nowhere = tmp_path / "b"
+    assert emit(nowhere, PRE_TOOL_USE) == 0
+    assert not nowhere.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_an_unwritable_spool_still_returns_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = make_home(tmp_path)
+    spool_dir = home / "telemetry" / "spool"
+    spool_dir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert emit(home, PRE_TOOL_USE) == 0
+    finally:
+        spool_dir.chmod(stat.S_IRWXU)
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
+def test_double_fire_makes_two_envelopes_with_distinct_ids(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    emit(home, PRE_TOOL_USE)
+    emit(home, PRE_TOOL_USE)
+    first, second = spooled(home)
+    assert first["envelope_id"] != second["envelope_id"]
+    assert first["tool_use_id"] == second["tool_use_id"]
+
+
+def test_a_secret_in_any_text_field_never_reaches_the_spool(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    secret = github_token()
+    payload = {
+        **PRE_TOOL_USE,
+        "prompt": f"use {secret}",
+        "last_assistant_message": secret,
+        "compact_summary": secret,
+        "error": secret,
+        "tool_input": {"skill": "probe-skill", "args": secret, "file_path": f"/x/{secret}"},
+        "tool_response": {"success": True, "output": secret},
+    }
+    emit(home, payload)
+    text = "".join(path.read_text() for path in home.rglob("*") if path.is_file())
+    assert survivors(secret, text) == []
+
+
+def test_the_agent_is_stamped_from_the_flag(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    hook.run(
+        json.dumps(PRE_TOOL_USE).encode(), str(home), agent="claude-code", environ={}, now_ms=NOW_MS
+    )
+    assert spooled(home)[0]["agent"] == "claude-code"
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--agent", "claude-code"], "claude-code"),
+        (["--agent=codex"], "codex"),
+        (["--agent", "bad agent"], "claude-code"),
+        (["--agent"], "claude-code"),
+        ([], "claude-code"),
+    ],
+)
+def test_agent_flag_parsing(args: list[str], expected: str) -> None:
+    assert hook._agent_from_args(args) == expected

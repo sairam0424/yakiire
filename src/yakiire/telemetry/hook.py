@@ -1,0 +1,297 @@
+"""The hook emitter `yakiire-hook` (S05 5.2): read one Claude Code hook payload, spool a safe line.
+
+It runs in a fresh process for every hook event, so it has three hard rules:
+
+* it never blocks or fails the agent: nothing on stdout, exit status 0, whatever goes wrong;
+* it never copies free text: every field of the envelope comes from an allowlist and is either a
+  validated token or a number (prompt text, tool input, file paths and the working directory are
+  read for decisions and then dropped);
+* it stays cheap: standard library only, no regular expressions, no `yakiire.core` import, so a
+  cold start stays well inside the 80 ms budget of KU-S05-4.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from typing import TYPE_CHECKING
+
+from yakiire.telemetry import privacy, spool
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+DEFAULT_AGENT = "claude-code"
+MAX_STDIN_BYTES = 1 << 20
+SCHEMA = 1
+_ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_INVOKERS = frozenset({"user", "claude", "other"})
+_EVAL_CWD_PREFIXES = ("/tmp/e-", "/private/tmp/e-")
+
+#: hook event -> canonical event, for events that need no further look at the payload
+_SIMPLE_EVENTS = {
+    "SessionStart": "session.started",
+    "SessionEnd": "session.ended",
+    "PreSkillShellCommand": "skill.shell_injected",
+    "SubagentStart": "subagent.started",
+    "SubagentStop": "subagent.stopped",
+}
+
+
+class EmitterContext:
+    """Everything the projection needs besides the payload; passed in so tests are exact."""
+
+    __slots__ = ("agent", "envelope_id", "installed", "is_eval", "now_ms", "team", "user_ref")
+
+    def __init__(
+        self,
+        *,
+        agent: str,
+        user_ref: str,
+        now_ms: int,
+        envelope_id: str,
+        team: str | None = None,
+        installed: Mapping[str, object] | None = None,
+        is_eval: bool = False,
+    ) -> None:
+        self.agent = agent
+        self.user_ref = user_ref
+        self.now_ms = now_ms
+        self.envelope_id = envelope_id
+        self.team = team
+        self.installed = installed if installed is not None else {}
+        self.is_eval = is_eval
+
+
+def format_utc_ms(ms: int) -> str:
+    """`2026-11-26T10:00:03.600Z`: the same format as `yakiire.core.clock`, kept local."""
+    return f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(ms // 1000))}.{ms % 1000:03d}Z"
+
+
+def new_envelope_id(now_ms: int) -> str:
+    """A ULID for the envelope: 48 bits of time, 80 random bits, Crockford base32."""
+    value = (now_ms << 80) | int.from_bytes(os.urandom(10), "big")
+    chars = []
+    for _ in range(26):
+        chars.append(_ULID_ALPHABET[value & 31])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+def is_eval_traffic(cwd: object, environ: Mapping[str, str]) -> bool:
+    """D-S05-16: sessions run by our own evals are tagged so no measure counts them."""
+    if environ.get("YAKIIRE_EVAL") == "1" or any(key.startswith("EVAL_") for key in environ):
+        return True
+    if isinstance(cwd, str):
+        for prefix in _EVAL_CWD_PREFIXES:
+            if cwd.startswith(prefix) and len(cwd) > len(prefix) and cwd[len(prefix)] != "/":
+                return True
+    return False
+
+
+def event_for(payload: Mapping[str, object]) -> str | None:
+    """Map a hook payload to the canonical event name, or None to ignore it."""
+    name = payload.get("hook_event_name")
+    tool = payload.get("tool_name")
+    if name == "PreToolUse":
+        return "skill.agent_chosen" if tool == "Skill" else "tool.called"
+    if name == "PostToolUse":
+        return "skill.loaded" if tool == "Skill" else None
+    if name == "PostToolUseFailure":
+        return "skill.load_failed" if tool == "Skill" else None
+    if name == "UserPromptExpansion":
+        return "skill.user_typed" if payload.get("expansion_type") == "slash_command" else None
+    return _SIMPLE_EVENTS.get(name) if isinstance(name, str) else None
+
+
+def _as_dict(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def _skill_name(event: str, payload: Mapping[str, object]) -> str | None:
+    if event in ("skill.agent_chosen", "skill.loaded", "skill.load_failed"):
+        return privacy.safe_name(_as_dict(payload.get("tool_input")).get("skill"))
+    if event in ("skill.user_typed", "skill.shell_injected"):
+        return privacy.safe_name(payload.get("command_name"))
+    return None
+
+
+def build_envelope(payload: Mapping[str, object], ctx: EmitterContext) -> dict[str, object] | None:
+    """Project a payload onto the HookEnvelope allowlist (S05 4.2). Returns None to skip."""
+    event = event_for(payload)
+    session_id = privacy.clean_token(payload.get("session_id"), 64)
+    if event is None or session_id is None:
+        return None
+    tool_input = _as_dict(payload.get("tool_input"))
+    command_args = payload.get("command_args")
+    args = tool_input.get("args") or command_args
+    fields: dict[str, object] = {
+        "schema": SCHEMA,
+        "envelope_id": ctx.envelope_id,
+        "emitted_at": format_utc_ms(ctx.now_ms),
+        "agent": ctx.agent,
+        "event": event,
+        "session_id": session_id,
+        "has_args": "args" in tool_input or bool(command_args),
+        "args_len": len(args) if isinstance(args, str) else 0,
+        "user_ref": ctx.user_ref,
+        "is_eval": ctx.is_eval,
+    }
+    for key, size in (("prompt_id", 64), ("agent_id", 64), ("tool_use_id", 96)):
+        token = privacy.clean_token(payload.get(key), size)
+        if token is not None:
+            fields[key] = token
+    skill = _skill_name(event, payload)
+    if skill is not None:
+        fields["skill"] = skill
+        stamp = _as_dict(ctx.installed.get(skill))
+        version = privacy.clean_token(stamp.get("version"), 64)
+        if version is not None:
+            fields["skill_version"] = version
+        if privacy.is_sha256_hex(stamp.get("sha256")):
+            fields["skill_sha256"] = stamp["sha256"]
+    if event == "skill.user_typed":
+        fields["expansion_type"] = "slash_command"
+    if event in ("skill.user_typed", "skill.shell_injected"):
+        source = privacy.clean_token(payload.get("command_source"), 32)
+        if source is not None:
+            fields["command_source"] = source
+    if event == "skill.shell_injected" and payload.get("invoked_by") in _INVOKERS:
+        fields["invoked_by"] = payload["invoked_by"]
+    response = _as_dict(payload.get("tool_response"))
+    if event in ("skill.loaded", "skill.load_failed") and isinstance(response.get("success"), bool):
+        fields["success"] = response["success"]
+    duration = payload.get("duration_ms")
+    if isinstance(duration, int) and not isinstance(duration, bool) and duration >= 0:
+        fields["duration_ms"] = duration
+    if event == "tool.called":
+        tool_name = privacy.clean_token(payload.get("tool_name"), 64)
+        if tool_name is not None:
+            fields["tool_name"] = tool_name
+        server = payload.get("mcp_server")
+        server_name = _as_dict(server).get("name") if isinstance(server, dict) else server
+        if isinstance(server_name, str):
+            fields["mcp_server"] = privacy.safe_name(server_name)
+    for key, event_name, size in (
+        ("source", "session.started", 32),
+        ("model", "session.started", 128),
+        ("reason", "session.ended", 64),
+        ("agent_type", "subagent.started", 64),
+    ):
+        if event == event_name or (key == "agent_type" and event == "subagent.stopped"):
+            token = privacy.clean_token(payload.get(key), size)
+            if token is not None:
+                fields[key] = token
+    if ctx.team is not None:
+        fields["team"] = ctx.team
+    return {key: fields[key] for key in privacy.ENVELOPE_FIELDS if key in fields}
+
+
+def serialize(envelope: Mapping[str, object]) -> bytes | None:
+    """One compact JSONL line, or None when it would exceed the 4096-byte cap."""
+    line = json.dumps(envelope, separators=(",", ":")).encode("utf-8") + b"\n"
+    return line if len(line) <= privacy.MAX_ENVELOPE_BYTES else None
+
+
+def _read_json(path: str) -> dict[str, object]:
+    with open(path, "rb") as handle:
+        return _as_dict(json.loads(handle.read()))
+
+
+def _note_error(telemetry_dir: str, now_ms: int, kind: str) -> None:
+    """A content-free line: when and what kind of failure, never any of the payload."""
+    line = json.dumps({"ts": format_utc_ms(now_ms), "err": kind}, separators=(",", ":")) + "\n"
+    spool.append_bytes(os.path.join(telemetry_dir, "emitter-errors.jsonl"), line.encode("ascii"))
+
+
+def _run(raw: bytes, home: str, agent: str, environ: Mapping[str, str], now_ms: int | None) -> None:
+    if environ.get("DO_NOT_TRACK") == "1" or environ.get("YAKIIRE_TELEMETRY") == "off":
+        return
+    telemetry_dir = os.path.join(home, "telemetry")
+    identity = _read_json(os.path.join(telemetry_dir, "identity.json"))
+    user_ref = privacy.clean_token(identity.get("user_ref"), 64)
+    if identity.get("enabled") is not True or user_ref is None:
+        return
+    now = int(time.time() * 1000) if now_ms is None else now_ms
+    try:
+        parsed = json.loads(raw) if len(raw) <= MAX_STDIN_BYTES else None
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        _note_error(telemetry_dir, now, "bad_json")
+        return
+    installed: Mapping[str, object] = {}
+    try:
+        installed = _as_dict(
+            _read_json(os.path.join(home, "state", "installed-skills.json")).get("skills")
+        )
+    except (OSError, ValueError):
+        installed = {}
+    team = privacy.clean_token(identity.get("team"), 64)
+    ctx = EmitterContext(
+        agent=agent,
+        user_ref=user_ref,
+        now_ms=now,
+        envelope_id=new_envelope_id(now),
+        team=team,
+        installed=installed,
+        is_eval=is_eval_traffic(parsed.get("cwd"), environ),
+    )
+    envelope = build_envelope(parsed, ctx)
+    if envelope is None:
+        return
+    line = serialize(envelope)
+    if line is None:
+        _note_error(telemetry_dir, now, "too_big")
+        return
+    spool.append_line(
+        os.path.join(telemetry_dir, "spool"),
+        now,
+        line,
+        os.path.join(telemetry_dir, "dropped.count"),
+    )
+
+
+def run(
+    raw: bytes,
+    home: str,
+    agent: str = DEFAULT_AGENT,
+    environ: Mapping[str, str] | None = None,
+    now_ms: int | None = None,
+) -> int:
+    """Emit one event. Always returns 0 and prints nothing, whatever happens."""
+    try:
+        _run(raw, home, agent, os.environ if environ is None else environ, now_ms)
+    except BaseException:  # the agent must never see a failure from telemetry
+        return 0
+    return 0
+
+
+def _agent_from_args(args: list[str]) -> str:
+    for index, arg in enumerate(args):
+        value = arg[len("--agent=") :] if arg.startswith("--agent=") else None
+        if arg == "--agent" and index + 1 < len(args):
+            value = args[index + 1]
+        if value is not None:
+            return privacy.clean_token(value, 32) or DEFAULT_AGENT
+    return DEFAULT_AGENT
+
+
+def _home() -> str:
+    configured = os.environ.get("YAKIIRE_HOME")
+    if configured and os.path.isabs(configured):
+        return configured
+    return os.path.join(os.path.expanduser("~"), ".yakiire")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Console entry point: `yakiire-hook --agent claude-code`, payload on stdin."""
+    try:
+        agent = _agent_from_args(sys.argv[1:] if argv is None else argv)
+        raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+        run(raw, _home(), agent)
+    except BaseException:
+        pass
+    return 0
