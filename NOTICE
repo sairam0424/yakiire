@@ -1,0 +1,39 @@
+Yakiire
+
+This product includes ideas and patterns from the following projects.
+
+1. uber/ADR (Apache License 2.0, https://github.com/uber/ADR)
+
+   The skill folder-hash algorithm (algorithm id adr-skill-sha256-v1) in
+   src/yakiire/core/folderhash.py is reimplemented from ADR's documented behaviour. No ADR
+   source code is copied; the credit is given as a courtesy.
+
+2. gitleaks, snags and hov-stack (MIT License)
+
+   Several regular expressions in src/yakiire/core/redact.py are character-identical or close to
+   patterns in these projects: rule R1 (snags), rule R3 (hov-stack) and rules R5 and R6
+   (gitleaks). A few short ordinary-text strings in tests/core/test_redact.py follow strings
+   from snags. Their copyright notices and the MIT permission notice follow.
+
+   Copyright (c) 2019 Zachary Rice (gitleaks, https://github.com/gitleaks/gitleaks)
+   Copyright (c) 2026 Inge Jørgensen (snags, https://github.com/elektronaut/snags)
+   Copyright (c) 2026 StartupBros LLC (House of Vibe, https://houseofvibe.ai)
+   (hov-stack, https://github.com/StartupBros-com/hov-stack)
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
