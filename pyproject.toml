@@ -1,0 +1,47 @@
+[project]
+name = "yakiire"
+version = "0.0.0"
+description = "Local-first harness that makes agent skills measurable and trustworthy: proof before promotion."
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "sairam0424" }]
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=9,<10",
+    "hypothesis>=6",
+    "ruff>=0.15",
+    "mypy>=1.19",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yakiire"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "slow: long-running tests, excluded from the default gate",
+    "oracle: tests that compare against scipy, statsmodels or scikit-learn (extra: oracle)",
+    "git: tests that need a throwaway git repository",
+    "requires_claude: tests that need the claude CLI installed",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+mypy_path = "src"
