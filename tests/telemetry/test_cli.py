@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -15,6 +16,9 @@ from yakiire.cli import app
 from yakiire.telemetry import privacy
 
 runner = CliRunner()
+# typer forces a coloured terminal when GITHUB_ACTIONS is set, and rich then highlights `-hook`
+# inside `yakiire-hook`, so an escape code can split a word. Strip the codes before looking.
+ANSI_CODES = re.compile(r"\x1b\[[0-9;]*m")
 EXE = "/opt/yakiire/bin/yakiire-hook"
 NINE_EVENTS = {
     "SessionStart",
@@ -240,7 +244,8 @@ def test_the_default_path_is_never_a_file_that_does_not_exist(
     use_interpreter(monkeypatch, python, [tmp_path / "nowhere"])
     result = invoke("telemetry", "hooks", action)
     assert result.exit_code == 2
-    assert "yakiire-hook" in result.output and "--exe" in result.output
+    shown = ANSI_CODES.sub("", result.output)
+    assert "yakiire-hook" in shown and "--exe" in shown
     assert '"hooks"' not in result.stdout  # no configuration was printed for a missing file
 
 

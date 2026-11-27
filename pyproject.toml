@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "Local-first harness that makes agent skills measurable and trustworthy: proof before promotion."
 requires-python = ">=3.12"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "sairam0424" }]
 dependencies = [
     "typer>=0.29,<0.30",
