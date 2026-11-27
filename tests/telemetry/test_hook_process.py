@@ -129,8 +129,13 @@ def test_do_not_track_in_the_child_environment_writes_nothing(home: Path) -> Non
     assert not (home / "telemetry" / "emitter-errors.jsonl").exists()
 
 
-def test_eval_directories_are_tagged(home: Path) -> None:
+def test_a_tmp_e_directory_is_ordinary_usage(home: Path) -> None:
     run_hook(home, {**SKILL_CALL, "cwd": "/private/tmp/e-run42/work"})
+    assert spool_rows(home)[0]["is_eval"] is False
+
+
+def test_the_explicit_eval_switch_in_the_child_environment_tags_the_event(home: Path) -> None:
+    run_hook(home, SKILL_CALL, YAKIIRE_EVAL="1")
     assert spool_rows(home)[0]["is_eval"] is True
 
 

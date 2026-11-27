@@ -302,27 +302,37 @@ def test_an_oversized_envelope_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    ("cwd", "expected"),
+    ("environ", "expected"),
     [
-        ("/private/tmp/e-abc123/work", True),
-        ("/tmp/e-abc123", True),
-        ("/tmp/e-abc123/deep/dir", True),
-        ("/tmp/e-/x", False),  # an empty run id is not an eval directory
-        ("/tmp/e-", False),
-        ("/tmp/elsewhere", False),
-        ("/Users/someone/project", False),
-        (None, False),
-        (42, False),
+        ({"YAKIIRE_EVAL": "1"}, True),
+        ({"YAKIIRE_EVAL": "0", "PATH": "/bin"}, False),
+        ({"YAKIIRE_EVAL": "true"}, False),
+        ({}, False),
+        # Someone else's convention is not ours to act on: these used to drop real usage silently.
+        ({"EVAL_YAKIIRE": "1"}, False),
+        ({"EVAL_DATASET": "foo"}, False),
     ],
 )
-def test_eval_traffic_by_working_directory(cwd: object, expected: bool) -> None:
-    assert hook.is_eval_traffic(cwd, {}) is expected
+def test_eval_traffic_is_only_the_explicit_switch(environ: dict[str, str], expected: bool) -> None:
+    assert hook.is_eval_traffic(environ) is expected
 
 
-def test_eval_traffic_by_environment() -> None:
-    assert hook.is_eval_traffic("/work", {"YAKIIRE_EVAL": "1"})
-    assert hook.is_eval_traffic("/work", {"EVAL_YAKIIRE": "1"})
-    assert not hook.is_eval_traffic("/work", {"YAKIIRE_EVAL": "0", "PATH": "/bin"})
+def test_a_working_directory_under_tmp_e_is_ordinary_usage(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    emit(home, {**PRE_TOOL_USE, "cwd": "/tmp/e-abc123/work"})
+    assert spooled(home)[0]["is_eval"] is False
+
+
+def test_an_eval_variable_in_the_environment_is_ordinary_usage(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    emit(home, PRE_TOOL_USE, {"EVAL_DATASET": "foo"})
+    assert spooled(home)[0]["is_eval"] is False
+
+
+def test_the_explicit_switch_tags_the_event(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    emit(home, PRE_TOOL_USE, {"YAKIIRE_EVAL": "1"})
+    assert spooled(home)[0]["is_eval"] is True
 
 
 # --- ids and time ------------------------------------------------------------

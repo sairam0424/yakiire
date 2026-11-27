@@ -1135,12 +1135,12 @@ def test_unused_says_how_many_eval_tagged_events_it_left_out(tmp_path: Path) -> 
     assert payload["eval_excluded"] == 2
 
 
-def test_eval_tagged_transcripts_are_reported_too(tmp_path: Path) -> None:
+def test_transcripts_are_never_eval_tagged_so_nothing_is_left_out(tmp_path: Path) -> None:
     root = tmp_path / "projects"
     rows = _recent([typed("loop", "p1", 1, cwd="/tmp/e-abc123/work"), expansion(2)])
     write_transcript(root / "project-a", "s.jsonl", rows)
     out = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
-    assert "1 eval-tagged event(s) were left out" in out.output
+    assert "eval-tagged" not in out.output and "loop" in out.stdout
 
 
 def test_top_json_says_how_many_skills_exist_beyond_the_limit(tmp_path: Path) -> None:
