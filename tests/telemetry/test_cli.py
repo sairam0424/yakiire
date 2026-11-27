@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from tests.telemetry.inventory_helpers import CANARY, make_config, skill_folder
 from tests.telemetry.transcript_helpers import (
     assistant_skill,
     expansion,
@@ -726,3 +727,196 @@ def test_a_broken_config_dir_is_explained_not_a_traceback(
     assert result.exit_code == 2
     assert "CLAUDE_CONFIG_DIR" in result.output
     assert not isinstance(result.exception, RuntimeError)
+
+
+# --- unused: skills that are available but were never used ----------------------------------------
+
+
+def _unused_setup(tmp_path: Path) -> tuple[Path, Path]:
+    """Available: alpha, beta, gamma, live:one. Off: switched. Disabled plugin: dead:two.
+    Transcripts: alpha answered, beta only attempted, `loop` typed (built in, not on disk)."""
+    config = make_config(
+        tmp_path / "cfg",
+        user_skills=["alpha", "beta", "gamma", "switched"],
+        overrides=["switched"],
+        plugins={
+            "live@m": {"skills": ["one"], "enabled": True},
+            "dead@m": {"skills": ["two"], "enabled": False},
+        },
+    )
+    return config, _transcripts(tmp_path / "projects")
+
+
+def _unused(config: Path, projects: Path, *extra: str) -> Any:
+    return invoke(
+        "telemetry", "unused", "--config-dir", str(config), "--projects-dir", str(projects), *extra
+    )
+
+
+def _counts(output: str) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for line in output.splitlines():
+        cells = line.split()
+        if len(cells) >= 2 and cells[0] in ("available", "used", "never"):
+            found["never used" if cells[0] == "never" else cells[0]] = cells[
+                2 if cells[0] == "never" else 1
+            ]
+    return found
+
+
+def test_unused_counts_what_is_available_and_what_nobody_used(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    result = _unused(config, projects)
+    assert result.exit_code == 0, result.output
+    assert _counts(result.stdout) == {"available": "4", "used": "2", "never used": "2"}
+    listed = _table_rows(result.stdout)
+    assert listed == {"gamma": "yours", "live:one": "live"}
+
+
+def _table_rows(output: str) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    started = False
+    for line in output.splitlines():
+        cells = line.split()
+        if cells[:2] == ["skill", "from"]:
+            started = True
+        elif started and len(cells) == 2:
+            rows[cells[0]] = cells[1]
+    return rows
+
+
+def test_unused_does_not_list_what_is_switched_off_or_in_a_disabled_plugin(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    out = _unused(config, projects, "--all").stdout
+    assert "switched" not in _table_rows(out) and "dead:two" not in _table_rows(out)
+    assert "1 switched off and 1 from disabled plugins" in out
+
+
+def test_unused_says_which_used_names_are_not_among_the_available_skills(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    result = _unused(config, projects)
+    assert "loop" in result.output.split("not among the available skills")[1]
+
+
+def test_unused_json(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    payload = json.loads(_unused(config, projects, "--json").stdout)
+    assert payload["source"] == "transcripts" and payload["window_days"] == 28
+    assert (payload["available"], payload["used"], payload["never_used"]) == (4, 2, 2)
+    assert (payload["switched_off"], payload["disabled_plugin_skills"]) == (1, 1)
+    assert payload["not_in_available"] == ["loop"] and payload["settings_readable"] is True
+    assert {(u["skill"], u["origin"]) for u in payload["unused"]} == {
+        ("gamma", "yours"),
+        ("live:one", "live"),
+    }
+
+
+def test_unused_limit_cuts_the_list_but_not_the_counts(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    result = _unused(config, projects, "--limit", "1")
+    assert len(_table_rows(result.stdout)) == 1 and "showing 1 of 2" in result.stdout
+    payload = json.loads(_unused(config, projects, "--limit", "1", "--json").stdout)
+    assert len(payload["unused"]) == 1 and payload["never_used"] == 2
+
+
+def test_unused_all_lists_every_one(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    result = _unused(config, projects, "--limit", "1", "--all")
+    assert len(_table_rows(result.stdout)) == 2 and "showing" not in result.stdout
+
+
+def test_unused_includes_project_skills_from_skills_dir(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    project = tmp_path / "proj" / ".claude" / "skills"
+    skill_folder(project, "local-only")
+    result = _unused(config, projects, "--skills-dir", str(project), "--all")
+    assert _table_rows(result.stdout)["local-only"] == "project"
+
+
+def test_unused_follows_claude_config_dir_for_both_skills_and_transcripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, _ = _unused_setup(tmp_path)
+    _transcripts(config / "projects")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    result = invoke("telemetry", "unused")
+    assert result.exit_code == 0 and _counts(result.stdout)["available"] == "4"
+
+
+def test_unused_reads_transcripts_next_to_the_config_dir_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--config-dir` alone must also move where transcripts are read, not only the skills."""
+    config, _ = _unused_setup(tmp_path)
+    _transcripts(config / "projects")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    result = invoke("telemetry", "unused", "--config-dir", str(config))
+    assert result.exit_code == 0 and _counts(result.stdout)["used"] == "2"
+
+
+def test_unused_from_the_spool(tmp_path: Path) -> None:
+    config, _ = _unused_setup(tmp_path)
+    invoke("telemetry", "init", home=tmp_path / "state")
+    _write_spool(tmp_path / "state", [_row("skill.user_typed", "alpha")])
+    result = invoke(
+        "telemetry",
+        "unused",
+        "--source",
+        "spool",
+        "--config-dir",
+        str(config),
+        home=tmp_path / "state",
+    )
+    assert result.exit_code == 0 and _counts(result.stdout)["used"] == "1"
+
+
+def test_unused_refuses_an_unknown_source(tmp_path: Path) -> None:
+    result = invoke("telemetry", "unused", "--source", "cloud", "--config-dir", str(tmp_path))
+    assert result.exit_code == 2
+
+
+def test_unused_with_no_config_directory_is_explained(tmp_path: Path) -> None:
+    nowhere = tmp_path / "nowhere"
+    result = invoke(
+        "telemetry", "unused", "--config-dir", str(nowhere), "--projects-dir", str(tmp_path)
+    )
+    assert result.exit_code == 2
+    shown = ANSI_CODES.sub("", result.output)
+    assert str(nowhere) in shown and "--config-dir" in shown
+
+
+def test_unused_never_prints_anything_from_settings_but_names(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    for extra in ([], ["--json"], ["--all"]):
+        assert CANARY not in _unused(config, projects, *extra).output
+
+
+def test_unused_says_when_settings_could_not_be_read(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    (config / "settings.json").write_text('{"statusLine": "' + CANARY + '" not json')
+    result = _unused(config, projects)
+    assert "settings.json could not be read" in result.output and CANARY not in result.output
+    payload = json.loads(_unused(config, projects, "--json").stdout)
+    assert payload["settings_readable"] is False
+
+
+def test_unused_and_top_agree_on_what_was_used(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    used_by_top = {
+        item["skill"]
+        for item in json.loads(
+            invoke(
+                "telemetry",
+                "top",
+                "--source",
+                "transcripts",
+                "--projects-dir",
+                str(projects),
+                "--json",
+            ).stdout
+        )["skills"]
+        if item["usage"] or item["attempts"]
+    }
+    payload = json.loads(_unused(config, projects, "--json").stdout)
+    available_used = {"alpha", "beta"}
+    assert available_used <= used_by_top and payload["used"] == len(available_used)
