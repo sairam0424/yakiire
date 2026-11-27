@@ -117,3 +117,24 @@ def test_opt_out_reason_names_the_variable_that_silences_collection(
 ) -> None:
     """One definition, used by the emitter to stay silent and by `status` to say so."""
     assert privacy.opt_out_reason(environ) == reason
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        ("loop", "loop"),
+        ("/loop", "loop"),
+        (" loop ", "loop"),
+        (" /loop\n", "loop"),
+        ("plug:thing", "plug:thing"),
+    ],
+)
+def test_a_skill_name_sent_by_the_model_is_read_the_way_a_user_types_it(
+    sent: str, expected: str
+) -> None:
+    assert privacy.skill_name_from_input(sent) == expected
+
+
+@pytest.mark.parametrize("sent", ["//loop", "/", "", "a b", "x" * 200, None, 5, ["loop"]])
+def test_other_skill_names_from_the_model_are_still_hashed(sent: object) -> None:
+    assert privacy.skill_name_from_input(sent).startswith("invalid:")

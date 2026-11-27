@@ -69,6 +69,12 @@ def test_t1_golden_projection_is_byte_exact() -> None:
     assert hook.serialize(envelope) == T1_LINE.encode()
 
 
+def test_a_leading_slash_on_a_model_chosen_skill_name_is_dropped() -> None:
+    """The same normalisation the transcript reader uses, so both measures name a skill alike."""
+    payload = {**PRE_TOOL_USE, "tool_input": {"skill": "/probe-skill"}}
+    assert project(payload)["skill"] == "probe-skill"
+
+
 def test_t1_typed_variant_never_carries_the_text() -> None:
     typed = {
         "session_id": SESSION,
