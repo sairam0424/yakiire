@@ -29,7 +29,10 @@ from yakiire.core.config import home_dir
 from yakiire.telemetry import derive, hook, inventory, privacy, transcripts
 
 app = typer.Typer(
-    help="Usage telemetry: collect safe hook events and read them back.",
+    help=(
+        "Read your skill usage back (top, unused). init, enable, disable, hooks and status set up "
+        "the experimental hook collector."
+    ),
     no_args_is_help=True,
     add_completion=False,
 )
@@ -123,7 +126,10 @@ def _check_agent(agent: str) -> None:
 
 @app.command()
 def init(home: HomeOption = None) -> None:
-    """Create the private state directories and an opaque, random user reference."""
+    """Create the private state directories and an opaque, random user reference.
+
+    Part of the experimental hook collector.
+    """
     root = _root(home)
     with _explain_os_errors("create the state directory"):
         for directory in (root, root / "telemetry", root / "telemetry" / "spool", root / "state"):
@@ -149,7 +155,10 @@ def enable(
     team: Annotated[str | None, typer.Option(help="Optional team slug.")] = None,
     home: HomeOption = None,
 ) -> None:
-    """Turn collection on for this machine. Does not edit any agent settings."""
+    """Turn collection on for this machine. Does not edit any agent settings.
+
+    Part of the experimental hook collector.
+    """
     _check_agent(agent)
     root = _root(home)
     identity = _load_identity(root)
@@ -167,7 +176,10 @@ def enable(
 
 @app.command()
 def disable(home: HomeOption = None) -> None:
-    """Turn collection off; the emitter then writes nothing."""
+    """Turn collection off; the emitter then writes nothing.
+
+    Part of the experimental hook collector.
+    """
     root = _root(home)
     identity = _load_identity(root)
     identity["enabled"] = False
@@ -269,6 +281,8 @@ def hooks_command(
     home: HomeOption = None,
 ) -> None:
     """`print`: the hook configuration as JSON (nothing is written). `verify`: run the hook once.
+
+    Part of the experimental hook collector: the hook runs inside the agent on every event.
 
     With --home the printed hook reads and writes that state directory (an absolute path); without
     it the hook uses $YAKIIRE_HOME of the agent's environment, else ~/.yakiire.
@@ -527,8 +541,8 @@ def top(
 def _eval_note(count: int) -> None:
     if count:
         typer.echo(
-            f"note: {count} eval-tagged event(s) were left out of the numbers (an EVAL_* "
-            "variable, YAKIIRE_EVAL=1 or a /tmp/e-* working directory marks eval traffic)",
+            f"note: {count} eval-tagged event(s) were left out of the numbers (YAKIIRE_EVAL=1 in "
+            "the environment of the hook marks eval traffic)",
             err=True,
         )
 
