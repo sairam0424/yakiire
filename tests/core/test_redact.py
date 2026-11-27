@@ -103,12 +103,48 @@ def test_r1_unterminated_pem_runs_to_the_end() -> None:
 
 
 def test_r2_header_keeps_its_name_and_hides_the_value() -> None:
-    assert redact_text("Authorization: abc123") == f"Authorization: {REDACTED}"
-    assert redact_text("x-api-key=zzz999") == f"x-api-key={REDACTED}"
+    """Only the name survives: the separator goes with the value, so R2 cannot match it again."""
+    assert redact_text("Authorization: abc123") == f"Authorization{REDACTED}"
+    assert redact_text("x-api-key=zzz999") == f"x-api-key{REDACTED}"
 
 
 def test_r2_two_token_values_are_both_hidden() -> None:
-    assert redact_text("Authorization: Basic dXNlcjpwYXNz") == f"Authorization: {REDACTED}"
+    assert redact_text("Authorization: Basic dXNlcjpwYXNz") == f"Authorization{REDACTED}"
+
+
+# A value that already begins with the marker is NOT trusted: the words after it may be a real
+# secret that was typed or pasted next to a marker. S12's scan defines a hit as
+# `redact_text(line) != line`, so these lines must change.
+R2_MARKER_BYPASS = [
+    (f"Authorization: {REDACTED} hunter2supersecret", "hunter2supersecret"),
+    (f"Cookie: {REDACTED} sessionid=abc123def456", "abc123def456"),
+    (f"X-Api-Key: {REDACTED}notarealshape", "notarealshape"),
+    (f"Proxy-Authorization={REDACTED} swordfish99words", "swordfish99words"),
+]
+
+
+@pytest.mark.parametrize(("text", "secret"), R2_MARKER_BYPASS)
+def test_r2_does_not_trust_a_marker_already_in_the_value(text: str, secret: str) -> None:
+    out = redact_text(text)
+    assert secret not in out
+    assert out != text
+
+
+R2_LONG_VALUES = [
+    "Authorization: abc def ghi",
+    "AUTHORIZATION:0 0 0",
+    "cookie: a b c d e f",
+    "x-api-key=1 2 3 4",
+    f"Set-Cookie: {REDACTED} {REDACTED} tail",
+]
+
+
+@pytest.mark.parametrize("text", R2_LONG_VALUES)
+def test_r2_output_is_stable_when_redacted_again(text: str) -> None:
+    """R2 hides at most two tokens, so a long value leaves words behind; a second pass must not
+    swallow them (S05 T6(f) idempotence) and must not need a skip rule that a marker can abuse."""
+    once = redact_text(text)
+    assert redact_text(once) == once
 
 
 def test_r3_bearer_keeps_the_scheme_word() -> None:

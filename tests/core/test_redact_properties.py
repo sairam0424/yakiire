@@ -51,6 +51,30 @@ def test_redaction_is_idempotent(text: str) -> None:
     assert redact_text(once) == once
 
 
+HEADER_NAMES = st.sampled_from(
+    ["Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "X-Api-Key", "api-key"]
+)
+HEADER_SEPARATORS = st.sampled_from([":", "=", ": ", " : ", "=  ", ":\t"])
+HEADER_VALUE_WORDS = st.sampled_from(["0", "abc", REDACTED, "a=b", "x" + REDACTED, "k:v", "<"])
+
+
+@given(HEADER_NAMES, HEADER_SEPARATORS, st.lists(HEADER_VALUE_WORDS, min_size=1, max_size=6))
+@settings(max_examples=400, deadline=None)
+def test_header_lines_are_idempotent_whatever_the_value_looks_like(
+    name: str, separator: str, words: list[str]
+) -> None:
+    once = redact_text(name + separator + " ".join(words))
+    assert redact_text(once) == once
+
+
+@given(HEADER_NAMES, HEADER_SEPARATORS, st.sampled_from(["hunter2supersecret", "s3ssion=abc123"]))
+@settings(max_examples=100, deadline=None)
+def test_a_marker_in_front_never_shields_the_words_after_it(
+    name: str, separator: str, word: str
+) -> None:
+    assert word not in redact_text(f"{name}{separator}{REDACTED} {word}")
+
+
 @given(st.text(max_size=400))
 @settings(max_examples=200, deadline=None)
 def test_output_is_always_valid_utf8(text: str) -> None:

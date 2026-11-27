@@ -32,6 +32,13 @@ _R1 = re.compile(
     r"(?is)-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----.*?"
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----|\Z)"
 )
+# R2 keeps only the header NAME: the separator goes with the value (S05 5.7 says "key name or prefix
+# kept" and does not say whether the separator survives). The value is "one token, optionally a
+# second", so a longer value leaves words behind. If the separator were kept, a second pass would
+# see `name: <redacted> leftover` and swallow the leftover, so redaction would not be idempotent.
+# Dropping the separator makes the output un-matchable by R2, with no skip rule: a skip for "value
+# already starts with the marker" would let `Authorization: <redacted> hunter2` through unchanged
+# [OWN:redact-r2-name-only].
 _R2 = re.compile(
     r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key)"
     r"(\s*[:=]\s*)\S+(\s+\S+)?"
@@ -100,20 +107,11 @@ def _whole(pattern: re.Pattern[str]) -> Callable[[str], Iterator[Span]]:
     return find
 
 
-def _after_group(
-    pattern: re.Pattern[str], group: int, *, skip_placeholder: bool = False
-) -> Callable[[str], Iterator[Span]]:
-    """Keep everything up to the end of `group` (the key name or prefix); replace the rest.
-
-    With `skip_placeholder`, a value that already starts with the marker is left alone. R2's value
-    is "one token, optionally a second one", so without this a second pass would swallow the word
-    that follows an earlier marker and redaction would not be idempotent [OWN:redact-idempotence].
-    """
+def _after_group(pattern: re.Pattern[str], group: int) -> Callable[[str], Iterator[Span]]:
+    """Keep everything up to the end of `group` (the key name or prefix); replace the rest."""
 
     def find(text: str) -> Iterator[Span]:
         for match in pattern.finditer(text):
-            if skip_placeholder and text.startswith(REDACTED, match.end(group)):
-                continue
             yield match.end(group), match.end()
 
     return find
@@ -135,7 +133,7 @@ def _entropy_tokens(text: str) -> Iterator[Span]:
 
 RULES: tuple[Rule, ...] = (
     Rule("R1-pem", _whole(_R1)),
-    Rule("R2-headers", _after_group(_R2, 2, skip_placeholder=True)),
+    Rule("R2-headers", _after_group(_R2, 1)),
     Rule("R3-bearer", _after_group(_R3, 1)),
     Rule("R4-userinfo", _whole(_R4)),
     Rule("R5-shapes", _whole(_R5)),
