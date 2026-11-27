@@ -31,7 +31,7 @@ ORDINARY = [
     "sha256 43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d",
     "id 123e4567-e89b-12d3-a456-426614174000",
     "ssh://git@github.com/org/repo.git",
-    "/Users/someone/Desktop/Not-Humans-World/scratch-pad/skillsmith-research/build-spec",
+    "/Users/someone/Desktop/Example-Projects/scratch-notes/research-folder/build-spec",
     "a" * 80,
 ]
 
