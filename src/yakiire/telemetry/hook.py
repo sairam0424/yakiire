@@ -18,13 +18,15 @@ import sys
 import time
 from typing import TYPE_CHECKING
 
-from yakiire.telemetry import privacy, spool
+from yakiire.telemetry import fileio, privacy, spool
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 DEFAULT_AGENT = "claude-code"
 MAX_STDIN_BYTES = 1 << 20
+MAX_IDENTITY_BYTES = 64 * 1024  # a real identity file is a few hundred bytes
+MAX_STATE_BYTES = 8 * 1024 * 1024
 SCHEMA = 1
 _ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _INVOKERS = frozenset({"user", "claude", "other"})
@@ -207,8 +209,7 @@ def serialize(envelope: Mapping[str, object]) -> bytes | None:
 
 
 def _read_json(path: str) -> dict[str, object]:
-    with open(path, "rb") as handle:
-        return _as_dict(json.loads(handle.read()))
+    return _as_dict(json.loads(fileio.read_small_regular_file(path, MAX_STATE_BYTES)))
 
 
 def _note_error(telemetry_dir: str, now_ms: int, kind: str) -> None:
@@ -224,8 +225,8 @@ def _read_identity(telemetry_dir: str, now_ms: int) -> dict[str, object] | None:
     cannot be read or is not an object is a fault the owner should hear about, so it is recorded.
     """
     try:
-        with open(os.path.join(telemetry_dir, "identity.json"), "rb") as handle:
-            loaded = json.loads(handle.read())
+        path = os.path.join(telemetry_dir, "identity.json")
+        loaded = json.loads(fileio.read_small_regular_file(path, MAX_IDENTITY_BYTES))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -333,19 +334,36 @@ def _agent_from_args(args: list[str]) -> str:
     return DEFAULT_AGENT
 
 
-def _home() -> str:
-    configured = os.environ.get("YAKIIRE_HOME")
-    if configured and os.path.isabs(configured):
-        return configured
+def _home_from_args(args: list[str]) -> str | None:
+    for index, arg in enumerate(args):
+        if arg.startswith("--home="):
+            return arg[len("--home=") :]
+        if arg == "--home" and index + 1 < len(args):
+            return args[index + 1]
+    return None
+
+
+def _home(args: list[str] | None = None) -> str:
+    """Where the state lives: `--home`, else `$YAKIIRE_HOME`, else `~/.yakiire`.
+
+    A leading `~` is expanded exactly as the CLI does; a value that is still relative is ignored
+    (the hook cannot raise, and it runs from the agent's directory, not the user's).
+    """
+    for value in (_home_from_args(args or []), os.environ.get("YAKIIRE_HOME")):
+        if value:
+            expanded = os.path.expanduser(value)
+            if os.path.isabs(expanded):
+                return expanded
     return os.path.join(os.path.expanduser("~"), ".yakiire")
 
 
 def main(argv: list[str] | None = None) -> int:
     """Console entry point: `yakiire-hook --agent claude-code`, payload on stdin."""
     try:
-        agent = _agent_from_args(sys.argv[1:] if argv is None else argv)
+        args = sys.argv[1:] if argv is None else argv
+        agent = _agent_from_args(args)
         raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
-        run(raw, _home(), agent)
+        run(raw, _home(args), agent)
     except BaseException:
         pass
     return 0

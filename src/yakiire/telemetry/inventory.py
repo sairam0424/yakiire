@@ -18,12 +18,11 @@ Everything is read, never written. What cannot be read is counted, not guessed.
 
 import json
 import os
-import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from yakiire.telemetry import privacy
+from yakiire.telemetry import fileio, privacy
 
 YOURS = "yours"
 PROJECT = "project"
@@ -102,21 +101,8 @@ def read_inventory(config_dir: Path, project_dirs: Sequence[Path] = ()) -> Inven
 
 
 def _read_config_file(path: Path) -> bytes:
-    """The bytes of a small config file, read through ONE descriptor.
-
-    A named pipe would block the command forever and a huge file would fill memory, so the
-    descriptor is opened without blocking, checked to be a regular file, and read up to a cap. A
-    symlink is followed on purpose: dotfile managers link settings.json into place.
-    """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(path, flags)
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise OSError(f"not a regular file: {path.name}")
-        data = handle.read(MAX_CONFIG_BYTES + 1)
-    if len(data) > MAX_CONFIG_BYTES:
-        raise OSError(f"{path.name} is over {MAX_CONFIG_BYTES} bytes")
-    return data
+    """The bytes of a small config file (see `fileio`: regular file, capped, never blocking)."""
+    return fileio.read_small_regular_file(path, MAX_CONFIG_BYTES)
 
 
 def _read_settings(path: Path) -> tuple[frozenset[str], dict[str, bool], bool]:

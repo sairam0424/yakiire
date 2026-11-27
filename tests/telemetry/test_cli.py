@@ -1013,3 +1013,179 @@ def test_unused_survives_a_registry_path_that_cannot_be_a_path(tmp_path: Path) -
     (config / "plugins" / "installed_plugins.json").write_text(json.dumps(registry))
     result = _unused(config, projects, "--json")
     assert result.exit_code == 0 and json.loads(result.stdout)["unreadable"] == 1
+
+
+# --- audit findings: where the hook looks, state files, errors, and what is left out --------------
+
+
+def test_hooks_print_with_a_home_carries_it_to_the_hook() -> None:
+    result = invoke("telemetry", "hooks", "print", "--exe", EXE, "--home", "/var/lib/yk")
+    assert result.exit_code == 0
+    for groups in json.loads(result.stdout)["hooks"].values():
+        assert groups[0]["hooks"][0]["args"] == ["--agent", "claude-code", "--home", "/var/lib/yk"]
+
+
+def test_hooks_print_refuses_a_relative_home() -> None:
+    result = invoke("telemetry", "hooks", "print", "--exe", EXE, "--home", "relative/dir")
+    assert result.exit_code == 2 and "absolute" in ANSI_CODES.sub("", result.output)
+
+
+def test_enable_with_a_custom_home_prints_the_hooks_command_with_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    out = invoke("telemetry", "enable", home=tmp_path).stdout
+    assert f"hooks print --agent claude-code --format settings --home {tmp_path}" in out
+
+
+def test_status_says_where_the_hook_will_look_when_that_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path / "custom", monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "fakehome"))
+    monkeypatch.delenv("YAKIIRE_HOME", raising=False)
+    out = invoke("telemetry", "status", home=tmp_path / "custom").stdout
+    assert "the hook looks in" in out and str(tmp_path / "fakehome" / ".yakiire") in out
+    assert f"--home {tmp_path / 'custom'}" in out
+
+
+def test_status_says_nothing_extra_when_the_hook_looks_in_the_same_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    monkeypatch.setenv("YAKIIRE_HOME", str(tmp_path))
+    assert "the hook looks in" not in invoke("telemetry", "status", home=tmp_path).stdout
+
+
+def test_the_identity_file_is_not_written_through_a_symlink_at_the_old_temp_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch, enable=False)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("KEEP")
+    (tmp_path / "telemetry" / "identity.tmp").symlink_to(victim)
+    assert invoke("telemetry", "enable", home=tmp_path).exit_code == 0
+    assert victim.read_text() == "KEEP"
+    assert identity(tmp_path)["enabled"] is True
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_init_in_a_place_it_cannot_write_is_explained_not_a_traceback(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        result = invoke("telemetry", "init", home=locked / "state")
+    finally:
+        locked.chmod(stat.S_IRWXU)
+    assert result.exit_code == 1
+    assert "cannot" in result.output and not isinstance(result.exception, OSError)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_enable_when_the_identity_cannot_be_saved_is_explained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch, enable=False)
+    folder = tmp_path / "telemetry"
+    folder.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        result = invoke("telemetry", "enable", home=tmp_path)
+    finally:
+        folder.chmod(stat.S_IRWXU)
+    assert result.exit_code == 1 and "cannot" in result.output
+    assert not isinstance(result.exception, OSError)
+
+
+def _eval_rows() -> list[dict[str, Any]]:
+    return [
+        _row("skill.user_typed", "alpha"),
+        _row("skill.user_typed", "beta", is_eval=True, n=1),
+        _row("skill.user_typed", "beta", is_eval=True, n=2),
+    ]
+
+
+def test_top_says_how_many_eval_tagged_events_it_left_out(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, _eval_rows())
+    assert (
+        "2 eval-tagged event(s) were left out" in invoke("telemetry", "top", home=tmp_path).output
+    )
+    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    assert payload["eval_excluded"] == 2
+
+
+def test_top_does_not_mention_eval_when_there_is_none(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    assert "eval-tagged" not in invoke("telemetry", "top", home=tmp_path).output
+    assert (
+        json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)["eval_excluded"] == 0
+    )
+
+
+def test_unused_says_how_many_eval_tagged_events_it_left_out(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha", "beta"])
+    invoke("telemetry", "init", home=tmp_path / "state")
+    _write_spool(tmp_path / "state", _eval_rows())
+    args = ["telemetry", "unused", "--source", "spool", "--config-dir", str(config)]
+    out = invoke(*args, home=tmp_path / "state")
+    assert "2 eval-tagged event(s) were left out" in out.output
+    payload = json.loads(invoke(*args, "--json", home=tmp_path / "state").stdout)
+    assert payload["eval_excluded"] == 2
+
+
+def test_eval_tagged_transcripts_are_reported_too(tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    rows = _recent([typed("loop", "p1", 1, cwd="/tmp/e-abc123/work"), expansion(2)])
+    write_transcript(root / "project-a", "s.jsonl", rows)
+    out = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+    assert "1 eval-tagged event(s) were left out" in out.output
+
+
+def test_top_json_says_how_many_skills_exist_beyond_the_limit(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha"), _row("skill.user_typed", "beta")])
+    payload = json.loads(invoke("telemetry", "top", "--json", "--limit", "1", home=tmp_path).stdout)
+    assert payload["skills_total"] == 2 and len(payload["skills"]) == 1
+    text = invoke("telemetry", "top", "--limit", "1", home=tmp_path).output
+    assert "showing 1 of 2" in text
+
+
+def test_top_does_not_say_showing_when_everything_is_shown(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    assert "showing" not in invoke("telemetry", "top", home=tmp_path).output
+
+
+def test_an_empty_spool_points_at_the_transcripts(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    result = invoke("telemetry", "top", home=tmp_path)
+    assert "no skill invocations" in result.stdout
+    assert "--source transcripts" in result.output  # the hint goes to stderr: stdout stays a table
+
+
+def test_a_spool_that_started_recently_says_so(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    out = invoke("telemetry", "top", home=tmp_path).output
+    assert "collection started" in out and "not collected" in out
+
+
+def test_a_spool_that_covers_the_window_does_not_say_so(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    old = format_utc_ms(int(time.time() * 1000) - 40 * 86_400_000)
+    _write_spool(
+        tmp_path,
+        [_row("skill.user_typed", "alpha", emitted_at=old), _row("skill.user_typed", "beta")],
+    )
+    assert "collection started" not in invoke("telemetry", "top", home=tmp_path).output
+
+
+def test_the_help_defines_the_words_the_numbers_use() -> None:
+    top = ANSI_CODES.sub("", invoke("telemetry", "top", "--help").output)
+    for word in ("usage", "attempts", "typed", "model-chosen", "completed", "users"):
+        assert word in top, word
+    unused = ANSI_CODES.sub("", invoke("telemetry", "unused", "--help").output)
+    for word in ("attempts", "seen"):
+        assert word in unused, word
