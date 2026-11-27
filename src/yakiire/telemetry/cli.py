@@ -480,7 +480,7 @@ def top(
     agent     model-chosen calls that completed
     user      typed commands
     attempts  model-chosen calls that never completed (not in usage)
-    users     distinct people (always 1 for transcripts)
+    users     distinct people (from transcripts: 1 if typed or completed, 0 if attempt-only)
     """
     if by != "usage":
         raise typer.BadParameter("only --by usage exists in this build")

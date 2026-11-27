@@ -55,7 +55,7 @@ def scan_hash(
     ] = None,
     show_files: Annotated[bool, typer.Option("--files", help="List every hashed file.")] = False,
 ) -> None:
-    """Print the content hash of a skill folder (the identity every other check stamps)."""
+    """Print the content hash of a skill folder (regular files only; not tamper evidence)."""
     try:
         manifest = tree_manifest(path)
     except HashRefused as refusal:

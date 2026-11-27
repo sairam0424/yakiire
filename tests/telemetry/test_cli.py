@@ -1189,3 +1189,10 @@ def test_the_help_defines_the_words_the_numbers_use() -> None:
     unused = ANSI_CODES.sub("", invoke("telemetry", "unused", "--help").output)
     for word in ("attempts", "seen"):
         assert word in unused, word
+
+
+def test_the_help_does_not_promise_one_user_for_a_skill_that_was_only_attempted() -> None:
+    """`top --source transcripts` shows 0 users for an attempt-only skill; the help must agree."""
+    top = " ".join(ANSI_CODES.sub("", invoke("telemetry", "top", "--help").output).split())
+    assert "always 1" not in top
+    assert "attempt-only" in top
