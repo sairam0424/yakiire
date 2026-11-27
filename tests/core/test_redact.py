@@ -1,5 +1,7 @@
 """Redaction oracles from S05 section 6 T6(f), plus behaviour tests for each rule."""
 
+import random
+
 import pytest
 
 from tests.core.redact_helpers import (
@@ -187,7 +189,10 @@ def test_shaped_secrets_are_redacted_in_context(name: str) -> None:
 
 
 def test_r8_catches_a_high_entropy_blob() -> None:
-    blob = pick("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 48)
+    # 48 DISTINCT symbols: the entropy is log2(48) = 5.58 on every run, above R8's 4.5, and no "/"
+    # is used because R8 deliberately leaves a token that starts with "/" alone (a file path).
+    # Random picks made this test fail about 1 run in 60 (a leading "/" 1.7%, low entropy 0.03%).
+    blob = "".join(random.SystemRandom().sample(ALNUM + "+", 48))
     out = redact_text(f"value {blob} done")
     assert blob not in out
 
