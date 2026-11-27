@@ -150,3 +150,63 @@ def test_reading_the_spool_counts_what_it_cannot_parse(tmp_path: Path) -> None:
 def test_an_empty_spool_has_no_usage(tmp_path: Path) -> None:
     assert derive.read_spool(tmp_path) == derive.SpoolRead((), 0)
     assert derive.usage_by_skill([]) == []
+
+
+# --- typed skills seen twice: the same prompt reaches two hook scopes --------------------------
+
+
+def typed_in(prompt_id: str | None, skill: str, second: int, **extra: Any) -> dict[str, Any]:
+    ids: dict[str, Any] = {"session_id": "s1"}
+    if prompt_id is not None:
+        ids["prompt_id"] = prompt_id
+    return typed(skill, second, **{**ids, **extra})
+
+
+def test_a_typed_skill_seen_by_two_hook_scopes_counts_once() -> None:
+    """Hooks installed in both settings and a plugin fire twice for one typed command."""
+    early = typed_in("p1", "alpha", 1, envelope_id="01A")
+    late = typed_in("p1", "alpha", 1, envelope_id="01B", emitted_at=f"{BASE}01.004Z")
+    assert by_name([early, late])["alpha"].user == 1
+    assert [r["envelope_id"] for r in derive.dedupe([late, early])] == ["01A"]
+
+
+def test_two_prompts_that_type_the_same_skill_still_count_twice() -> None:
+    rows = [typed_in("p1", "alpha", 1), typed_in("p2", "alpha", 2)]
+    assert by_name(rows)["alpha"].user == 2
+
+
+def test_two_different_skills_in_one_prompt_are_not_merged() -> None:
+    rows = [typed_in("p1", "alpha", 1), typed_in("p1", "beta", 1)]
+    usage = by_name(rows)
+    assert usage["alpha"].user == 1 and usage["beta"].user == 1
+
+
+def test_the_same_prompt_id_in_two_sessions_counts_twice() -> None:
+    rows = [
+        typed_in("p1", "alpha", 1, session_id="s1"),
+        typed_in("p1", "alpha", 2, session_id="s2"),
+    ]
+    assert by_name(rows)["alpha"].user == 2
+
+
+def test_typed_rows_with_no_prompt_id_are_never_merged() -> None:
+    """Without an id there is nothing to tell a repeat from a second command: do not guess."""
+    rows = [
+        typed_in(None, "alpha", 1, envelope_id="01A"),
+        typed_in(None, "alpha", 1, envelope_id="01B"),
+    ]
+    assert by_name(rows)["alpha"].user == 2
+
+
+def test_typed_rows_with_no_session_are_never_merged() -> None:
+    first, second = typed("alpha", 1, prompt_id="p1"), typed("alpha", 2, prompt_id="p1")
+    assert by_name([first, second])["alpha"].user == 2
+
+
+def test_the_two_typed_users_of_one_prompt_are_not_merged() -> None:
+    """Two people cannot share a prompt id, but a collision must not hide one of them."""
+    rows = [
+        typed_in("p1", "alpha", 1, user_ref="ur-a"),
+        typed_in("p1", "alpha", 2, user_ref="ur-b"),
+    ]
+    assert by_name(rows)["alpha"].user == 2

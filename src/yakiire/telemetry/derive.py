@@ -65,16 +65,31 @@ def _order_key(row: dict[str, object]) -> tuple[str, str]:
     return str(row.get("emitted_at", "")), str(row.get("envelope_id", ""))
 
 
+def _dedupe_key(row: dict[str, object]) -> tuple[str, ...]:
+    """What makes two rows the same occurrence.
+
+    A tool call is `(event, tool_use_id)` (D-S05-9). A typed command has no tool call, so the same
+    command seen by two hook scopes would otherwise count twice: it is identified by who typed it,
+    in which session and prompt, and which skill [OWN:typed-dedupe]. A row with none of these ids
+    is never merged with another, because without an id a repeat cannot be told from a second
+    command; the envelope id (unique per emission) stands in.
+    """
+    event = str(row.get("event"))
+    tool_use_id = row.get("tool_use_id")
+    if isinstance(tool_use_id, str):
+        return (event, tool_use_id)
+    if event == "skill.user_typed":
+        parts = (row.get("user_ref"), row.get("session_id"), row.get("prompt_id"), row.get("skill"))
+        if all(isinstance(part, str) and part for part in parts):
+            return (event, *map(str, parts))
+    return ("", str(row.get("envelope_id")))
+
+
 def dedupe(rows: Iterable[dict[str, object]]) -> list[dict[str, object]]:
-    """D-S05-9: one row per `(event, tool_use_id)`, else per `envelope_id`; the earliest wins."""
-    kept: dict[tuple[str, str], dict[str, object]] = {}
+    """One row per occurrence (see `_dedupe_key`); the earliest `(emitted_at, envelope_id)` wins."""
+    kept: dict[tuple[str, ...], dict[str, object]] = {}
     for row in rows:
-        tool_use_id = row.get("tool_use_id")
-        key = (
-            (str(row.get("event")), str(tool_use_id))
-            if isinstance(tool_use_id, str)
-            else ("", str(row.get("envelope_id")))
-        )
+        key = _dedupe_key(row)
         if key not in kept or _order_key(row) < _order_key(kept[key]):
             kept[key] = row
     return sorted(kept.values(), key=_order_key)
