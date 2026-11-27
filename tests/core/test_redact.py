@@ -1,12 +1,14 @@
 """Redaction oracles from S05 section 6 T6(f), plus behaviour tests for each rule."""
 
 import random
+import unicodedata
 
 import pytest
 
 from tests.core.redact_helpers import (
     ALNUM,
     SHAPED_SECRETS,
+    aws_access_key,
     pem_block,
     pick,
     survivors,
@@ -297,3 +299,40 @@ def test_a_shrinking_redaction_before_the_cut_cannot_expose_a_truncated_secret()
     assert token_start < slice_end < token_start + len(token), "the setup must cut the token"
     out = redact_text(text, max_chars=max_chars)
     assert survivors(token, out) == []
+
+
+# --- audit finding: a secret hidden behind an invisible character --------------------------------
+
+INVISIBLE = [
+    0x00AD, 0x200E, 0x200F, 0x2061, 0x2064, 0x202A, 0x202C, 0x2066, 0x180B, 0x180E,
+    0x061C, 0x034F, 0xFE0F, 0xE0020, 0x3164, 0xFFA0, 0xE0100,
+]  # fmt: skip
+
+
+def hide_one(secret: str, code_point: int) -> str:
+    return secret[:10] + chr(code_point) + secret[10:]
+
+
+@pytest.mark.parametrize("code_point", INVISIBLE, ids=lambda cp: f"U+{cp:04X}")
+def test_an_invisible_character_inside_a_key_does_not_hide_it(code_point: int) -> None:
+    secret = aws_access_key()
+    out = redact_text(f"key {hide_one(secret, code_point)} end")
+    assert survivors(secret, out, size=8) == []
+
+
+def test_no_format_character_hides_a_key() -> None:
+    """Every code point of Unicode category Cf (format), not a hand-picked few."""
+    secret = aws_access_key()
+    format_characters = [cp for cp in range(0x110000) if unicodedata.category(chr(cp)) == "Cf"]
+    assert len(format_characters) > 100
+    leaked = [
+        f"U+{cp:04X}"
+        for cp in format_characters
+        if survivors(secret, redact_text(f"key {hide_one(secret, cp)} end"), size=8)
+    ]
+    assert leaked == []
+
+
+def test_ordinary_text_with_a_soft_hyphen_still_reads_the_same_outside_a_secret() -> None:
+    text = "co\u00adoperate with the team"
+    assert redact_text(text) == text  # only detection looks through the character; the text stays
