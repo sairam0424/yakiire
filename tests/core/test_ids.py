@@ -122,3 +122,8 @@ def test_is_ulid_rejects(value: str) -> None:
     assert not is_ulid(value)
     with pytest.raises(ValueError):
         ulid_timestamp_ms(value)
+
+
+def test_a_trailing_newline_is_not_a_ulid() -> None:
+    assert is_ulid("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    assert not is_ulid("01ARZ3NDEKTSV4RRFFQ69G5FAV\n")

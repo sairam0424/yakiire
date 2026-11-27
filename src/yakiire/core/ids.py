@@ -69,7 +69,7 @@ def new_ulid() -> str:
 
 
 def is_ulid(value: str) -> bool:
-    return _ULID_RE.match(value) is not None
+    return _ULID_RE.fullmatch(value) is not None
 
 
 def ulid_timestamp_ms(value: str) -> int:

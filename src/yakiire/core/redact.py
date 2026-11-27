@@ -23,6 +23,7 @@ OVERSIZE = "<redacted:oversize>"
 ENTROPY_MIN_LEN = 32
 ENTROPY_THRESHOLD = 4.5
 _ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
+_FILLERS = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0})
 
 Span = tuple[int, int]
 
@@ -147,8 +148,26 @@ RULES: tuple[Rule, ...] = (
 
 
 @lru_cache(maxsize=8192)
+def _is_invisible(char: str) -> bool:
+    """A character that draws nothing, so inserting it inside a secret must not hide the secret.
+
+    Every Unicode format character (category Cf: zero-width, soft hyphen, bidi marks, invisible
+    operators, tag characters), the variation selectors, and the few fillers that are not Cf
+    [OWN:redact-invisible]. The spec named five; a sweep showed 165 more that hid an AWS key.
+    """
+    code = ord(char)
+    return (
+        char in _ZERO_WIDTH
+        or unicodedata.category(char) == "Cf"
+        or 0xFE00 <= code <= 0xFE0F
+        or 0xE0100 <= code <= 0xE01EF
+        or 0x180B <= code <= 0x180D
+        or code in _FILLERS
+    )
+
+
 def _fold(char: str) -> str:
-    return "" if char in _ZERO_WIDTH else unicodedata.normalize("NFKC", char)
+    return "" if _is_invisible(char) else unicodedata.normalize("NFKC", char)
 
 
 @dataclass(frozen=True, slots=True)
