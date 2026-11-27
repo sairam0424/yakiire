@@ -1,0 +1,134 @@
+# yakiire
+
+Which Claude Code skills do you actually use, and which have you never touched?
+
+yakiire reads the session files that Claude Code already keeps on your machine and tells you. The commands below only read: they write nothing, install nothing into Claude Code and send nothing anywhere. The one part that writes, and only to its own folder, is the optional, experimental [hook collector](#experimental-the-hook-collector): `init` creates the folder with collection off, and no event is recorded until you run `enable`. (The commands sit under the group name `telemetry`, meaning usage data; despite the name, nothing leaves your machine.)
+
+> **Pre-release (version 0.0.0).** Claude Code only. Python 3.12 or newer. Tested in CI on Linux (Python 3.12 and 3.13) and macOS (Python 3.13); Windows has not been tried. Not affiliated with or endorsed by Anthropic.
+
+## Quick start
+
+yakiire has not been published; install it from a clone of this repository. The commands below use [uv](https://docs.astral.sh/uv/):
+
+```
+uv tool install .
+yakiire telemetry unused
+```
+
+That gives you three commands: `yakiire`, its short alias `yk`, and `yakiire-hook` (used only by the experimental collector below). `python -m yakiire` works too. If `yakiire` is not found afterwards, run `uv tool update-shell` and open a new terminal. To upgrade after pulling changes run `uv tool install --reinstall .`; to remove it run `uv tool uninstall yakiire`.
+
+## What it does
+
+A *skill* here is a folder with a `SKILL.md` file. yakiire looks in three places: your own skills in `<config>/skills/`, the `skills/` folder of each installed plugin (named `plugin:skill`), and any folder you pass with `--skills-dir` (for example a project's `.claude/skills`). `<config>` is `~/.claude`, or `$CLAUDE_CONFIG_DIR` if you set it.
+
+### Which skills are available but unused
+
+```
+$ yakiire telemetry unused
+available     7   (2 switched off and 1 from disabled plugins are not counted)
+used          3   in the last 28 days
+never used    4
+
+skill                                    from
+delta-lint                               yours
+epsilon-docs                             yours
+gamma-format                             yours
+team-tools:deploy                        team-tools
+```
+
+`from` is `yours` for your own skills, `project` for `--skills-dir`, or the plugin name. `used` counts a skill seen by name in the window, including model-chosen calls that never completed (attempts). The list stops at `--limit` (default 25) in text and in `--json`; `--all` lists every unused skill, and `--days N` changes the window.
+
+Skills you switched off (`"skillOverrides": {"<skill>": "off"}` in `settings.json`) and skills of plugins you disabled (`enabledPlugins`) are not counted as unused: they are off, not forgotten. Only the `settings.json` in your config directory is read, not `settings.local.json` or project settings, so a skill switched off only there still shows as unused. Every plugin in the registry counts as available whatever scope it was installed for, so a plugin installed for one project only can be listed as unused. Names that were used but are not among the available skills (built-in skills such as `/loop`, plugin commands) are not called unused: stderr names the first 12, and `--json` lists them all as `not_in_available`. If `available` is 0, the config directory is probably wrong; check the path on the `scanning` line.
+
+### Which skills you use, and how
+
+```
+$ yakiire telemetry top --source transcripts
+skill                             usage  agent  user  attempts  users
+alpha-report                          2      2     0         0      1
+loop                                  2      0     2         0      1
+team-tools:review                     1      1     0         0      1
+beta-notes                            0      0     0         1      0
+```
+
+`top` reads the hook collector's spool unless you pass `--source transcripts`, so without the collector always pass that flag (without it, `top` exits 2 and points you at `telemetry init`).
+
+| column | meaning |
+|---|---|
+| `usage` | typed commands plus model-chosen calls that completed (a result came back, even an error) |
+| `agent` | model-chosen calls that completed |
+| `user` | slash commands you typed that expanded into a skill or prompt (built-in commands such as `/model` are not counted) |
+| `attempts` | model-chosen calls for which no result was recorded; not counted in `usage`, but a skill with only attempts counts as used by `unused` |
+| `users` | distinct people: from session files, 1 for a skill with typed or completed use and 0 for an attempt-only skill |
+
+The split between `agent` and `user` is useful to a skill author: a skill that you type often but the model never chooses may have a description that is not making the model reach for it (unless it is meant to be run only by you). That is an inference to check, not something yakiire measures.
+
+(The sample outputs above are from a synthetic config, not a real one.)
+
+### A fingerprint for a skill folder
+
+```
+$ yakiire scan hash path/to/a-skill
+0d8c954531fba4fdb1789419a00aaf445af1bc30c948030eb9ec6251d456ee44  (1 files, 53 bytes)
+```
+
+The hash covers the regular files of the folder (sorted by path, with the execute bit; hidden files included; no line-ending changes). yakiire reimplements the folder-hash algorithm of Uber's open-source ADR (`adr-skill-sha256-v1`) from its documented behaviour (see `NOTICE`); its output has not been compared with ADR's own tool, so do not assume the two give equal hashes. Symlinks and special files inside the folder are skipped (a symlink given as the path itself is followed). The plain output does not say how many were skipped; `--json` reports `symlinks_skipped` (skipped special files are not counted). So the hash identifies content; it does not prove a folder is untampered. Use it to compare a copy with an original you control. `--files` lists what was hashed (`x` marks an executable file; it has no effect with `--json`), `--json` gives a machine-readable result, and `--verify HASH` exits 1 on a mismatch. It refuses more than 10,000 files, 20 MiB for one file or 100 MiB in total.
+
+## What it reads, and what it keeps
+
+`top --source transcripts` and `unused` are read-only: they write nothing, create no state directory and make no network connection. `top --source transcripts` reads only the session files under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), to find skill calls and typed commands. `unused` reads those and also:
+
+- the `settings.json` in your config directory: the file is parsed whole (one over 8 MiB is treated as unreadable, with a note), but only `skillOverrides` and `enabledPlugins` are used and the rest is discarded, never printed or stored;
+- the plugin registry (`plugins/installed_plugins.json`) and the names of the skill folders in your own `skills/`, in each installed plugin (at the path the registry records) and in any `--skills-dir`. They check that a `SKILL.md` exists but never read it.
+
+Message text, tool inputs and results, arguments and working directories are never copied into any output. Skill names must look like names (ASCII letters and digits, `.`, `_`, `-`, starting with a letter or digit, each part up to 64 characters, with an optional `plugin:` prefix); anything else, including names with accented or non-Latin letters, is shown as `invalid:<hash>`. A secret that happens to look like a name would be shown as it is; see [SECURITY.md](SECURITY.md).
+
+Results go to stdout. `scanning...` and every `note:` line go to stderr, so `--json` is one clean JSON document you can pipe. With `--json` the notes are not printed; the same facts are fields (`transcript_files_read`, `eval_excluded`, `skills_total`, `settings_readable`), except that a spool which began inside the window is not reported. `unused` prints its own `showing N of M` line under the table, on stdout; `top` prints its line on stderr. Exit codes: 0 success; 2 for a usage or configuration problem (an unknown option, a missing `--config-dir` or `--projects-dir`, a state directory that was never initialised); 1 for a failed check (`hooks verify`, `scan hash --verify`), a refused hash (including a path that cannot be listed) or an operating-system error such as a state directory that cannot be written.
+
+## Limits you should know
+
+- **Claude Code only**, and only what its session files still hold. The window cannot reach back further than Claude Code keeps transcripts.
+- **Little data looks like "unused".** If Claude Code pruned old sessions, or you pointed at the wrong directory, nearly every skill shows as never used. A `note: read N transcript file(s)` line on stderr (with `--json`, the field `transcript_files_read`) says how many session files were read; check it before trusting a list.
+- **The transcript format is not a public contract.** A Claude Code update can change it. yakiire counts the lines it cannot parse that mention a skill call or a command, and the files it cannot open, and says so; a damaged line that mentions neither is skipped without being counted (a line longer than 8 MiB is skipped and counted whatever it holds). If it reports files read but no skills at all, either you used no skills in the window or the format has changed: check a recent session before trusting the numbers.
+- **"Used" means seen by name** in the window. A skill used only under a different spelling counts as unused, and a skill you use once a quarter looks unused on a 28-day window.
+- **Project skills** in `<project>/.claude/skills` are counted only when you pass `--skills-dir`.
+- **It does not tell you whether a skill helped**, or whether it is safe to switch one off.
+- **Large histories use memory.** The rows for skill calls and typed commands are held in memory while the files are read (a synthetic file made of nothing but skill calls took about 5 times its size), and with 256 or more session files in the window yakiire starts up to 8 worker processes.
+- Custom commands you wrote yourself are not in the "available" list, but a typed one that expands into a skill or prompt is counted by `top`.
+
+## Experimental: the hook collector
+
+Reading transcripts needs no setup. There is also an opt-in collector, `yakiire-hook`, that you wire into Claude Code's hooks so that events are recorded as they happen. **It is experimental**: it runs inside the agent on every event, it has had much less real-world use than the commands above, and its hook events have been exercised with synthetic payloads and not tied to a particular Claude Code version.
+
+```
+yakiire telemetry init        # create the private state directory, collection OFF
+yakiire telemetry enable      # turn collection on (edits no Claude Code settings)
+yakiire telemetry hooks print # print the hook configuration; installing it is up to you
+yakiire telemetry hooks verify
+yakiire telemetry status
+yakiire telemetry disable     # turn collection off again
+```
+
+What it does and does not do:
+
+- It never edits Claude Code's settings. `hooks print` prints JSON; you merge it into the `hooks` section of a Claude Code settings file yourself. The hook only sees the environment Claude Code gives it, so if you use a non-default state directory, pass its absolute path to `hooks print --home`. `hooks verify` only checks that the hook program starts, prints nothing to stdout and exits 0 within 5 seconds: it runs the hook with `DO_NOT_TRACK=1`, so it does not test writing. After `enable`, using a skill and then running `yakiire telemetry top` shows whether an event arrived.
+- Each event appends at most one short line (at most 4096 bytes) to `~/.yakiire/telemetry/spool/YYYYMMDD.jsonl` (private, mode 0600; the day is the UTC day). An event that would not fit is dropped, and so is input that is not valid JSON; each writes a content-free error line to `telemetry/emitter-errors.jsonl` (which has no size limit). The hook prints nothing, exits 0 even on bad input, and took about 20 ms on the author's laptop.
+- It stores only an allowlist of 28 fields (event name, time, session and tool-call ids, skill name, counts such as `args_len`, a random local user id). The values are checked for shape (short tokens), not for meaning. Prompts, arguments, tool inputs and results, working directories and file paths are not stored. With `hooks print --all-tools` it also logs the name of each tool called, and the MCP server name when Claude Code supplies one, as long as the name is at most 64 characters of letters, digits and `. _ - : / [ ]`; a longer name is logged as a tool call without a name. Nothing in this version shows those events: `top` and `unused` ignore them.
+- The state directory holds `telemetry/identity.json` (the `enabled` consent flag, the random user id, an optional `team`, and an `endpoint` value that nothing uses) and the spool. `telemetry/emitter-errors.jsonl` appears only after an error, and `telemetry/dropped.count` only once a day's file has reached its cap (one byte per dropped event; no error line is written for those). If you create `state/installed-skills.json`, the hook reads it; this version never writes it.
+- `DO_NOT_TRACK=1` or `YAKIIRE_TELEMETRY=off` makes it write nothing. `YAKIIRE_EVAL=1` marks events as eval traffic: they are left out of the numbers and `top` says so on stderr. `status` tells you what a hook run from your current shell would do (Claude Code may start the hook with a different environment). No event is written before `enable` or after `disable`; after `disable` the hook still starts on every event and just writes nothing. (One exception: if `identity.json` exists but cannot be read, the hook records a content-free error line.)
+- A day's file is capped at 64 MiB. yakiire never deletes collected data. To stop completely: run `disable`, delete the hook entries you merged into Claude Code's settings, delete the state directory (`~/.yakiire`, or whatever `--home` / `YAKIIRE_HOME` points at), and only then `uv tool uninstall yakiire` (hook entries left behind would point at a missing program).
+
+## Development
+
+```
+uv sync
+uv run pytest -m "not slow"     # the tests that gate a change
+uv run pytest                   # also runs the wall-clock timing tests, which need a quiet machine
+uv run ruff check src tests && uv run ruff format --check src tests && uv run mypy src tests
+```
+
+The tests marked `slow` (redaction timing, hook latency and one transcript-scan timing test) are noisy on a loaded or shared machine, so CI reports them without gating on them.
+
+## License
+
+Apache-2.0, see `LICENSE`. Third-party attributions are in `NOTICE`.

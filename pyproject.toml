@@ -2,6 +2,7 @@
 name = "yakiire"
 version = "0.0.0"
 description = "Shows which Claude Code skills you actually use, and which you never do, from your own session files."
+readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

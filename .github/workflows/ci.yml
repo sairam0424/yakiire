@@ -44,7 +44,7 @@ jobs:
         run: uv run --python ${{ matrix.python }} pytest -m "not slow" -rs
 
   package:
-    name: packages carry LICENSE and NOTICE and leave out live/
+    name: packages carry LICENSE, NOTICE and a README, and leave out live/
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -71,6 +71,13 @@ jobs:
           for name in sdist:
               if "/live/" in name or name.endswith("/live"):
                   problems.append(f"source release contains {name}")
+          import email
+          metadata_name = next(n for n in wheel if n.endswith(".dist-info/METADATA"))
+          message = email.message_from_bytes(zipfile.ZipFile(glob.glob("dist/*.whl")[0]).read(metadata_name))
+          if message.get("Description-Content-Type") != "text/markdown":
+              problems.append("wheel has no markdown description (readme is not set)")
+          elif len(message.get_payload()) < 500:
+              problems.append("wheel description is almost empty")
           print("wheel entries:", len(wheel), "| source release entries:", len(sdist))
           print("problems:", problems or "none")
           sys.exit(1 if problems else 0)
