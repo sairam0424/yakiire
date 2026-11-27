@@ -44,7 +44,7 @@ jobs:
         run: uv run --python ${{ matrix.python }} pytest -m "not slow" -rs
 
   package:
-    name: wheel carries LICENSE and NOTICE
+    name: packages carry LICENSE and NOTICE and leave out live/
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -52,17 +52,28 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Build the wheel
-        run: uv build --wheel --out-dir dist
-      - name: Check the license files are inside it
+      - name: Plant a stand-in for the untracked live/ test
+        # live/ is the owner's paid smoke test and never exists in CI; without a stand-in the
+        # check below could not fail.
+        run: mkdir -p live/telemetry && echo "# stand-in" > live/telemetry/test_stand_in.py
+      - name: Build the wheel and the source release
+        run: uv build --out-dir dist
+      - name: Check what is inside them
         run: |
           python3 - <<'PY'
-          import glob, sys, zipfile
-          wheel = glob.glob("dist/*.whl")[0]
-          names = zipfile.ZipFile(wheel).namelist()
-          missing = [w for w in ("LICENSE", "NOTICE") if not any(n.endswith("/licenses/" + w) for n in names)]
-          print(wheel, "-> missing from wheel:", missing or "nothing")
-          sys.exit(1 if missing else 0)
+          import glob, sys, tarfile, zipfile
+          problems = []
+          wheel = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          for needed in ("LICENSE", "NOTICE"):
+              if not any(n.endswith("/licenses/" + needed) for n in wheel):
+                  problems.append(f"wheel is missing {needed}")
+          sdist = tarfile.open(glob.glob("dist/*.tar.gz")[0]).getnames()
+          for name in sdist:
+              if "/live/" in name or name.endswith("/live"):
+                  problems.append(f"source release contains {name}")
+          print("wheel entries:", len(wheel), "| source release entries:", len(sdist))
+          print("problems:", problems or "none")
+          sys.exit(1 if problems else 0)
           PY
 
   timing:

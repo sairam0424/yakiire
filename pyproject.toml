@@ -30,6 +30,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/yakiire"]
 
+# The paid live smoke test is specific to one machine (a fixed model id, a log under ~/.claude)
+# and is not tracked in git, but hatch would still pack it: keep it out of the source release.
+[tool.hatch.build.targets.sdist]
+exclude = ["/live"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
