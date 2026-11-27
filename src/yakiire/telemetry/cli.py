@@ -22,7 +22,7 @@ from typing import Annotated, Any
 import typer
 
 from yakiire.core.config import home_dir
-from yakiire.telemetry import derive, hook, privacy, transcripts
+from yakiire.telemetry import derive, hook, inventory, privacy, transcripts
 
 app = typer.Typer(
     help="Usage telemetry: collect safe hook events and read them back.",
@@ -360,6 +360,18 @@ def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
     )
 
 
+def _load_usage(
+    source: str, home: Path | None, projects_dir: Path | None, since_ms: int
+) -> _Loaded:
+    if source not in USAGE_SOURCES:
+        raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
+    if projects_dir is not None and source != "transcripts":
+        raise typer.BadParameter("--projects-dir only applies to --source transcripts")
+    if source == "spool":
+        return _load_spool(_root(home))
+    return _load_transcripts(projects_dir, since_ms)
+
+
 @app.command()
 def top(
     by: Annotated[str, typer.Option(help="Only `usage` is available in this build.")] = "usage",
@@ -382,14 +394,8 @@ def top(
     """Skills ranked by use (typed vs model-chosen, attempts, users), from hooks or transcripts."""
     if by != "usage":
         raise typer.BadParameter("only --by usage exists in this build")
-    if source not in USAGE_SOURCES:
-        raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
-    if projects_dir is not None and source != "transcripts":
-        raise typer.BadParameter("--projects-dir only applies to --source transcripts")
     since = int(time.time() * 1000) - days * DAY_MS
-    loaded = (
-        _load_spool(_root(home)) if source == "spool" else _load_transcripts(projects_dir, since)
-    )
+    loaded = _load_usage(source, home, projects_dir, since)
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
     report = ranked[:limit]
@@ -426,6 +432,138 @@ def top(
         typer.echo(
             f"note: {invalid_names} skill name(s) were not valid names "
             f"(shown as {INVALID_NAME_PREFIX}<hash>)",
+            err=True,
+        )
+
+
+def _config_dir(config_dir: Path | None) -> Path:
+    try:
+        config = config_dir if config_dir is not None else inventory.default_config_dir()
+    except RuntimeError:  # `~user` that does not exist, or no home directory to expand
+        typer.echo(
+            "Cannot work out the Claude config directory: CLAUDE_CONFIG_DIR (or the home "
+            "directory) cannot be expanded. Set it to an absolute path or pass --config-dir.",
+            err=True,
+        )
+        raise typer.Exit(2) from None
+    if not config.is_dir():
+        typer.echo(
+            f"No Claude config directory at {config}: pass --config-dir "
+            "(Claude Code keeps it in ~/.claude).",
+            err=True,
+        )
+        raise typer.Exit(2)
+    return config
+
+
+def _origin_order(skill: inventory.Skill) -> tuple[int, str, str]:
+    rank = 0 if skill.origin == inventory.YOURS else 1 if skill.origin == inventory.PROJECT else 2
+    return rank, skill.origin, skill.name
+
+
+@app.command()
+def unused(
+    days: Annotated[int, typer.Option(min=1, help="Look back this many days.")] = 28,
+    limit: Annotated[int, typer.Option(min=1, help="Skills to list.")] = 25,
+    show_all: Annotated[bool, typer.Option("--all", help="List every unused skill.")] = False,
+    source: Annotated[
+        str,
+        typer.Option(help="Where usage comes from: `transcripts` (no setup) or `spool` (hooks)."),
+    ] = "transcripts",
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Claude config directory (default: ~/.claude)."),
+    ] = None,
+    projects_dir: Annotated[
+        Path | None,
+        typer.Option("--projects-dir", help="Transcripts directory (default: <config>/projects)."),
+    ] = None,
+    skills_dirs: Annotated[
+        list[Path] | None,
+        typer.Option("--skills-dir", help="Also count the skill folders in this directory."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+    home: HomeOption = None,
+) -> None:
+    """Skills that are available but were not used in the window: candidates to switch off."""
+    config = _config_dir(config_dir)
+    since = int(time.time() * 1000) - days * DAY_MS
+    if source == "transcripts" and projects_dir is None:
+        projects_dir = config / "projects"
+    loaded = _load_usage(source, home, projects_dir, since)
+    found = inventory.read_inventory(config, skills_dirs or [])
+    ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
+    seen = {item.skill for item in ranked if item.usage or item.attempts}
+    names = {skill.name for skill in found.available}
+    never = sorted((s for s in found.available if s.name not in seen), key=_origin_order)
+    outside = sorted(seen - names)
+    shown = never if show_all else never[:limit]
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "source": source,
+                    "window_days": days,
+                    "available": len(found.available),
+                    "used": len(names & seen),
+                    "never_used": len(never),
+                    "switched_off": found.switched_off,
+                    "disabled_plugin_skills": found.disabled_plugin_skills,
+                    "unreadable": found.unreadable,
+                    "settings_readable": found.settings_readable,
+                    "skills_dirs_without_skills": list(found.empty_project_dirs),
+                    "not_in_available": outside,
+                    "unreadable_lines": loaded.unreadable_lines,
+                    **loaded.json_extra,
+                    "unused": [{"skill": s.name, "origin": s.origin} for s in shown],
+                },
+                indent=2,
+            )
+        )
+        return
+    typer.echo(
+        f"available     {len(found.available)}   ({found.switched_off} switched off and "
+        f"{found.disabled_plugin_skills} from disabled plugins are not counted)"
+    )
+    typer.echo(f"used          {len(names & seen)}   in the last {days} days")
+    typer.echo(f"never used    {len(never)}")
+    typer.echo("")
+    typer.echo(f"{'skill':<40} from")
+    for skill in shown:
+        typer.echo(f"{skill.name:<40} {skill.origin}")
+    if len(shown) < len(never):
+        typer.echo(f"(showing {len(shown)} of {len(never)}: --all lists every one)")
+    _unused_notes(loaded, found, outside)
+
+
+def _unused_notes(loaded: _Loaded, found: inventory.Inventory, outside: list[str]) -> None:
+    for note in loaded.notes:
+        typer.echo(f"note: {note}", err=True)
+    if loaded.unreadable_lines:
+        typer.echo(
+            f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
+        )
+    if not found.settings_readable:
+        typer.echo(
+            "note: settings.json could not be read: nothing is treated as switched off, so "
+            "every skill on disk counts as available",
+            err=True,
+        )
+    if found.unreadable:
+        typer.echo(
+            f"note: {found.unreadable} skill folder(s) or plugin(s) could not be read", err=True
+        )
+    for empty in found.empty_project_dirs:
+        typer.echo(
+            f"note: --skills-dir {empty}: no skill folders found (missing, not a directory, "
+            "or no <name>/SKILL.md inside)",
+            err=True,
+        )
+    if outside:
+        listed = ", ".join(outside[:12]) + (" ..." if len(outside) > 12 else "")
+        typer.echo(
+            f"note: {len(outside)} skill name(s) were used but are not among the available skills "
+            f"(built-in skills, plugin commands, or switched off): {listed}",
             err=True,
         )
 

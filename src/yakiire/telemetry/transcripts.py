@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from yakiire.core.clock import parse_utc
-from yakiire.telemetry import hook, privacy
+from yakiire.telemetry import hook, inventory, privacy
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 LOOKAHEAD_ROWS = 3  # measured: 200 of 204 expansions are the next row, 2 more two rows on
@@ -106,10 +106,7 @@ class _TypedCommand:
 
 
 def default_projects_dir(environ: Mapping[str, str] | None = None) -> Path:
-    env = os.environ if environ is None else environ
-    configured = env.get("CLAUDE_CONFIG_DIR")
-    base = Path(configured).expanduser() if configured else Path.home() / ".claude"
-    return base / "projects"
+    return inventory.default_config_dir(environ) / "projects"
 
 
 def read_transcripts(
