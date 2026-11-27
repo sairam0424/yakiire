@@ -42,6 +42,13 @@ def test_the_description_says_what_exists_not_what_is_planned() -> None:
     assert "proof before promotion" not in text.lower()
 
 
+def test_scan_hash_help_describes_what_the_command_does_today() -> None:
+    """The help once promised 'every other check' would stamp this hash; no such check exists."""
+    text = " ".join(runner.invoke(app, ["scan", "hash", "--help"]).output.split())
+    assert "every other check" not in text
+    assert "content hash" in text
+
+
 def test_the_hook_collector_is_labelled_experimental_where_a_newcomer_meets_it() -> None:
     """Narrow v0.1: reading usage back is supported; the in-agent hook is not yet."""
     for command in (
