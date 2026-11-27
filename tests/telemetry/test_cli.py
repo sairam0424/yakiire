@@ -12,7 +12,15 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from tests.telemetry.transcript_helpers import (
+    assistant_skill,
+    expansion,
+    skill_result,
+    typed,
+    write_transcript,
+)
 from yakiire.cli import app
+from yakiire.core.clock import format_utc_ms
 from yakiire.telemetry import privacy
 
 runner = CliRunner()
@@ -555,3 +563,99 @@ def test_scan_hash_reports_a_refusal(tmp_path: Path) -> None:
     result = runner.invoke(app, ["scan", "hash", str(tmp_path / "missing"), "--json"])
     assert result.exit_code == 1
     assert json.loads(result.stdout)["refused"] == "unlistable"
+
+
+# --- top --source transcripts: the day-one view, no hooks and no spool needed ---------------------
+
+
+def _ago(hours: float) -> str:
+    return format_utc_ms(int(time.time() * 1000) - int(hours * 3_600_000))
+
+
+def _recent(rows: list[dict[str, Any]], hours: float = 1) -> list[dict[str, Any]]:
+    for row in rows:
+        row["timestamp"] = _ago(hours)
+    return rows
+
+
+def _transcripts(root: Path, hours: float = 1) -> Path:
+    rows = [
+        typed("loop", "p1", 1),
+        expansion(2),
+        assistant_skill("alpha", "t1", 3),
+        skill_result("t1", 4),
+        assistant_skill("beta", "t9", 5),  # never answered: an attempt
+    ]
+    write_transcript(root / "project-a", "s.jsonl", _recent(rows, hours))
+    return root
+
+
+def _table(output: str) -> dict[str, list[str]]:
+    lines = [line.split() for line in output.splitlines() if line.strip()]
+    return {cells[0]: cells[1:] for cells in lines[1:] if len(cells) == 6}
+
+
+def test_top_reads_transcripts_without_any_setup(tmp_path: Path) -> None:
+    root = _transcripts(tmp_path / "projects")
+    result = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+    assert result.exit_code == 0, result.output
+    table = _table(result.stdout)
+    assert table["alpha"] == ["1", "1", "0", "0", "1"]
+    assert table["loop"] == ["1", "0", "1", "0", "1"]
+    assert table["beta"] == ["0", "0", "0", "1", "0"]  # one attempt, no usage
+
+
+def test_top_json_says_where_the_numbers_came_from(tmp_path: Path) -> None:
+    root = _transcripts(tmp_path / "projects")
+    payload = json.loads(
+        invoke(
+            "telemetry", "top", "--source", "transcripts", "--projects-dir", str(root), "--json"
+        ).stdout
+    )
+    assert payload["source"] == "transcripts"
+    assert payload["transcript_files_read"] == 1
+    assert {item["skill"] for item in payload["skills"]} == {"alpha", "beta", "loop"}
+
+
+def test_top_json_from_the_spool_still_says_spool(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    assert payload["source"] == "spool"
+
+
+def test_top_tells_how_many_transcript_files_it_read(tmp_path: Path) -> None:
+    root = _transcripts(tmp_path / "projects")
+    result = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+    assert "read 1 transcript file(s)" in result.output
+
+
+def test_top_transcripts_follow_the_claude_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _transcripts(tmp_path / "projects")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    result = invoke("telemetry", "top", "--source", "transcripts")
+    assert result.exit_code == 0 and "alpha" in result.stdout
+
+
+def test_top_transcripts_respect_the_day_window(tmp_path: Path) -> None:
+    """Rows 72 hours old: inside the default 28 days, outside a 1-day window."""
+    root = _transcripts(tmp_path / "projects", hours=72)
+    default = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+    assert "alpha" in default.stdout
+    one_day = invoke(
+        "telemetry", "top", "--source", "transcripts", "--projects-dir", str(root), "--days", "1"
+    )
+    assert "no skill invocations" in one_day.stdout
+
+
+def test_top_transcripts_missing_directory_is_explained(tmp_path: Path) -> None:
+    nowhere = tmp_path / "nowhere"
+    result = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(nowhere))
+    assert result.exit_code == 2
+    assert str(nowhere) in result.output and "--projects-dir" in result.output
+
+
+def test_top_refuses_an_unknown_source(tmp_path: Path) -> None:
+    assert invoke("telemetry", "top", "--source", "cloud", home=tmp_path).exit_code == 2

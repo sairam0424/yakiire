@@ -15,13 +15,14 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from yakiire.core.config import home_dir
-from yakiire.telemetry import derive, hook, privacy
+from yakiire.telemetry import derive, hook, privacy, transcripts
 
 app = typer.Typer(
     help="Usage telemetry: collect safe hook events and read them back.",
@@ -37,6 +38,7 @@ SUPPORTED_AGENTS = ("claude-code",)
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
 DAY_MS = 86_400_000
+USAGE_SOURCES = ("spool", "transcripts")
 INVALID_NAME_PREFIX = "invalid:"  # what `privacy.safe_name` stores for a name that fails validation
 
 #: (event, matcher) pairs from S05 4.2; None means the group has no matcher.
@@ -301,34 +303,92 @@ def status(home: HomeOption = None) -> None:
     typer.echo("never collected   " + ", ".join(sorted(privacy.DENYLIST)))
 
 
-@app.command()
-def top(
-    by: Annotated[str, typer.Option(help="Only `usage` is available in this build.")] = "usage",
-    days: Annotated[int, typer.Option(min=1, help="Look back this many days.")] = 28,
-    limit: Annotated[int, typer.Option(min=1, help="Rows to show.")] = 20,
-    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
-    home: HomeOption = None,
-) -> None:
-    """Skills ranked by use, from the hook spool (typed vs model-chosen, attempts, users)."""
-    if by != "usage":
-        raise typer.BadParameter("only --by usage exists in this build")
-    root = _root(home)
+@dataclass(frozen=True, slots=True)
+class _Loaded:
+    """Usage rows from one source, plus what to tell the reader about how they were read."""
+
+    rows: tuple[dict[str, object], ...]
+    unit: str
+    unreadable_lines: int
+    json_extra: dict[str, object]
+    notes: tuple[str, ...]
+
+
+def _load_spool(root: Path) -> _Loaded:
     spool_dir = root / "telemetry" / "spool"
     if not spool_dir.is_dir():
         typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir)
+    return _Loaded(spooled.rows, "spool", spooled.unreadable_lines, {}, ())
+
+
+def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
+    directory = projects_dir if projects_dir is not None else transcripts.default_projects_dir()
+    if not directory.is_dir():
+        typer.echo(
+            f"No transcripts directory at {directory}: pass --projects-dir "
+            "(Claude Code keeps its session files in ~/.claude/projects).",
+            err=True,
+        )
+        raise typer.Exit(2)
+    typer.echo(f"scanning {directory} (a long history can take a minute) ...", err=True)
+    result = transcripts.read_transcripts(directory, since_ms=since_ms)
+    notes = [f"read {result.files_read} transcript file(s); nothing was stored or changed"]
+    if result.unreadable_files:
+        notes.append(f"{result.unreadable_files} transcript file(s) could not be opened")
+    return _Loaded(
+        result.rows,
+        "transcript",
+        result.unreadable_lines,
+        {
+            "transcript_files_read": result.files_read,
+            "unreadable_files": result.unreadable_files,
+        },
+        tuple(notes),
+    )
+
+
+@app.command()
+def top(
+    by: Annotated[str, typer.Option(help="Only `usage` is available in this build.")] = "usage",
+    days: Annotated[int, typer.Option(min=1, help="Look back this many days.")] = 28,
+    limit: Annotated[int, typer.Option(min=1, help="Rows to show.")] = 20,
+    source: Annotated[
+        str,
+        typer.Option(
+            help="`spool` (events from the installed hooks) or `transcripts` (read Claude "
+            "Code's own session files; works with no setup and stores nothing)."
+        ),
+    ] = "spool",
+    projects_dir: Annotated[
+        Path | None,
+        typer.Option("--projects-dir", help="Transcripts directory (default: ~/.claude/projects)."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+    home: HomeOption = None,
+) -> None:
+    """Skills ranked by use (typed vs model-chosen, attempts, users), from hooks or transcripts."""
+    if by != "usage":
+        raise typer.BadParameter("only --by usage exists in this build")
+    if source not in USAGE_SOURCES:
+        raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
     since = int(time.time() * 1000) - days * DAY_MS
-    ranked = derive.usage_by_skill(spooled.rows, since_ms=since)
+    loaded = (
+        _load_spool(_root(home)) if source == "spool" else _load_transcripts(projects_dir, since)
+    )
+    ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
     report = ranked[:limit]
     if as_json:
         typer.echo(
             json.dumps(
                 {
+                    "source": source,
                     "window_days": days,
-                    "unreadable_lines": spooled.unreadable_lines,
+                    "unreadable_lines": loaded.unreadable_lines,
                     "invalid_name_skills": invalid_names,
+                    **loaded.json_extra,
                     "skills": [_as_dict(item) for item in report],
                 },
                 indent=2,
@@ -343,8 +403,12 @@ def top(
         )
     if not report:
         typer.echo("(no skill invocations in the window)")
-    if spooled.unreadable_lines:
-        typer.echo(f"note: {spooled.unreadable_lines} spool line(s) could not be read", err=True)
+    for note in loaded.notes:
+        typer.echo(f"note: {note}", err=True)
+    if loaded.unreadable_lines:
+        typer.echo(
+            f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
+        )
     if invalid_names:
         typer.echo(
             f"note: {invalid_names} skill name(s) were not valid names "
