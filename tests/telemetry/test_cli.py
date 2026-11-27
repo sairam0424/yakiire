@@ -1,7 +1,9 @@
 """The `yakiire` command line: consent, hook printing, status, the usage table and scan hash."""
 
 import json
+import os
 import stat
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -164,6 +166,144 @@ def test_hooks_only_knows_print() -> None:
     assert invoke("telemetry", "hooks", "install", "--exe", EXE).exit_code == 2
 
 
+# --- hooks: the printed path must exist, and `verify` proves it runs ---------------------------
+
+
+def write_script(path: Path, body: str) -> Path:
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def fake_venv(tmp_path: Path, *, with_hook: bool) -> Path:
+    """A venv whose `python` is a symlink into another directory, as `uv` and `venv` make it."""
+    real = tmp_path / "interpreters" / "bin"
+    real.mkdir(parents=True)
+    write_script(real / "python3.13", "exit 0")
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(real / "python3.13")
+    if with_hook:
+        write_script(venv_bin / "yakiire-hook", "exit 0")
+    return venv_bin / "python"
+
+
+def use_interpreter(monkeypatch: pytest.MonkeyPatch, python: Path, path_dirs: list[Path]) -> None:
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setenv("PATH", os.pathsep.join(str(d) for d in path_dirs))
+
+
+def printed_command() -> str:
+    hooks = json.loads(invoke("telemetry", "hooks", "print").stdout)["hooks"]
+    command = hooks["SessionStart"][0]["hooks"][0]["command"]
+    assert isinstance(command, str)
+    return command
+
+
+def test_default_hook_path_stays_in_the_venv_it_does_not_follow_the_python_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    python = fake_venv(tmp_path, with_hook=True)
+    use_interpreter(monkeypatch, python, [tmp_path / "nowhere"])
+    command = printed_command()
+    assert command == str(python.parent / "yakiire-hook")
+    assert Path(command).is_file()
+
+
+def test_the_hook_beside_the_running_interpreter_beats_another_one_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    python = fake_venv(tmp_path, with_hook=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    write_script(other / "yakiire-hook", "exit 0")
+    use_interpreter(monkeypatch, python, [other])
+    assert printed_command() == str(python.parent / "yakiire-hook")
+
+
+def test_the_hook_on_path_is_used_when_none_sits_beside_the_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    python = fake_venv(tmp_path, with_hook=False)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    write_script(elsewhere / "yakiire-hook", "exit 0")
+    use_interpreter(monkeypatch, python, [elsewhere])
+    assert printed_command() == str(elsewhere / "yakiire-hook")
+
+
+@pytest.mark.parametrize("action", ["print", "verify"])
+def test_the_default_path_is_never_a_file_that_does_not_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    python = fake_venv(tmp_path, with_hook=False)
+    use_interpreter(monkeypatch, python, [tmp_path / "nowhere"])
+    result = invoke("telemetry", "hooks", action)
+    assert result.exit_code == 2
+    assert "yakiire-hook" in result.output and "--exe" in result.output
+    assert '"hooks"' not in result.stdout  # no configuration was printed for a missing file
+
+
+def test_hooks_verify_accepts_a_hook_that_starts_and_exits_zero(tmp_path: Path) -> None:
+    hook = write_script(tmp_path / "yakiire-hook", "exit 0")
+    result = invoke("telemetry", "hooks", "verify", "--exe", str(hook))
+    assert result.exit_code == 0
+    assert "ok" in result.output.lower()
+
+
+def test_hooks_verify_with_no_exe_checks_the_one_hooks_print_would_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    python = fake_venv(tmp_path, with_hook=True)
+    use_interpreter(monkeypatch, python, [tmp_path / "nowhere"])
+    result = invoke("telemetry", "hooks", "verify")
+    assert result.exit_code == 0
+    assert str(python.parent / "yakiire-hook") in result.output
+
+
+def test_hooks_verify_runs_the_hook_with_collection_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verifying must never write an event: the child gets DO_NOT_TRACK=1 and empty input."""
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)  # verify must set it, not inherit it
+    mark = tmp_path / "mark"
+    hook = write_script(tmp_path / "yakiire-hook", f'printf "%s" "$DO_NOT_TRACK" > "{mark}"')
+    assert invoke("telemetry", "hooks", "verify", "--exe", str(hook)).exit_code == 0
+    assert mark.read_text() == "1"
+
+
+def test_hooks_verify_needs_an_absolute_path() -> None:
+    result = invoke("telemetry", "hooks", "verify", "--exe", "yakiire-hook")
+    assert result.exit_code == 2
+    assert "absolute" in result.output
+
+
+def broken_hooks(tmp_path: Path) -> list[tuple[Path, str]]:
+    plain = tmp_path / "plain"
+    plain.write_text("#!/bin/sh\nexit 0\n")
+    plain.chmod(0o644)
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    no_interpreter = tmp_path / "no-interpreter"
+    no_interpreter.write_text("#!/nonexistent/interpreter\n")
+    no_interpreter.chmod(0o755)
+    return [
+        (tmp_path / "missing", "does not exist"),
+        (folder, "is not a file"),
+        (plain, "not executable"),
+        (no_interpreter, "cannot be started"),
+        (write_script(tmp_path / "fails", "exit 3"), "exit status 3"),
+        (write_script(tmp_path / "chatty", "echo hello"), "stdout"),
+    ]
+
+
+def test_hooks_verify_names_each_way_a_hook_can_be_broken(tmp_path: Path) -> None:
+    for path, expected in broken_hooks(tmp_path):
+        result = invoke("telemetry", "hooks", "verify", "--exe", str(path))
+        assert result.exit_code == 1, (path.name, result.output)
+        assert expected in result.output, (path.name, result.output)
+
+
 # --- status and top -------------------------------------------------------------------------------
 
 
@@ -178,6 +318,90 @@ def test_status_lists_consent_and_exactly_what_is_collected(tmp_path: Path) -> N
         assert field in on
     for denied in privacy.DENYLIST:
         assert denied in on
+
+
+# --- status tells the truth about what the emitter will do ----------------------------------------
+
+
+def started(home: Path, monkeypatch: pytest.MonkeyPatch, *, enable: bool = True) -> None:
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
+    invoke("telemetry", "init", home=home)
+    if enable:
+        invoke("telemetry", "enable", home=home)
+
+
+def status_line(output: str, label: str) -> str:
+    return next(line for line in output.splitlines() if line.startswith(label))
+
+
+def test_status_says_the_emitter_is_writing_when_nothing_stops_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    out = invoke("telemetry", "status", home=tmp_path).stdout
+    assert status_line(out, "emitting").split() == ["emitting", "YES"]
+
+
+@pytest.mark.parametrize(("name", "value"), [("DO_NOT_TRACK", "1"), ("YAKIIRE_TELEMETRY", "off")])
+def test_status_says_when_the_environment_silences_the_emitter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    started(tmp_path, monkeypatch)
+    monkeypatch.setenv(name, value)
+    out = invoke("telemetry", "status", home=tmp_path).stdout
+    assert status_line(out, "collection").split() == ["collection", "ON"]  # consent is separate
+    emitting = status_line(out, "emitting")
+    assert emitting.split()[1] == "NO"
+    assert f"{name}={value}" in emitting
+
+
+def test_status_says_when_consent_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started(tmp_path, monkeypatch, enable=False)
+    emitting = status_line(invoke("telemetry", "status", home=tmp_path).stdout, "emitting")
+    assert emitting.split()[1] == "NO" and "enable" in emitting
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_status_flags_a_spool_directory_the_emitter_cannot_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    spool_dir = tmp_path / "telemetry" / "spool"
+    spool_dir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        out = invoke("telemetry", "status", home=tmp_path).stdout
+    finally:
+        spool_dir.chmod(stat.S_IRWXU)
+    emitting = status_line(out, "emitting")
+    assert emitting.split()[1] == "NO" and "spool" in emitting
+
+
+@pytest.mark.parametrize("command", ["status", "enable", "disable"])
+@pytest.mark.parametrize("damage", ["{not json", "[1, 2]", ""])
+def test_a_damaged_identity_file_is_explained_not_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, damage: str
+) -> None:
+    started(tmp_path, monkeypatch)
+    (tmp_path / "telemetry" / "identity.json").write_text(damage)
+    result = invoke("telemetry", command, home=tmp_path)
+    assert result.exit_code == 2
+    assert "identity.json" in result.output and "init" in result.output
+    assert not isinstance(result.exception, ValueError)
+
+
+def test_status_counts_emitter_errors_by_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    kinds = ["bad_json", "too_big", "bad_json", "identity_unreadable"]
+    lines = [json.dumps({"ts": "2026-11-27T00:00:00.000Z", "err": kind}) for kind in kinds]
+    lines += ["not json at all", json.dumps({"ts": "x", "err": "made-up kind"})]
+    (tmp_path / "telemetry" / "emitter-errors.jsonl").write_text("\n".join(lines) + "\n")
+    out = invoke("telemetry", "status", home=tmp_path).stdout
+    count, _, detail = status_line(out, "emitter errors").split(None, 2)[2].partition(" ")
+    assert count == "6"
+    assert detail == "(bad_json: 2, identity_unreadable: 1, other: 2, too_big: 1)"
 
 
 def _write_spool(home: Path, rows: list[dict[str, Any]]) -> None:
@@ -227,6 +451,31 @@ def test_top_json(tmp_path: Path) -> None:
     ]
     assert payload["window_days"] == 28
     assert payload["unreadable_lines"] == 0
+
+
+def test_top_json_counts_the_skills_whose_name_was_not_a_valid_name(tmp_path: Path) -> None:
+    """A model-chosen name that fails validation is stored as `invalid:<hash>`; say how many."""
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(
+        tmp_path,
+        [
+            _row("skill.user_typed", "alpha"),
+            _row("skill.user_typed", "invalid:0123456789ab"),
+            _row("skill.user_typed", "invalid:ba9876543210"),
+        ],
+    )
+    payload = json.loads(invoke("telemetry", "top", "--json", "--limit", "1", home=tmp_path).stdout)
+    assert payload["invalid_name_skills"] == 2  # counted before --limit cuts the list
+    text = invoke("telemetry", "top", home=tmp_path)
+    assert "2 skill name(s) were not valid names" in text.output
+
+
+def test_top_json_reports_zero_invalid_names_when_there_are_none(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    assert payload["invalid_name_skills"] == 0
+    assert "not valid names" not in invoke("telemetry", "top", home=tmp_path).output
 
 
 def test_top_limit_and_empty_window(tmp_path: Path) -> None:

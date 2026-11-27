@@ -9,6 +9,11 @@ No regular expressions and no heavy imports: this module is loaded on every hook
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 MAX_ENVELOPE_BYTES = 4096
 NAME_PART_MAX = 64
 TOKEN_MAX = 128
@@ -109,3 +114,16 @@ def is_sha256_hex(value: object) -> bool:
     return (
         isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
     )
+
+
+def opt_out_reason(environ: Mapping[str, str]) -> str | None:
+    """Why the environment forbids collection (`DO_NOT_TRACK=1`, `YAKIIRE_TELEMETRY=off`), or None.
+
+    The emitter stays silent when this is set and `status` reports it, from this one definition.
+    Only the exact values count: `DO_NOT_TRACK=0` does not opt out.
+    """
+    if environ.get("DO_NOT_TRACK") == "1":
+        return "DO_NOT_TRACK=1"
+    if environ.get("YAKIIRE_TELEMETRY") == "off":
+        return "YAKIIRE_TELEMETRY=off"
+    return None

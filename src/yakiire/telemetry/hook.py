@@ -30,6 +30,17 @@ _ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _INVOKERS = frozenset({"user", "claude", "other"})
 _EVAL_CWD_PREFIXES = ("/tmp/e-", "/private/tmp/e-")
 
+#: Every `err` value the emitter can write to `emitter-errors.jsonl`; `status` counts them by name.
+ERROR_KINDS = (
+    "bad_json",
+    "identity_invalid",
+    "identity_unreadable",
+    "internal_error",
+    "spool_write_failed",
+    "stdin_too_big",
+    "too_big",
+)
+
 #: hook event -> canonical event, for events that need no further look at the payload
 _SIMPLE_EVENTS = {
     "SessionStart": "session.started",
@@ -206,17 +217,58 @@ def _note_error(telemetry_dir: str, now_ms: int, kind: str) -> None:
     spool.append_bytes(os.path.join(telemetry_dir, "emitter-errors.jsonl"), line.encode("ascii"))
 
 
+def _read_identity(telemetry_dir: str, now_ms: int) -> dict[str, object] | None:
+    """The identity file, or None when there is nothing to act on.
+
+    A missing file means "not set up on this machine" and stays silent. A file that exists but
+    cannot be read or is not an object is a fault the owner should hear about, so it is recorded.
+    """
+    try:
+        with open(os.path.join(telemetry_dir, "identity.json"), "rb") as handle:
+            loaded = json.loads(handle.read())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        loaded = None
+    if not isinstance(loaded, dict):
+        _note_error(telemetry_dir, now_ms, "identity_unreadable")
+        return None
+    return loaded
+
+
 def _run(raw: bytes, home: str, agent: str, environ: Mapping[str, str], now_ms: int | None) -> None:
-    if environ.get("DO_NOT_TRACK") == "1" or environ.get("YAKIIRE_TELEMETRY") == "off":
+    if privacy.opt_out_reason(environ) is not None:
         return
     telemetry_dir = os.path.join(home, "telemetry")
-    identity = _read_json(os.path.join(telemetry_dir, "identity.json"))
-    user_ref = privacy.clean_token(identity.get("user_ref"), 64)
-    if identity.get("enabled") is not True or user_ref is None:
-        return
     now = int(time.time() * 1000) if now_ms is None else now_ms
+    identity = _read_identity(telemetry_dir, now)
+    if identity is None or identity.get("enabled") is not True:
+        return
+    user_ref = privacy.clean_token(identity.get("user_ref"), 64)
+    if user_ref is None:
+        _note_error(telemetry_dir, now, "identity_invalid")
+        return
     try:
-        parsed = json.loads(raw) if len(raw) <= MAX_STDIN_BYTES else None
+        _spool_event(raw, home, telemetry_dir, agent, identity, user_ref, environ, now)
+    except Exception:  # a bug in the projection: say that it happened, never what it saw
+        _note_error(telemetry_dir, now, "internal_error")
+
+
+def _spool_event(
+    raw: bytes,
+    home: str,
+    telemetry_dir: str,
+    agent: str,
+    identity: Mapping[str, object],
+    user_ref: str,
+    environ: Mapping[str, str],
+    now: int,
+) -> None:
+    if len(raw) > MAX_STDIN_BYTES:
+        _note_error(telemetry_dir, now, "stdin_too_big")
+        return
+    try:
+        parsed = json.loads(raw)
     except ValueError:
         parsed = None
     if not isinstance(parsed, dict):
@@ -229,13 +281,12 @@ def _run(raw: bytes, home: str, agent: str, environ: Mapping[str, str], now_ms: 
         )
     except (OSError, ValueError):
         installed = {}
-    team = privacy.clean_token(identity.get("team"), 64)
     ctx = EmitterContext(
         agent=agent,
         user_ref=user_ref,
         now_ms=now,
         envelope_id=new_envelope_id(now),
-        team=team,
+        team=privacy.clean_token(identity.get("team"), 64),
         installed=installed,
         is_eval=is_eval_traffic(parsed.get("cwd"), environ),
     )
@@ -246,12 +297,15 @@ def _run(raw: bytes, home: str, agent: str, environ: Mapping[str, str], now_ms: 
     if line is None:
         _note_error(telemetry_dir, now, "too_big")
         return
-    spool.append_line(
-        os.path.join(telemetry_dir, "spool"),
-        now,
-        line,
-        os.path.join(telemetry_dir, "dropped.count"),
-    )
+    try:
+        spool.append_line(
+            os.path.join(telemetry_dir, "spool"),
+            now,
+            line,
+            os.path.join(telemetry_dir, "dropped.count"),
+        )
+    except OSError:
+        _note_error(telemetry_dir, now, "spool_write_failed")
 
 
 def run(

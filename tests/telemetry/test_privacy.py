@@ -98,3 +98,22 @@ def test_sha256_hex_check() -> None:
     assert not privacy.is_sha256_hex("a" * 63)
     assert not privacy.is_sha256_hex("g" * 64)
     assert not privacy.is_sha256_hex(None)
+
+
+@pytest.mark.parametrize(
+    ("environ", "reason"),
+    [
+        ({"DO_NOT_TRACK": "1"}, "DO_NOT_TRACK=1"),
+        ({"YAKIIRE_TELEMETRY": "off"}, "YAKIIRE_TELEMETRY=off"),
+        ({"DO_NOT_TRACK": "1", "YAKIIRE_TELEMETRY": "off"}, "DO_NOT_TRACK=1"),
+        ({}, None),
+        ({"DO_NOT_TRACK": "0"}, None),
+        ({"DO_NOT_TRACK": "true"}, None),
+        ({"YAKIIRE_TELEMETRY": "on"}, None),
+    ],
+)
+def test_opt_out_reason_names_the_variable_that_silences_collection(
+    environ: dict[str, str], reason: str | None
+) -> None:
+    """One definition, used by the emitter to stay silent and by `status` to say so."""
+    assert privacy.opt_out_reason(environ) == reason

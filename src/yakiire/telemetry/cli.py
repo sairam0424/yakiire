@@ -11,15 +11,17 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from yakiire.core.config import home_dir
-from yakiire.telemetry import derive, privacy
+from yakiire.telemetry import derive, hook, privacy
 
 app = typer.Typer(
     help="Usage telemetry: collect safe hook events and read them back.",
@@ -35,6 +37,7 @@ SUPPORTED_AGENTS = ("claude-code",)
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
 DAY_MS = 86_400_000
+INVALID_NAME_PREFIX = "invalid:"  # what `privacy.safe_name` stores for a name that fails validation
 
 #: (event, matcher) pairs from S05 4.2; None means the group has no matcher.
 HOOK_GROUPS: tuple[tuple[str, str | None], ...] = (
@@ -63,8 +66,18 @@ def _load_identity(root: Path) -> dict[str, Any]:
     if not path.is_file():
         typer.echo(f"Not initialised: run `yakiire telemetry init` (looked in {root}).", err=True)
         raise typer.Exit(2)
-    loaded = json.loads(path.read_text(encoding="utf-8"))
-    return loaded if isinstance(loaded, dict) else {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        loaded = None
+    if not isinstance(loaded, dict):
+        typer.echo(
+            f"{path} cannot be read as an identity file. Move it away and run "
+            "`yakiire telemetry init` (a new random user reference is created).",
+            err=True,
+        )
+        raise typer.Exit(2)
+    return loaded
 
 
 def _save_identity(root: Path, identity: dict[str, Any]) -> None:
@@ -131,9 +144,62 @@ def disable(home: HomeOption = None) -> None:
     typer.echo("Collection is OFF for this machine.")
 
 
-def _default_exe() -> str:
+def default_hook_path() -> str | None:
+    """The `yakiire-hook` that belongs to the running Python, else the first one on PATH, else None.
+
+    `sys.executable` is deliberately NOT resolved: inside a venv it is a symlink into the
+    interpreter's own install directory, where no console script exists.
+    """
+    beside = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "yakiire-hook")
+    if os.path.isfile(beside) and os.access(beside, os.X_OK):
+        return beside
     found = shutil.which("yakiire-hook")
-    return found if found else str(Path(sys.executable).resolve().parent / "yakiire-hook")
+    return os.path.abspath(found) if found else None
+
+
+def _resolve_exe(exe: str | None) -> str:
+    path = exe if exe is not None else default_hook_path()
+    if path is None:
+        raise typer.BadParameter(
+            "no `yakiire-hook` beside this Python or on PATH: "
+            "pass --exe /absolute/path/to/yakiire-hook"
+        )
+    if not os.path.isabs(path):
+        raise typer.BadParameter(
+            "--exe must be an absolute path: GUI-launched agents may lack PATH"
+        )
+    return path
+
+
+def check_hook(path: str) -> str | None:
+    """None when `path` is a hook that starts, stays silent and exits 0; otherwise why it is not.
+
+    It runs the hook once with empty input and `DO_NOT_TRACK=1`, so checking never writes an event.
+    """
+    if not os.path.exists(path):
+        return f"{path} does not exist"
+    if not os.path.isfile(path):
+        return f"{path} is not a file"
+    if not os.access(path, os.X_OK):
+        return f"{path} is not executable (chmod +x)"
+    try:
+        done = subprocess.run(
+            [path, "--agent", "claude-code"],
+            input=b"",
+            capture_output=True,
+            timeout=HOOK_TIMEOUT_SECONDS,
+            env={**os.environ, "DO_NOT_TRACK": "1"},
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return f"{path} did not finish within {HOOK_TIMEOUT_SECONDS} seconds"
+    except OSError as error:
+        return f"{path} cannot be started ({error.strerror or error})"
+    if done.returncode != 0:
+        return f"{path} ended with exit status {done.returncode}"
+    if done.stdout:
+        return f"{path} wrote to stdout; a hook must stay silent"
+    return None
 
 
 def build_hook_groups(exe: str, agent: str, all_tools: bool) -> dict[str, list[dict[str, Any]]]:
@@ -156,8 +222,8 @@ def build_hook_groups(exe: str, agent: str, all_tools: bool) -> dict[str, list[d
 
 
 @app.command("hooks")
-def hooks_print(
-    action: Annotated[str, typer.Argument(help="Only `print` exists.")],
+def hooks_command(
+    action: Annotated[str, typer.Argument(help="`print` the configuration or `verify` the hook.")],
     agent: Annotated[str, typer.Option(help="Agent to print for.")] = "claude-code",
     format: Annotated[
         str, typer.Option(help="`plugin` or `settings`: same object today.")
@@ -167,37 +233,70 @@ def hooks_print(
         bool, typer.Option("--all-tools", help="Also hook every tool call.")
     ] = False,
 ) -> None:
-    """Print the hook configuration as JSON. Nothing is written anywhere."""
-    if action != "print":
-        raise typer.BadParameter("the only action is `print`")
+    """`print`: the hook configuration as JSON (nothing is written). `verify`: run the hook once."""
+    if action not in ("print", "verify"):
+        raise typer.BadParameter("the actions are `print` and `verify`")
     _check_agent(agent)
     if format not in ("plugin", "settings"):
         raise typer.BadParameter("format must be `plugin` or `settings`")
-    path = exe if exe is not None else _default_exe()
-    if not os.path.isabs(path):
-        raise typer.BadParameter(
-            "--exe must be an absolute path: GUI-launched agents may lack PATH"
-        )
-    typer.echo(json.dumps({"hooks": build_hook_groups(path, agent, all_tools)}, indent=2))
+    path = _resolve_exe(exe)
+    if action == "print":
+        typer.echo(json.dumps({"hooks": build_hook_groups(path, agent, all_tools)}, indent=2))
+        return
+    problem = check_hook(path)
+    if problem is not None:
+        typer.echo(f"FAIL  {problem}", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"ok  {path} starts, stays silent and exits 0 (run with DO_NOT_TRACK=1)")
+
+
+def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
+    """`YES`, or `NO (why)`: what the emitter will really do on the next hook event."""
+    if identity.get("enabled") is not True:
+        return "NO (consent is off: run `yakiire telemetry enable`)"
+    reason = privacy.opt_out_reason(os.environ)
+    if reason is not None:
+        return f"NO ({reason} is set in this environment: a hook run from here writes nothing)"
+    if not (spool_dir.is_dir() and os.access(spool_dir, os.W_OK | os.X_OK)):
+        return f"NO (the spool directory {spool_dir} is missing or not writable)"
+    return "YES"
+
+
+def _error_kind(raw: bytes) -> str:
+    try:
+        row = json.loads(raw)
+    except ValueError:
+        return "other"
+    kind = row.get("err") if isinstance(row, dict) else None
+    return kind if kind in hook.ERROR_KINDS else "other"
+
+
+def _error_summary(path: Path) -> str:
+    if not path.exists():
+        return "0"
+    with path.open("rb") as handle:
+        kinds = Counter(_error_kind(raw) for raw in handle if raw.strip())
+    detail = ", ".join(f"{kind}: {kinds[kind]}" for kind in sorted(kinds))
+    return f"{sum(kinds.values())} ({detail})" if kinds else "0"
 
 
 @app.command()
 def status(home: HomeOption = None) -> None:
-    """Show consent, what is spooled, and exactly which fields are collected."""
+    """Show consent, whether the emitter will write, what is spooled, and what is collected."""
     root = _root(home)
     identity = _load_identity(root)
     spool_dir = root / "telemetry" / "spool"
     files = sorted(spool_dir.glob("*.jsonl")) if spool_dir.is_dir() else []
     dropped = root / "telemetry" / "dropped.count"
-    errors = root / "telemetry" / "emitter-errors.jsonl"
     typer.echo(f"state directory   {root}")
     typer.echo(f"collection        {'ON' if identity.get('enabled') is True else 'OFF'}")
+    typer.echo(f"emitting          {_emitting(identity, spool_dir)}")
     typer.echo(f"team              {identity.get('team') or '-'}")
     typer.echo(
         f"spool             {len(files)} file(s), {sum(f.stat().st_size for f in files)} bytes"
     )
     typer.echo(f"dropped (cap)     {dropped.stat().st_size if dropped.exists() else 0}")
-    typer.echo(f"emitter errors    {sum(1 for _ in errors.open('rb')) if errors.exists() else 0}")
+    typer.echo(f"emitter errors    {_error_summary(root / 'telemetry' / 'emitter-errors.jsonl')}")
     typer.echo("fields collected  " + ", ".join(privacy.ENVELOPE_FIELDS))
     typer.echo("never collected   " + ", ".join(sorted(privacy.DENYLIST)))
 
@@ -220,13 +319,16 @@ def top(
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir)
     since = int(time.time() * 1000) - days * DAY_MS
-    report = derive.usage_by_skill(spooled.rows, since_ms=since)[:limit]
+    ranked = derive.usage_by_skill(spooled.rows, since_ms=since)
+    invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
+    report = ranked[:limit]
     if as_json:
         typer.echo(
             json.dumps(
                 {
                     "window_days": days,
                     "unreadable_lines": spooled.unreadable_lines,
+                    "invalid_name_skills": invalid_names,
                     "skills": [_as_dict(item) for item in report],
                 },
                 indent=2,
@@ -243,6 +345,12 @@ def top(
         typer.echo("(no skill invocations in the window)")
     if spooled.unreadable_lines:
         typer.echo(f"note: {spooled.unreadable_lines} spool line(s) could not be read", err=True)
+    if invalid_names:
+        typer.echo(
+            f"note: {invalid_names} skill name(s) were not valid names "
+            f"(shown as {INVALID_NAME_PREFIX}<hash>)",
+            err=True,
+        )
 
 
 def _as_dict(item: derive.SkillUsage) -> dict[str, object]:

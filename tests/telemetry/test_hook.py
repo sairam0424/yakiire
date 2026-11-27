@@ -414,6 +414,104 @@ def test_an_oversized_payload_is_refused_without_parsing(tmp_path: Path) -> None
     assert spooled(home) == []
 
 
+def error_kinds(home: Path) -> list[str]:
+    """The `err` of every line in the emitter's error file, in order."""
+    path = home / "telemetry" / "emitter-errors.jsonl"
+    if not path.exists():
+        return []
+    kinds = [json.loads(line)["err"] for line in path.read_text().splitlines()]
+    assert set(kinds) <= set(hook.ERROR_KINDS)  # `status` counts these by name
+    return kinds
+
+
+def test_an_oversized_payload_is_labelled_for_what_it_is(tmp_path: Path) -> None:
+    """It is not bad JSON: it was never parsed. The label tells the owner which problem it is."""
+    home = make_home(tmp_path)
+    assert emit(home, b" " * (hook.MAX_STDIN_BYTES + 1)) == 0
+    assert error_kinds(home) == ["stdin_too_big"]
+
+
+@pytest.mark.parametrize("damage", [b"{not json", b"[1]", b"", b"\xff\xfe"])
+def test_a_damaged_identity_file_is_recorded_not_silent(tmp_path: Path, damage: bytes) -> None:
+    home = make_home(tmp_path)
+    (home / "telemetry" / "identity.json").write_bytes(damage)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert spooled(home) == []
+    assert error_kinds(home) == ["identity_unreadable"]
+
+
+@pytest.mark.parametrize("user_ref", [None, 5, "", "has space", "x" * 200])
+def test_consent_without_a_usable_user_reference_is_recorded(
+    tmp_path: Path, user_ref: object
+) -> None:
+    home = make_home(tmp_path)
+    identity = {"schema": 1, "user_ref": user_ref, "team": None, "enabled": True}
+    (home / "telemetry" / "identity.json").write_text(json.dumps(identity))
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert spooled(home) == []
+    assert error_kinds(home) == ["identity_invalid"]
+
+
+def test_consent_off_stays_silent_even_with_a_bad_user_reference(tmp_path: Path) -> None:
+    home = make_home(tmp_path, enabled=False)
+    identity = {"schema": 1, "user_ref": 5, "team": None, "enabled": False}
+    (home / "telemetry" / "identity.json").write_text(json.dumps(identity))
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert error_kinds(home) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only directory")
+def test_an_unwritable_spool_is_recorded_in_the_error_file(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    spool_dir = home / "telemetry" / "spool"
+    spool_dir.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert emit(home, PRE_TOOL_USE) == 0
+    finally:
+        spool_dir.chmod(stat.S_IRWXU)
+    assert error_kinds(home) == ["spool_write_failed"]
+
+
+def test_an_unexpected_failure_is_recorded_without_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Failure injection: whatever the exception says is never copied into the file."""
+    home = make_home(tmp_path)
+
+    def explode(payload: object, ctx: object) -> None:
+        raise RuntimeError("boom with a private path /Users/someone/secret-project")
+
+    monkeypatch.setattr(hook, "build_envelope", explode)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert error_kinds(home) == ["internal_error"]
+    text = (home / "telemetry" / "emitter-errors.jsonl").read_text()
+    assert "boom" not in text and "secret-project" not in text
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
+def test_an_unexpected_failure_with_collection_opted_out_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = make_home(tmp_path)
+
+    def explode(payload: object, ctx: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hook, "build_envelope", explode)
+    assert emit(home, PRE_TOOL_USE, {"DO_NOT_TRACK": "1"}) == 0
+    assert error_kinds(home) == []
+
+
+def test_a_broken_error_file_cannot_make_the_emitter_fail(tmp_path: Path) -> None:
+    """The error file is itself unwritable (it is a directory): still exit 0, still silent."""
+    home = make_home(tmp_path)
+    (home / "telemetry" / "emitter-errors.jsonl").mkdir()
+    (home / "telemetry" / "identity.json").write_text("{not json")
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert spooled(home) == []
+
+
 @pytest.mark.parametrize("environ", [{"DO_NOT_TRACK": "1"}, {"YAKIIRE_TELEMETRY": "off"}])
 def test_opt_out_writes_nothing_at_all(tmp_path: Path, environ: dict[str, str]) -> None:
     home = make_home(tmp_path)
