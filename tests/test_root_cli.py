@@ -40,3 +40,25 @@ def test_the_description_says_what_exists_not_what_is_planned() -> None:
     text = " ".join(result.output.split())
     assert "skills" in text and "use" in text
     assert "proof before promotion" not in text.lower()
+
+
+def test_the_hook_collector_is_labelled_experimental_where_a_newcomer_meets_it() -> None:
+    """Narrow v0.1: reading usage back is supported; the in-agent hook is not yet."""
+    for command in (
+        ["telemetry", "--help"],
+        ["telemetry", "init", "--help"],
+        ["telemetry", "enable", "--help"],
+        ["telemetry", "hooks", "--help"],
+    ):
+        text = " ".join(runner.invoke(app, command).output.split())
+        assert "experimental" in text, command
+
+
+def test_the_read_only_commands_are_not_labelled_experimental() -> None:
+    for command in (
+        ["telemetry", "top", "--help"],
+        ["telemetry", "unused", "--help"],
+        ["scan", "hash", "--help"],
+    ):
+        text = " ".join(runner.invoke(app, command).output.split())
+        assert "experimental" not in text, command
