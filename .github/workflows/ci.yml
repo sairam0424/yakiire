@@ -1,0 +1,81 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks (${{ matrix.os }}, python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 3.12 is the floor in requires-python; macOS 3.13 is where the project is developed.
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Install the locked environment
+        run: uv sync --locked --python ${{ matrix.python }}
+      - name: Lint
+        run: uv run --python ${{ matrix.python }} ruff check src tests
+      - name: Format
+        run: uv run --python ${{ matrix.python }} ruff format --check src tests
+      - name: Types
+        run: uv run --python ${{ matrix.python }} mypy src tests
+      # `slow` marks the wall-clock tests (redaction timing, emitter latency). Shared runners make
+      # those noisy, so they run in the separate `timing` job below instead of gating the merge.
+      - name: Tests
+        run: uv run --python ${{ matrix.python }} pytest -m "not slow" -rs
+
+  package:
+    name: wheel carries LICENSE and NOTICE
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Build the wheel
+        run: uv build --wheel --out-dir dist
+      - name: Check the license files are inside it
+        run: |
+          python3 - <<'PY'
+          import glob, sys, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          missing = [w for w in ("LICENSE", "NOTICE") if not any(n.endswith("/licenses/" + w) for n in names)]
+          print(wheel, "-> missing from wheel:", missing or "nothing")
+          sys.exit(1 if missing else 0)
+          PY
+
+  timing:
+    name: timing tests (reported, not gating)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Install the locked environment
+        run: uv sync --locked --python 3.13
+      - name: Slow tests
+        run: uv run --python 3.13 pytest -m slow -s -rs
