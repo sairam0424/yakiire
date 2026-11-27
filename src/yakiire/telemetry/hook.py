@@ -30,7 +30,6 @@ MAX_STATE_BYTES = 8 * 1024 * 1024
 SCHEMA = 1
 _ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _INVOKERS = frozenset({"user", "claude", "other"})
-_EVAL_CWD_PREFIXES = ("/tmp/e-", "/private/tmp/e-")
 
 #: Every `err` value the emitter can write to `emitter-errors.jsonl`; `status` counts them by name.
 ERROR_KINDS = (
@@ -93,15 +92,14 @@ def new_envelope_id(now_ms: int) -> str:
     return "".join(reversed(chars))
 
 
-def is_eval_traffic(cwd: object, environ: Mapping[str, str]) -> bool:
-    """D-S05-16: sessions run by our own evals are tagged so no measure counts them."""
-    if environ.get("YAKIIRE_EVAL") == "1" or any(key.startswith("EVAL_") for key in environ):
-        return True
-    if isinstance(cwd, str):
-        for prefix in _EVAL_CWD_PREFIXES:
-            if cwd.startswith(prefix) and len(cwd) > len(prefix) and cwd[len(prefix)] != "/":
-                return True
-    return False
+def is_eval_traffic(environ: Mapping[str, str]) -> bool:
+    """D-S05-16: events from our own evals are tagged so that no measure counts them.
+
+    Only the explicit switch `YAKIIRE_EVAL=1` does it [OWN:eval-explicit]. The spec also tagged any
+    `EVAL_*` variable and any working directory under /tmp/e-*; those belong to other people's
+    workflows and silently dropped real usage from every number, so they are gone.
+    """
+    return environ.get("YAKIIRE_EVAL") == "1"
 
 
 def event_for(payload: Mapping[str, object]) -> str | None:
@@ -289,7 +287,7 @@ def _spool_event(
         envelope_id=new_envelope_id(now),
         team=privacy.clean_token(identity.get("team"), 64),
         installed=installed,
-        is_eval=is_eval_traffic(parsed.get("cwd"), environ),
+        is_eval=is_eval_traffic(environ),
     )
     envelope = build_envelope(parsed, ctx)
     if envelope is None:

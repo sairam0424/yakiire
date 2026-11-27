@@ -217,12 +217,14 @@ def test_a_file_untouched_since_before_the_window_is_not_opened(tmp_path: Path) 
 # --- eval traffic ---------------------------------------------------------------------------------
 
 
-def test_sessions_run_in_an_eval_directory_are_tagged_and_excluded(tmp_path: Path) -> None:
+def test_transcripts_are_never_tagged_eval_whatever_the_directory(tmp_path: Path) -> None:
+    """An old session's environment is unknown, so only the hook can know about YAKIIRE_EVAL=1;
+    a /tmp/e-* directory is ordinary usage and counts."""
     rows = [typed("loop", "p1", 1, cwd="/tmp/e-abc123/work"), expansion(2)]
     session(tmp_path, rows)
     result = read(tmp_path)
-    assert [r["is_eval"] for r in result.rows] == [True]
-    assert derive.usage_by_skill(result.rows) == []
+    assert [r["is_eval"] for r in result.rows] == [False]
+    assert usage(result)["loop"].user == 1
 
 
 # --- privacy ------------------------------------------------------------------------------------
@@ -565,12 +567,15 @@ def test_an_answer_that_says_is_error_false_is_a_success(tmp_path: Path) -> None
     assert [r["event"] for r in read(tmp_path).rows] == ["skill.agent_chosen", "skill.loaded"]
 
 
-def test_model_chosen_calls_in_an_eval_directory_are_tagged_and_excluded(tmp_path: Path) -> None:
+def test_model_chosen_calls_in_a_tmp_e_directory_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YAKIIRE_EVAL", "1")  # today's environment says nothing about old sessions
     call = assistant_skill("alpha", "t1", 1, cwd="/tmp/e-abc123/work")
     session(tmp_path, [call, skill_result("t1", 2)])
     result = read(tmp_path)
-    assert [r["is_eval"] for r in result.rows] == [True, True]
-    assert derive.usage_by_skill(result.rows) == []
+    assert [r["is_eval"] for r in result.rows] == [False, False]
+    assert usage(result)["alpha"].agent == 1
 
 
 def test_model_chosen_calls_respect_the_window(tmp_path: Path) -> None:

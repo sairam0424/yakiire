@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from yakiire.core.clock import parse_utc
-from yakiire.telemetry import hook, inventory, privacy
+from yakiire.telemetry import inventory, privacy
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 LOOKAHEAD_ROWS = 3  # measured: 200 of 204 expansions are the next row, 2 more two rows on
@@ -94,7 +94,6 @@ class _Pending:
     skill: str
     session_id: str
     agent_id: str | None
-    is_eval: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -409,7 +408,7 @@ class _Scanner:
             where,
             envelope_id=envelope_id,
             skill=name,
-            is_eval=hook.is_eval_traffic(row.get("cwd"), {}),
+            is_eval=False,
             prompt_id=prompt_id,
             expansion_type="slash_command",
         )
@@ -462,7 +461,6 @@ class _Scanner:
                 skill=skill,
                 session_id=where.session_id,
                 agent_id=privacy.clean_token(row.get("agentId"), 64),
-                is_eval=hook.is_eval_traffic(row.get("cwd"), {}),
             )
             self.pending[tool_use_id] = call
             uuid = privacy.clean_token(row.get("uuid"), 64) or tool_use_id
@@ -472,7 +470,7 @@ class _Scanner:
                     where,
                     envelope_id=f"{uuid}:{index}",
                     skill=skill,
-                    is_eval=call.is_eval,
+                    is_eval=False,
                     agent_id=call.agent_id,
                     tool_use_id=tool_use_id,
                 )
@@ -500,7 +498,7 @@ class _Scanner:
                     _Where(call.session_id, where.emitted_at, where.at_ms),
                     envelope_id=f"{uuid}:{index}",
                     skill=call.skill,
-                    is_eval=call.is_eval,
+                    is_eval=False,
                     agent_id=call.agent_id,
                     tool_use_id=tool_use_id,
                 )
