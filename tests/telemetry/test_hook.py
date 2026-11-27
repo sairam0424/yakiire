@@ -1,14 +1,18 @@
 """The emitter's projection and its failure behaviour (S05 T1 golden and failure injection)."""
 
+import io
 import json
 import os
 import stat
+import sys
+import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.core.redact_helpers import github_token, survivors
+from tests.telemetry.hang_guard import within
 from yakiire.telemetry import hook, privacy
 
 NOW_MS = 1_795_687_203_600  # 2026-11-26T10:00:03.600Z
@@ -603,3 +607,89 @@ def test_the_agent_is_stamped_from_the_flag(tmp_path: Path) -> None:
 )
 def test_agent_flag_parsing(args: list[str], expected: str) -> None:
     assert hook._agent_from_args(args) == expected
+
+
+# --- audit findings: odd state files and where the hook looks for its state -----------------------
+
+
+def test_a_named_pipe_in_place_of_identity_does_not_block_the_hook(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    identity = home / "telemetry" / "identity.json"
+    identity.unlink()
+    os.mkfifo(identity)
+    with within(10):
+        assert emit(home, PRE_TOOL_USE) == 0
+    assert error_kinds(home) == ["identity_unreadable"] and spooled(home) == []
+
+
+def test_a_named_pipe_in_place_of_installed_skills_does_not_lose_the_event(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    (home / "state").mkdir()
+    os.mkfifo(home / "state" / "installed-skills.json")
+    with within(10):
+        assert emit(home, PRE_TOOL_USE) == 0
+    [row] = spooled(home)
+    assert "skill_version" not in row
+
+
+def test_an_identity_file_over_the_cap_is_refused_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hook, "MAX_IDENTITY_BYTES", 100)
+    home = make_home(tmp_path)
+    (home / "telemetry" / "identity.json").write_bytes(b" " * 101)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert error_kinds(home) == ["identity_unreadable"]
+
+
+def test_the_identity_cap_is_generous_for_a_real_file_and_far_below_a_memory_problem() -> None:
+    """A real identity file is a few hundred bytes."""
+    assert 4 * 1024 <= hook.MAX_IDENTITY_BYTES <= 1024 * 1024
+
+
+def test_a_tilde_in_yakiire_home_is_expanded_like_the_cli_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yakiire.core.config import home_dir
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("YAKIIRE_HOME", "~/state")
+    assert Path(hook._home()) == home_dir() == tmp_path / "state"
+
+
+def test_a_relative_yakiire_home_falls_back_to_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("YAKIIRE_HOME", "relative/dir")
+    assert hook._home() == str(tmp_path / ".yakiire")
+
+
+def test_the_home_argument_beats_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YAKIIRE_HOME", str(tmp_path / "from-env"))
+    chosen = tmp_path / "from-arg"
+    assert hook._home(["--agent", "claude-code", "--home", str(chosen)]) == str(chosen)
+    assert hook._home(["--home=" + str(chosen)]) == str(chosen)
+
+
+def test_a_relative_home_argument_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YAKIIRE_HOME", str(tmp_path / "from-env"))
+    assert hook._home(["--home", "relative"]) == str(tmp_path / "from-env")
+
+
+def test_main_writes_into_the_home_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = make_home(tmp_path)
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
+    monkeypatch.delenv("YAKIIRE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "somewhere-else"))
+    stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(PRE_TOOL_USE).encode()))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert hook.main(["--agent", "claude-code", "--home", str(home)]) == 0
+    assert len(spooled(home)) == 1

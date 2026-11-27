@@ -6,16 +6,42 @@ from typing import Annotated
 
 import typer
 
+import yakiire
 from yakiire.core.errors import YakiireError
 from yakiire.core.folderhash import HashRefused, tree_manifest
 from yakiire.telemetry.cli import app as telemetry_app
 
+
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(f"yakiire {yakiire.__version__}")
+        raise typer.Exit()
+
+
 app = typer.Typer(
-    help="Make agent skills measurable and trustworthy: proof before promotion.",
+    help=(
+        "Find out which Claude Code skills you actually use, and which you never do. "
+        "Reads your own session files; nothing leaves the machine."
+    ),
     no_args_is_help=True,
     add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
 )
-scan_app = typer.Typer(help="Static checks on skills.", no_args_is_help=True)
+scan_app = typer.Typer(help="Checks on a skill folder.", no_args_is_help=True)
+
+
+@app.callback()
+def _root(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_show_version, is_eager=True, help="Show the version and exit."
+        ),
+    ] = False,
+) -> None:
+    pass
+
+
 app.add_typer(telemetry_app, name="telemetry")
 app.add_typer(scan_app, name="scan")
 

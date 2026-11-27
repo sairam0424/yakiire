@@ -104,6 +104,18 @@ def _in_window(row: dict[str, object], since_ms: int | None) -> bool:
         return False
 
 
+def eval_excluded(rows: Iterable[dict[str, object]], since_ms: int | None = None) -> int:
+    """How many events (after the dedupe, inside the window) are tagged eval and so left out of
+    every measure. Reported so that leaving them out is never silent."""
+    return sum(
+        1
+        for row in dedupe(rows)
+        if row.get("is_eval") is True
+        and isinstance(row.get("skill"), str)
+        and _in_window(row, since_ms)
+    )
+
+
 def usage_by_skill(
     rows: Iterable[dict[str, object]], since_ms: int | None = None
 ) -> list[SkillUsage]:

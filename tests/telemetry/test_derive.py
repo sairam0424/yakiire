@@ -210,3 +210,31 @@ def test_the_two_typed_users_of_one_prompt_are_not_merged() -> None:
         typed_in("p1", "alpha", 2, user_ref="ur-b"),
     ]
     assert by_name(rows)["alpha"].user == 2
+
+
+# --- audit finding: events left out of every number must be counted, not silent -------------------
+
+
+def test_eval_tagged_events_are_counted_so_they_can_be_reported() -> None:
+    rows = [
+        typed("alpha", 1),
+        typed("beta", 2, is_eval=True),
+        typed("beta", 3, is_eval=True),
+        chosen("gamma", "t1", 4, is_eval=True),
+    ]
+    assert derive.eval_excluded(rows) == 3
+    assert derive.usage_by_skill(rows)[0].skill == "alpha"
+
+
+def test_the_eval_count_respects_the_window_and_the_dedupe() -> None:
+    old = typed("beta", 1, is_eval=True, emitted_at="2026-10-01T00:00:00.000Z")
+    twice = [
+        chosen("gamma", "t1", 2, is_eval=True, envelope_id="01A"),
+        chosen("gamma", "t1", 2, is_eval=True, envelope_id="01B", emitted_at=f"{BASE}02.004Z"),
+    ]
+    since = parse_utc("2026-11-01T00:00:00Z")
+    assert derive.eval_excluded([old, *twice], since_ms=since) == 1
+
+
+def test_no_eval_events_means_zero() -> None:
+    assert derive.eval_excluded([typed("alpha", 1)]) == 0

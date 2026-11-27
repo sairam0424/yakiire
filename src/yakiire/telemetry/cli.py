@@ -7,6 +7,7 @@ Two deliberate limits of this slice, both written down in the output so nobody i
 * `top` reads the spool directly (the hook-only measure); the database rollup comes later.
 """
 
+import contextlib
 import json
 import os
 import secrets
@@ -15,12 +16,15 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
+from yakiire.core.clock import format_utc_ms, parse_utc
 from yakiire.core.config import home_dir
 from yakiire.telemetry import derive, hook, inventory, privacy, transcripts
 
@@ -82,13 +86,34 @@ def _load_identity(root: Path) -> dict[str, Any]:
     return loaded
 
 
+@contextmanager
+def _explain_os_errors(action: str) -> Iterator[None]:
+    """An ordinary OS error (no permission, disk full, read-only) is a message, not a traceback."""
+    try:
+        yield
+    except OSError as error:
+        where = f" ({error.filename})" if error.filename else ""
+        typer.echo(f"cannot {action}: {error.strerror or error}{where}", err=True)
+        raise typer.Exit(1) from None
+
+
 def _save_identity(root: Path, identity: dict[str, Any]) -> None:
+    """Write the identity through a fresh, exclusive, non-following temporary file, then rename.
+
+    A fixed temporary name would follow a symlink planted there and overwrite its target.
+    """
     path = _identity_path(root)
-    temporary = path.with_suffix(".tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(identity, indent=2) + "\n")
-    os.replace(temporary, path)
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(6)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(temporary, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(identity, indent=2) + "\n")
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):  # cleanup only: the original error is what matters
+            os.unlink(temporary)
+        raise
 
 
 def _check_agent(agent: str) -> None:
@@ -100,8 +125,9 @@ def _check_agent(agent: str) -> None:
 def init(home: HomeOption = None) -> None:
     """Create the private state directories and an opaque, random user reference."""
     root = _root(home)
-    for directory in (root, root / "telemetry", root / "telemetry" / "spool", root / "state"):
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _explain_os_errors("create the state directory"):
+        for directory in (root, root / "telemetry", root / "telemetry" / "spool", root / "state"):
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if _identity_path(root).exists():
         typer.echo(f"Already initialised: {_identity_path(root)} (left unchanged).")
         return
@@ -112,7 +138,8 @@ def init(home: HomeOption = None) -> None:
         "endpoint": DEFAULT_ENDPOINT,
         "enabled": False,
     }
-    _save_identity(root, identity)
+    with _explain_os_errors("save the identity file"):
+        _save_identity(root, identity)
     typer.echo(f"Initialised {root}. Collection is OFF until you run `yakiire telemetry enable`.")
 
 
@@ -130,10 +157,12 @@ def enable(
         raise typer.BadParameter("team must be a short slug (letters, digits, . _ : / - [ ])")
     identity["enabled"] = True
     identity["team"] = team if team is not None else identity.get("team")
-    _save_identity(root, identity)
+    with _explain_os_errors("save the identity file"):
+        _save_identity(root, identity)
     typer.echo("Collection is ON for this machine.")
     typer.echo("No agent settings were changed. Print the hooks and install them yourself:")
-    typer.echo(f"  yakiire telemetry hooks print --agent {agent} --format settings")
+    where = f" --home {root}" if home is not None else ""
+    typer.echo(f"  yakiire telemetry hooks print --agent {agent} --format settings{where}")
 
 
 @app.command()
@@ -142,7 +171,8 @@ def disable(home: HomeOption = None) -> None:
     root = _root(home)
     identity = _load_identity(root)
     identity["enabled"] = False
-    _save_identity(root, identity)
+    with _explain_os_errors("save the identity file"):
+        _save_identity(root, identity)
     typer.echo("Collection is OFF for this machine.")
 
 
@@ -204,12 +234,14 @@ def check_hook(path: str) -> str | None:
     return None
 
 
-def build_hook_groups(exe: str, agent: str, all_tools: bool) -> dict[str, list[dict[str, Any]]]:
+def build_hook_groups(
+    exe: str, agent: str, all_tools: bool, home: Path | None = None
+) -> dict[str, list[dict[str, Any]]]:
     """The `hooks` object for Claude Code (S05 4.2): one command handler per group."""
     handler = {
         "type": "command",
         "command": exe,
-        "args": ["--agent", agent],
+        "args": ["--agent", agent, *(["--home", str(home)] if home is not None else [])],
         "timeout": HOOK_TIMEOUT_SECONDS,
     }
     groups: dict[str, list[dict[str, Any]]] = {}
@@ -234,8 +266,13 @@ def hooks_command(
     all_tools: Annotated[
         bool, typer.Option("--all-tools", help="Also hook every tool call.")
     ] = False,
+    home: HomeOption = None,
 ) -> None:
-    """`print`: the hook configuration as JSON (nothing is written). `verify`: run the hook once."""
+    """`print`: the hook configuration as JSON (nothing is written). `verify`: run the hook once.
+
+    With --home the printed hook reads and writes that state directory (an absolute path); without
+    it the hook uses $YAKIIRE_HOME of the agent's environment, else ~/.yakiire.
+    """
     if action not in ("print", "verify"):
         raise typer.BadParameter("the actions are `print` and `verify`")
     _check_agent(agent)
@@ -243,7 +280,12 @@ def hooks_command(
         raise typer.BadParameter("format must be `plugin` or `settings`")
     path = _resolve_exe(exe)
     if action == "print":
-        typer.echo(json.dumps({"hooks": build_hook_groups(path, agent, all_tools)}, indent=2))
+        if home is not None and not home.is_absolute():
+            raise typer.BadParameter(
+                "--home must be an absolute path: the hook runs from the agent's directory"
+            )
+        groups = build_hook_groups(path, agent, all_tools, home)
+        typer.echo(json.dumps({"hooks": groups}, indent=2))
         return
     problem = check_hook(path)
     if problem is not None:
@@ -293,6 +335,12 @@ def status(home: HomeOption = None) -> None:
     typer.echo(f"state directory   {root}")
     typer.echo(f"collection        {'ON' if identity.get('enabled') is True else 'OFF'}")
     typer.echo(f"emitting          {_emitting(identity, spool_dir)}")
+    hook_home = Path(hook._home())
+    if hook_home.resolve() != root.resolve():
+        typer.echo(
+            f"hook state        the hook looks in {hook_home} unless it was installed "
+            f"with --home {root}"
+        )
     typer.echo(f"team              {identity.get('team') or '-'}")
     typer.echo(
         f"spool             {len(files)} file(s), {sum(f.stat().st_size for f in files)} bytes"
@@ -314,13 +362,33 @@ class _Loaded:
     notes: tuple[str, ...]
 
 
-def _load_spool(root: Path) -> _Loaded:
+def _collection_started(rows: tuple[dict[str, object], ...], since_ms: int) -> tuple[str, ...]:
+    """A note when the spool begins well inside the window: earlier days were never collected."""
+    earliest: int | None = None
+    for row in rows:
+        stamp = row.get("emitted_at")
+        if isinstance(stamp, str):
+            try:
+                moment = parse_utc(stamp)
+            except ValueError:
+                continue
+            earliest = moment if earliest is None else min(earliest, moment)
+    if earliest is None or earliest <= since_ms + DAY_MS:
+        return ()
+    return (
+        f"collection started {format_utc_ms(earliest)[:10]}: earlier days in the window were "
+        "not collected",
+    )
+
+
+def _load_spool(root: Path, since_ms: int) -> _Loaded:
     spool_dir = root / "telemetry" / "spool"
     if not spool_dir.is_dir():
         typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir)
-    return _Loaded(spooled.rows, "spool", spooled.unreadable_lines, {}, ())
+    notes = _collection_started(spooled.rows, since_ms)
+    return _Loaded(spooled.rows, "spool", spooled.unreadable_lines, {}, notes)
 
 
 def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
@@ -368,7 +436,7 @@ def _load_usage(
     if projects_dir is not None and source != "transcripts":
         raise typer.BadParameter("--projects-dir only applies to --source transcripts")
     if source == "spool":
-        return _load_spool(_root(home))
+        return _load_spool(_root(home), since_ms)
     return _load_transcripts(projects_dir, since_ms)
 
 
@@ -391,13 +459,22 @@ def top(
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
     home: HomeOption = None,
 ) -> None:
-    """Skills ranked by use (typed vs model-chosen, attempts, users), from hooks or transcripts."""
+    """Skills ranked by use, from the hook spool or from Claude Code's own session files.
+
+    \b
+    usage     typed + model-chosen calls that completed (failed loads too)
+    agent     model-chosen calls that completed
+    user      typed commands
+    attempts  model-chosen calls that never completed (not in usage)
+    users     distinct people (always 1 for transcripts)
+    """
     if by != "usage":
         raise typer.BadParameter("only --by usage exists in this build")
     since = int(time.time() * 1000) - days * DAY_MS
     loaded = _load_usage(source, home, projects_dir, since)
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
+    left_out = derive.eval_excluded(loaded.rows, since_ms=since)
     report = ranked[:limit]
     if as_json:
         typer.echo(
@@ -407,7 +484,9 @@ def top(
                     "window_days": days,
                     "unreadable_lines": loaded.unreadable_lines,
                     "invalid_name_skills": invalid_names,
+                    "eval_excluded": left_out,
                     **loaded.json_extra,
+                    "skills_total": len(ranked),
                     "skills": [_as_dict(item) for item in report],
                 },
                 indent=2,
@@ -422,8 +501,17 @@ def top(
         )
     if not report:
         typer.echo("(no skill invocations in the window)")
+        if source == "spool":
+            typer.echo(
+                "hint: no hooks installed yet? read Claude Code's own session files instead: "
+                "yakiire telemetry top --source transcripts",
+                err=True,
+            )
+    if len(report) < len(ranked):
+        typer.echo(f"(showing {len(report)} of {len(ranked)}: --limit N shows more)", err=True)
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
+    _eval_note(left_out)
     if loaded.unreadable_lines:
         typer.echo(
             f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
@@ -432,6 +520,15 @@ def top(
         typer.echo(
             f"note: {invalid_names} skill name(s) were not valid names "
             f"(shown as {INVALID_NAME_PREFIX}<hash>)",
+            err=True,
+        )
+
+
+def _eval_note(count: int) -> None:
+    if count:
+        typer.echo(
+            f"note: {count} eval-tagged event(s) were left out of the numbers (an EVAL_* "
+            "variable, YAKIIRE_EVAL=1 or a /tmp/e-* working directory marks eval traffic)",
             err=True,
         )
 
@@ -485,7 +582,13 @@ def unused(
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
     home: HomeOption = None,
 ) -> None:
-    """Skills that are available but were not used in the window: candidates to switch off."""
+    """Skills that are available but were not used in the window: candidates to switch off.
+
+    \b
+    available  on disk, not switched off, not in a disabled plugin
+    used       seen by name in the window (attempts count as seen)
+    never used available, and neither typed nor called by the model
+    """
     config = _config_dir(config_dir)
     since = int(time.time() * 1000) - days * DAY_MS
     if source == "transcripts" and projects_dir is None:
@@ -497,6 +600,7 @@ def unused(
     names = {skill.name for skill in found.available}
     never = sorted((s for s in found.available if s.name not in seen), key=_origin_order)
     outside = sorted(seen - names)
+    left_out = derive.eval_excluded(loaded.rows, since_ms=since)
     shown = never if show_all else never[:limit]
     if as_json:
         typer.echo(
@@ -513,6 +617,7 @@ def unused(
                     "settings_readable": found.settings_readable,
                     "skills_dirs_without_skills": list(found.empty_project_dirs),
                     "not_in_available": outside,
+                    "eval_excluded": left_out,
                     "unreadable_lines": loaded.unreadable_lines,
                     **loaded.json_extra,
                     "unused": [{"skill": s.name, "origin": s.origin} for s in shown],
@@ -533,12 +638,15 @@ def unused(
         typer.echo(f"{skill.name:<40} {skill.origin}")
     if len(shown) < len(never):
         typer.echo(f"(showing {len(shown)} of {len(never)}: --all lists every one)")
-    _unused_notes(loaded, found, outside)
+    _unused_notes(loaded, found, outside, left_out)
 
 
-def _unused_notes(loaded: _Loaded, found: inventory.Inventory, outside: list[str]) -> None:
+def _unused_notes(
+    loaded: _Loaded, found: inventory.Inventory, outside: list[str], left_out: int
+) -> None:
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
+    _eval_note(left_out)
     if loaded.unreadable_lines:
         typer.echo(
             f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
