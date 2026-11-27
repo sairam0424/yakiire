@@ -51,9 +51,12 @@ _CHUNK_BYTES = 1 << 20
 _SKILL_MARKER = b'"Skill"'
 _COMMAND_MARKER = b"command-name"
 _RESULT_MARKER = b'"tool_result"'
+_RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"]{1,96})"')
 _COMMAND = re.compile(r"<command-name>\s*/?([A-Za-z0-9:_.-]{1,80})\s*</command-name>")
 _COMMAND_HEAD_CHARS = 400
 _LOCAL_OUTPUT = ("<local-command-stdout>", "<local-command-stderr>")
+_CAVEAT = "<local-command-caveat>"  # written BEFORE a local command: it belongs to the next one
+_MARKER_HEAD_CHARS = 200  # a marker counts only at the start of a row, not inside a skill body
 
 Row = dict[str, object]
 _Outcome = tuple[list[Row], int] | None
@@ -65,6 +68,14 @@ class TranscriptRead:
     files_read: int
     unreadable_lines: int
     unreadable_files: int
+    unreadable_directories: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Listing:
+    paths: list[str]
+    unreadable_files: int
+    unreadable_directories: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,19 +122,29 @@ def read_transcripts(
     histories are read by several processes; `workers=1` forces one, and any trouble starting or
     running the pool falls back to one process with the same result.
     """
-    paths = _candidate_files(projects_dir, since_ms)
-    outcomes = _scan_all(paths, since_ms, workers)
+    listing = _candidate_files(projects_dir, since_ms)
+    outcomes = _scan_all(listing.paths, since_ms, workers)
     rows: list[Row] = []
-    files_read = unreadable_lines = unreadable_files = 0
+    seen: set[tuple[str, str]] = set()
+    files_read = unreadable_lines = 0
+    unreadable_files = listing.unreadable_files
     for outcome in outcomes:
         if outcome is None:
             unreadable_files += 1
             continue
         found, unreadable = outcome
         files_read += 1
-        rows.extend(found)
         unreadable_lines += unreadable
-    return TranscriptRead(tuple(rows), files_read, unreadable_lines, unreadable_files)
+        for row in found:
+            # A resumed or forked session repeats rows with the same uuid, even when it re-stamps
+            # the session id: count each row once whatever file it is in.
+            key = (str(row["event"]), str(row["envelope_id"]))
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+    return TranscriptRead(
+        tuple(rows), files_read, unreadable_lines, unreadable_files, listing.unreadable_directories
+    )
 
 
 def _worker_count(files: int, workers: int | None) -> int:
@@ -161,9 +182,14 @@ def _scan_outcome(path: str, since_ms: int | None) -> "_Outcome":
         return None
 
 
-def _candidate_files(root: Path, since_ms: int | None) -> list[str]:
+def _candidate_files(root: Path, since_ms: int | None) -> _Listing:
+    """The `.jsonl` files to read, with what could not even be listed. A missing root is empty."""
+    if not root.is_dir():
+        return _Listing([], 0, 0)
     found: list[str] = []
-    for directory, subdirs, names in os.walk(root, followlinks=False):
+    unlistable: list[OSError] = []
+    unstatable = 0
+    for directory, subdirs, names in os.walk(root, followlinks=False, onerror=unlistable.append):
         subdirs.sort()
         for name in sorted(names):
             path = os.path.join(directory, name)
@@ -171,17 +197,38 @@ def _candidate_files(root: Path, since_ms: int | None) -> list[str]:
                 continue
             try:
                 info = os.stat(path)
+            except FileNotFoundError:
+                continue  # removed between listing and stat: Claude Code cleans up old sessions
             except OSError:
+                unstatable += 1
                 continue
             if stat.S_ISREG(info.st_mode) and (
                 since_ms is None or info.st_mtime * 1000 >= since_ms
             ):
                 found.append(path)
-    return found
+    return _Listing(found, unstatable, len(unlistable))
+
+
+def _open_regular(path: str) -> BinaryIO:
+    """Open a regular file for reading; refuse a symlink or anything else when opening.
+
+    The listing checks can be raced (a file swapped for a symlink afterwards), and a named pipe
+    would block the whole scan, so the open itself is the authority: no symlink, no blocking, and
+    only a regular file is handed back.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _scan_file(path: str, since_ms: int | None) -> tuple[list[Row], int]:
-    with open(path, "rb") as handle:
+    with _open_regular(path) as handle:
         if not _has_markers(handle):
             return [], 0
         handle.seek(0)
@@ -311,7 +358,7 @@ class _Scanner:
         if raw is None:
             self.unreadable += 1
             return
-        if not self._worth_parsing(raw):
+        if raw.isspace() or not self._worth_parsing(raw):
             return
         row = _parse(raw)
         if row is None:
@@ -329,7 +376,10 @@ class _Scanner:
         if self.typed is not None or _SKILL_MARKER in raw or _COMMAND_MARKER in raw:
             return True
         if self.pending and _RESULT_MARKER in raw:
-            return any(tool_use_id.encode() in raw for tool_use_id in self.pending)
+            return any(
+                found.group(1).decode("ascii", "replace") in self.pending
+                for found in _RESULT_ID.finditer(raw)
+            )
         return False
 
     def _where(self, row: Row) -> _Where | None:
@@ -369,15 +419,21 @@ class _Scanner:
         self.typed = _TypedCommand(counted, LOOKAHEAD_ROWS)
 
     def _judge_typed(self, row: Row, *, ends_here: bool) -> None:
-        """The first row after a typed command that says what it was decides; the next command or
-        running out of rows means it expanded into nothing (not counted)."""
+        """The first row after a typed command that says what it was decides.
+
+        Local output, or the caveat of the NEXT local command (measured: a `/mcp` that printed
+        nothing was followed by one), means it was not a skill; an `isMeta` row is the expansion;
+        the next typed command or running out of rows means nothing expanded (not counted).
+        """
         typed = self.typed
         if typed is None or ends_here:
             self.typed = None
+            return
+        head = _text(row)[:_MARKER_HEAD_CHARS]
+        if _CAVEAT in head or any(marker in head for marker in _LOCAL_OUTPUT):
+            self.typed = None
         elif row.get("isMeta") is True:
             self.rows.append(typed.row)
-            self.typed = None
-        elif any(marker in _text(row) for marker in _LOCAL_OUTPUT):
             self.typed = None
         else:
             self.typed = _TypedCommand(typed.row, typed.left - 1) if typed.left > 1 else None
@@ -402,7 +458,7 @@ class _Scanner:
             if self._outside_window(where):
                 continue
             tool_input = block.get("input")
-            skill = privacy.safe_name(
+            skill = privacy.skill_name_from_input(
                 tool_input.get("skill") if isinstance(tool_input, dict) else None
             )
             call = _Pending(

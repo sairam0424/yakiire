@@ -123,7 +123,7 @@ def _as_dict(value: object) -> dict[str, object]:
 
 def _skill_name(event: str, payload: Mapping[str, object]) -> str | None:
     if event in ("skill.agent_chosen", "skill.loaded", "skill.load_failed"):
-        return privacy.safe_name(_as_dict(payload.get("tool_input")).get("skill"))
+        return privacy.skill_name_from_input(_as_dict(payload.get("tool_input")).get("skill"))
     if event in ("skill.user_typed", "skill.shell_injected"):
         return privacy.safe_name(payload.get("command_name"))
     return None

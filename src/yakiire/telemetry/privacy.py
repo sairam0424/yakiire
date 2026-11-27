@@ -103,6 +103,18 @@ def safe_name(value: object) -> str:
     return "invalid:" + digest[:12]
 
 
+def skill_name_from_input(value: object) -> str:
+    """`safe_name` of a skill name the MODEL sent in a Skill tool call.
+
+    The model sometimes writes the name the way a user types it (`/loop`, or with stray space).
+    One leading slash and surrounding whitespace are dropped so that both the hooks and the
+    transcript reader name a skill the same way; anything else still has to be a valid name.
+    """
+    if isinstance(value, str):
+        value = value.strip().removeprefix("/")
+    return safe_name(value)
+
+
 def clean_token(value: object, max_len: int = TOKEN_MAX) -> str | None:
     """A short identifier-like string, or None. Used for ids, models, sources and reasons."""
     if not isinstance(value, str) or not 0 < len(value) <= max_len:

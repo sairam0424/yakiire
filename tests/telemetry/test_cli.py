@@ -658,4 +658,71 @@ def test_top_transcripts_missing_directory_is_explained(tmp_path: Path) -> None:
 
 
 def test_top_refuses_an_unknown_source(tmp_path: Path) -> None:
-    assert invoke("telemetry", "top", "--source", "cloud", home=tmp_path).exit_code == 2
+    result = invoke("telemetry", "top", "--source", "cloud", home=tmp_path)
+    assert result.exit_code == 2
+    assert "source must be one of" in ANSI_CODES.sub("", result.output)
+
+
+def test_projects_dir_means_nothing_for_the_spool(tmp_path: Path) -> None:
+    result = invoke("telemetry", "top", "--projects-dir", str(tmp_path), home=tmp_path)
+    assert result.exit_code == 2
+    shown = ANSI_CODES.sub("", result.output)
+    assert "--projects-dir" in shown and "transcripts" in shown
+
+
+def test_top_says_when_transcript_lines_could_not_be_read(tmp_path: Path) -> None:
+    root = tmp_path / "projects"
+    rows: list[Any] = ['{"name":"Skill" this is not json', typed("loop", "p1", 1), expansion(2)]
+    _recent_rows = [r for r in rows if isinstance(r, dict)]
+    _recent(_recent_rows)
+    write_transcript(root / "project-a", "s.jsonl", rows)
+    text = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+    assert "1 transcript line(s) could not be read" in text.output
+    payload = json.loads(
+        invoke(
+            "telemetry", "top", "--source", "transcripts", "--projects-dir", str(root), "--json"
+        ).stdout
+    )
+    assert payload["unreadable_lines"] == 1
+    assert payload["unreadable_files"] == 0 and payload["unreadable_directories"] == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file with mode 000")
+def test_top_says_when_a_transcript_file_could_not_be_opened(tmp_path: Path) -> None:
+    root = _transcripts(tmp_path / "projects")
+    locked = write_transcript(root / "project-b", "locked.jsonl", _recent([typed("loop", "p2", 1)]))
+    locked.chmod(0)
+    try:
+        result = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+    finally:
+        locked.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    assert "1 transcript file(s) could not be opened" in result.output
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list a directory with mode 000")
+def test_top_says_when_a_directory_could_not_be_listed(tmp_path: Path) -> None:
+    root = _transcripts(tmp_path / "projects")
+    locked = root / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        text = invoke("telemetry", "top", "--source", "transcripts", "--projects-dir", str(root))
+        payload = json.loads(
+            invoke(
+                "telemetry", "top", "--source", "transcripts", "--projects-dir", str(root), "--json"
+            ).stdout
+        )
+    finally:
+        locked.chmod(stat.S_IRWXU)
+    assert "1 directory(ies) could not be listed" in text.output
+    assert payload["unreadable_directories"] == 1
+
+
+def test_a_broken_config_dir_is_explained_not_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~no-such-user-xyz/claude")
+    result = invoke("telemetry", "top", "--source", "transcripts")
+    assert result.exit_code == 2
+    assert "CLAUDE_CONFIG_DIR" in result.output
+    assert not isinstance(result.exception, RuntimeError)

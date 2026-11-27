@@ -113,6 +113,26 @@ def local_output(second: int) -> dict[str, Any]:
     }
 
 
+def caveat(second: int) -> dict[str, Any]:
+    """The meta row Claude Code writes BEFORE a local command: it belongs to the next command."""
+    return {
+        "type": "user",
+        "isMeta": True,
+        "uuid": f"c-{second}",
+        "sessionId": SESSION,
+        "timestamp": stamp(second),
+        "message": {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "<local-command-caveat>Caveat: PRIVATE-CAVEAT</local-command-caveat>",
+                }
+            ],
+        },
+    }
+
+
 def assistant_text(second: int) -> dict[str, Any]:
     return {
         "type": "assistant",

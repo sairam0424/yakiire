@@ -324,7 +324,15 @@ def _load_spool(root: Path) -> _Loaded:
 
 
 def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
-    directory = projects_dir if projects_dir is not None else transcripts.default_projects_dir()
+    try:
+        directory = projects_dir if projects_dir is not None else transcripts.default_projects_dir()
+    except RuntimeError:  # `~user` that does not exist, or no home directory to expand
+        typer.echo(
+            "Cannot work out the transcripts directory: CLAUDE_CONFIG_DIR (or the home directory) "
+            "cannot be expanded. Set it to an absolute path or pass --projects-dir.",
+            err=True,
+        )
+        raise typer.Exit(2) from None
     if not directory.is_dir():
         typer.echo(
             f"No transcripts directory at {directory}: pass --projects-dir "
@@ -337,6 +345,8 @@ def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
     notes = [f"read {result.files_read} transcript file(s); nothing was stored or changed"]
     if result.unreadable_files:
         notes.append(f"{result.unreadable_files} transcript file(s) could not be opened")
+    if result.unreadable_directories:
+        notes.append(f"{result.unreadable_directories} directory(ies) could not be listed")
     return _Loaded(
         result.rows,
         "transcript",
@@ -344,6 +354,7 @@ def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
         {
             "transcript_files_read": result.files_read,
             "unreadable_files": result.unreadable_files,
+            "unreadable_directories": result.unreadable_directories,
         },
         tuple(notes),
     )
@@ -373,6 +384,8 @@ def top(
         raise typer.BadParameter("only --by usage exists in this build")
     if source not in USAGE_SOURCES:
         raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
+    if projects_dir is not None and source != "transcripts":
+        raise typer.BadParameter("--projects-dir only applies to --source transcripts")
     since = int(time.time() * 1000) - days * DAY_MS
     loaded = (
         _load_spool(_root(home)) if source == "spool" else _load_transcripts(projects_dir, since)
