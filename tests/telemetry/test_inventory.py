@@ -8,6 +8,9 @@ different display name in their frontmatter).
 
 import json
 import os
+import signal
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -265,3 +268,219 @@ def test_a_skills_folder_that_cannot_be_listed_is_counted(tmp_path: Path) -> Non
     finally:
         (config / "skills").chmod(0o755)
     assert found.available == () and found.unreadable == 1
+
+
+# --- review findings: odd paths, pipes and huge files ---------------------------------------------
+
+
+class Hung(Exception):
+    """Not an OSError on purpose: the code under test catches OSError and would hide it."""
+
+
+@contextmanager
+def within(seconds: int) -> Iterator[None]:
+    """Fail the test instead of hanging it: a named pipe must never block the command."""
+
+    def too_slow(signum: int, frame: object) -> None:
+        raise Hung(f"still running after {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, too_slow)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def set_install_path(config: Path, value: str) -> None:
+    registry = json.loads((config / "plugins" / "installed_plugins.json").read_text())
+    registry["plugins"]["p@m"][0]["installPath"] = value
+    (config / "plugins" / "installed_plugins.json").write_text(json.dumps(registry))
+
+
+@pytest.mark.parametrize("value", ["/tmp/x\u0000y", "/tmp/x\ud800y"])
+def test_an_install_path_that_cannot_be_a_path_is_counted_not_a_crash(
+    tmp_path: Path, value: str
+) -> None:
+    config = make_config(
+        tmp_path / "cfg", user_skills=["alpha"], plugins={"p@m": {"skills": ["a"], "enabled": True}}
+    )
+    set_install_path(config, value)
+    found = inventory.read_inventory(config)
+    assert names(found) == ["alpha"] and found.unreadable == 1
+
+
+@pytest.mark.parametrize("name", ["settings.json", "plugins/installed_plugins.json"])
+def test_a_named_pipe_in_place_of_a_config_file_does_not_hang_the_command(
+    tmp_path: Path, name: str
+) -> None:
+    config = make_config(
+        tmp_path / "cfg", user_skills=["alpha"], plugins={"p@m": {"skills": ["a"], "enabled": True}}
+    )
+    target = config / name
+    target.unlink()
+    os.mkfifo(target)
+    with within(10):
+        found = inventory.read_inventory(config)
+    assert "alpha" in names(found)
+    assert found.settings_readable is (name != "settings.json")
+    assert found.unreadable == (1 if name != "settings.json" else 0)
+
+
+def test_a_directory_named_like_a_config_file_is_unreadable_not_fatal(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"], write_settings=False)
+    (config / "settings.json").mkdir()
+    found = inventory.read_inventory(config)
+    assert names(found) == ["alpha"] and found.settings_readable is False
+
+
+@pytest.mark.parametrize("name", ["settings.json", "plugins/installed_plugins.json"])
+def test_a_config_file_over_the_size_cap_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    config = make_config(
+        tmp_path / "cfg", user_skills=["alpha"], plugins={"p@m": {"skills": ["a"], "enabled": True}}
+    )
+    monkeypatch.setattr(inventory, "MAX_CONFIG_BYTES", 40)
+    found = inventory.read_inventory(config)
+    assert found.settings_readable is False  # the real settings file is over 40 bytes
+    assert found.unreadable >= 1 and "p:a" not in names(found)
+
+
+def test_a_symlinked_settings_file_is_still_read(tmp_path: Path) -> None:
+    """Dotfile managers link settings.json: refusing symlinks here would hide real overrides."""
+    config = make_config(tmp_path / "cfg", user_skills=["alpha", "beta"], overrides=["beta"])
+    real = tmp_path / "dotfiles" / "settings.json"
+    real.parent.mkdir()
+    (config / "settings.json").rename(real)
+    (config / "settings.json").symlink_to(real)
+    found = inventory.read_inventory(config)
+    assert names(found) == ["alpha"] and found.settings_readable is True
+
+
+# --- review findings: a plugin registry entry per scope or version --------------------------------
+
+
+def add_second_entry(config: Path, install: Path) -> None:
+    registry = json.loads((config / "plugins" / "installed_plugins.json").read_text())
+    registry["plugins"]["p@m"].append(
+        {"installPath": str(install), "version": "2", "scope": "project"}
+    )
+    (config / "plugins" / "installed_plugins.json").write_text(json.dumps(registry))
+
+
+def test_a_stale_first_registry_entry_does_not_hide_the_skills_of_the_second(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path / "cfg", plugins={"p@m": {"skills": ["a"], "enabled": True}})
+    live = tmp_path / "live-install"
+    skill_folder(live / "skills", "b")
+    set_install_path(config, str(tmp_path / "deleted-install"))
+    add_second_entry(config, live)
+    assert names(inventory.read_inventory(config)) == ["p:b"]
+
+
+def test_every_registry_entry_adds_its_skills_once(tmp_path: Path) -> None:
+    config = make_config(
+        tmp_path / "cfg", plugins={"p@m": {"skills": ["a", "shared"], "enabled": True}}
+    )
+    newer = tmp_path / "newer-install"
+    skill_folder(newer / "skills", "shared")
+    skill_folder(newer / "skills", "b")
+    add_second_entry(config, newer)
+    assert names(inventory.read_inventory(config)) == ["p:a", "p:b", "p:shared"]
+
+
+def test_the_same_install_path_listed_twice_is_read_once(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", plugins={"p@m": {"skills": ["a"], "enabled": True}})
+    registry = json.loads((config / "plugins" / "installed_plugins.json").read_text())
+    add_second_entry(config, Path(registry["plugins"]["p@m"][0]["installPath"]))
+    found = inventory.read_inventory(config)
+    assert names(found) == ["p:a"] and found.unreadable == 0
+
+
+def test_a_plugin_with_no_usable_install_directory_is_counted(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", plugins={"p@m": {"skills": ["a"], "enabled": True}})
+    set_install_path(config, str(tmp_path / "gone"))
+    found = inventory.read_inventory(config)
+    assert found.available == () and found.unreadable == 1
+
+
+def test_a_plugin_that_ships_commands_only_is_not_an_error(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", plugins={"cmds@m": {"skills": [], "enabled": True}})
+    found = inventory.read_inventory(config)
+    assert found.available == () and found.unreadable == 0
+
+
+# --- review findings: --skills-dir that holds nothing ---------------------------------------------
+
+
+def test_a_project_directory_with_no_skills_is_reported(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    typo = tmp_path / "proj" / ".claude" / "skils"  # a typo: the folder does not exist
+    real = tmp_path / "real" / "skills"
+    skill_folder(real, "x")
+    found = inventory.read_inventory(config, [typo, real])
+    assert found.empty_project_dirs == (str(typo),)
+
+
+# --- review findings: inventory behaviours that had no test ---------------------------------------
+
+
+def test_a_switched_off_name_present_in_two_places_is_counted_once(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["dup"], overrides=["dup"])
+    project = tmp_path / "proj" / "skills"
+    skill_folder(project, "dup")
+    found = inventory.read_inventory(config, [project])
+    assert found.available == () and found.switched_off == 1
+
+
+def test_unreadable_names_are_counted_in_project_folders_too(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg")
+    project = tmp_path / "proj" / "skills"
+    skill_folder(project, "has a space")
+    assert inventory.read_inventory(config, [project]).unreadable == 1
+
+
+def test_unreadable_names_are_counted_in_plugin_skill_folders_too(tmp_path: Path) -> None:
+    config = make_config(
+        tmp_path / "cfg", plugins={"p@m": {"skills": ["good", "bad name"], "enabled": True}}
+    )
+    found = inventory.read_inventory(config)
+    assert names(found) == ["p:good"] and found.unreadable == 1
+
+
+def test_deeply_nested_config_files_are_unreadable_not_a_crash(tmp_path: Path) -> None:
+    config = make_config(
+        tmp_path / "cfg", user_skills=["alpha"], plugins={"p@m": {"skills": ["a"], "enabled": True}}
+    )
+    deep = "[" * 200_000 + "]" * 200_000
+    (config / "settings.json").write_text(deep)
+    (config / "plugins" / "installed_plugins.json").write_text(deep)
+    found = inventory.read_inventory(config)
+    assert names(found) == ["alpha"] and found.settings_readable is False and found.unreadable == 1
+
+
+def test_an_empty_install_path_is_refused_not_read_from_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = make_config(tmp_path / "cfg", plugins={"p@m": {"skills": ["a"], "enabled": True}})
+    decoy = tmp_path / "cwd"
+    skill_folder(decoy / "skills", "from-the-working-directory")
+    set_install_path(config, "")
+    monkeypatch.chdir(decoy)
+    found = inventory.read_inventory(config)
+    assert found.available == () and found.unreadable == 1
+
+
+def test_a_plugin_key_that_cannot_be_a_name_is_refused(tmp_path: Path) -> None:
+    config = make_config(
+        tmp_path / "cfg", plugins={"bad name@m": {"skills": ["a"], "enabled": True}}
+    )
+    found = inventory.read_inventory(config)
+    assert found.available == () and found.unreadable == 1
+
+
+def test_an_empty_claude_config_dir_falls_back_to_the_default() -> None:
+    assert inventory.default_config_dir({"CLAUDE_CONFIG_DIR": ""}) == Path.home() / ".claude"

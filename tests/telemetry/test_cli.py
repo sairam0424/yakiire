@@ -22,7 +22,7 @@ from tests.telemetry.transcript_helpers import (
 )
 from yakiire.cli import app
 from yakiire.core.clock import format_utc_ms
-from yakiire.telemetry import privacy
+from yakiire.telemetry import inventory, privacy
 
 runner = CliRunner()
 # typer forces a coloured terminal when GITHUB_ACTIONS is set, and rich then highlights `-hook`
@@ -850,8 +850,10 @@ def test_unused_reads_transcripts_next_to_the_config_dir_it_was_given(
     config, _ = _unused_setup(tmp_path)
     _transcripts(config / "projects")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # the real ~/.claude must play no part
     result = invoke("telemetry", "unused", "--config-dir", str(config))
     assert result.exit_code == 0 and _counts(result.stdout)["used"] == "2"
+    assert f"scanning {config / 'projects'} " in result.output
 
 
 def test_unused_from_the_spool(tmp_path: Path) -> None:
@@ -917,6 +919,97 @@ def test_unused_and_top_agree_on_what_was_used(tmp_path: Path) -> None:
         )["skills"]
         if item["usage"] or item["attempts"]
     }
-    payload = json.loads(_unused(config, projects, "--json").stdout)
-    available_used = {"alpha", "beta"}
-    assert available_used <= used_by_top and payload["used"] == len(available_used)
+    found = inventory.read_inventory(config)
+    available = {skill.name for skill in found.available}
+    payload = json.loads(_unused(config, projects, "--json", "--all").stdout)
+    assert payload["used"] == len(available & used_by_top)
+    assert {u["skill"] for u in payload["unused"]} == available - used_by_top
+
+
+# --- review findings: the day window, the numbers and the order, --skills-dir, odd registries -----
+
+
+def test_unused_applies_the_day_window(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["recent", "edge", "old", "never"])
+    invoke("telemetry", "init", home=tmp_path / "state")
+    now = int(time.time() * 1000)
+    day = 86_400_000
+    _write_spool(
+        tmp_path / "state",
+        [
+            _row("skill.user_typed", "recent", emitted_at=format_utc_ms(now - 1 * day)),
+            _row("skill.user_typed", "edge", emitted_at=format_utc_ms(now - 27 * day)),
+            _row("skill.user_typed", "old", emitted_at=format_utc_ms(now - 60 * day)),
+        ],
+    )
+
+    def never_used(*extra: str) -> set[str]:
+        out = invoke(
+            "telemetry",
+            "unused",
+            "--source",
+            "spool",
+            "--config-dir",
+            str(config),
+            "--json",
+            *extra,
+            home=tmp_path / "state",
+        )
+        return {u["skill"] for u in json.loads(out.stdout)["unused"]}
+
+    assert never_used() == {"old", "never"}  # the default window is 28 days
+    assert never_used("--days", "90") == {"never"}
+    assert never_used("--days", "2") == {"edge", "old", "never"}
+
+
+def test_unused_numbers_are_not_swapped_and_the_list_is_in_order(tmp_path: Path) -> None:
+    """Asymmetric on purpose: 3 switched off, 1 disabled-plugin skill, one of each origin left."""
+    config = make_config(
+        tmp_path / "cfg",
+        user_skills=["a1", "a2", "a3", "a4", "a5", "a6"],
+        overrides=["a1", "a2", "a3"],
+        plugins={
+            "live@m": {"skills": ["l1"], "enabled": True},
+            "dead@m": {"skills": ["d1"], "enabled": False},
+        },
+    )
+    project = tmp_path / "proj" / "skills"
+    skill_folder(project, "p1")
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    result = _unused(config, projects, "--skills-dir", str(project))
+    assert "3 switched off and 1 from disabled plugins" in result.stdout
+    payload = json.loads(_unused(config, projects, "--skills-dir", str(project), "--json").stdout)
+    assert (payload["switched_off"], payload["disabled_plugin_skills"]) == (3, 1)
+    assert [u["skill"] for u in payload["unused"]] == ["a4", "a5", "a6", "p1", "live:l1"]
+    assert [u["origin"] for u in payload["unused"]] == ["yours"] * 3 + ["project", "live"]
+
+
+def test_unused_shows_25_by_default(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=[f"skill-{n:02d}" for n in range(30)])
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    out = _unused(config, projects).stdout
+    assert len(_table_rows(out)) == 25 and "showing 25 of 30" in out
+
+
+def test_unused_warns_about_a_skills_dir_that_holds_no_skills(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    typo = tmp_path / "proj" / ".claude" / "skils"
+    result = _unused(config, projects, "--skills-dir", str(typo))
+    assert result.exit_code == 0
+    assert f"--skills-dir {typo}: no skill folders found" in result.output
+    payload = json.loads(_unused(config, projects, "--skills-dir", str(typo), "--json").stdout)
+    assert payload["skills_dirs_without_skills"] == [str(typo)]
+    assert (
+        json.loads(_unused(config, projects, "--json").stdout)["skills_dirs_without_skills"] == []
+    )
+
+
+def test_unused_survives_a_registry_path_that_cannot_be_a_path(tmp_path: Path) -> None:
+    config, projects = _unused_setup(tmp_path)
+    registry = json.loads((config / "plugins" / "installed_plugins.json").read_text())
+    registry["plugins"]["live@m"][0]["installPath"] = "/tmp/x\u0000y"
+    (config / "plugins" / "installed_plugins.json").write_text(json.dumps(registry))
+    result = _unused(config, projects, "--json")
+    assert result.exit_code == 0 and json.loads(result.stdout)["unreadable"] == 1

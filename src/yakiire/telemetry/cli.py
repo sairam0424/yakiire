@@ -511,6 +511,7 @@ def unused(
                     "disabled_plugin_skills": found.disabled_plugin_skills,
                     "unreadable": found.unreadable,
                     "settings_readable": found.settings_readable,
+                    "skills_dirs_without_skills": list(found.empty_project_dirs),
                     "not_in_available": outside,
                     "unreadable_lines": loaded.unreadable_lines,
                     **loaded.json_extra,
@@ -551,6 +552,12 @@ def _unused_notes(loaded: _Loaded, found: inventory.Inventory, outside: list[str
     if found.unreadable:
         typer.echo(
             f"note: {found.unreadable} skill folder(s) or plugin(s) could not be read", err=True
+        )
+    for empty in found.empty_project_dirs:
+        typer.echo(
+            f"note: --skills-dir {empty}: no skill folders found (missing, not a directory, "
+            "or no <name>/SKILL.md inside)",
+            err=True,
         )
     if outside:
         listed = ", ".join(outside[:12]) + (" ..." if len(outside) > 12 else "")

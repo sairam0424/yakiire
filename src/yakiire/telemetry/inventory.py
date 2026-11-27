@@ -18,6 +18,7 @@ Everything is read, never written. What cannot be read is counted, not guessed.
 
 import json
 import os
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ from yakiire.telemetry import privacy
 YOURS = "yours"
 PROJECT = "project"
 _OFF = "off"
+MAX_CONFIG_BYTES = 8 * 1024 * 1024  # real settings and registry files are a few KB
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,9 +43,9 @@ class Inventory:
     switched_off: int  # skills on disk that `skillOverrides` turns off
     disabled_plugin_skills: int  # skills of plugins that `enabledPlugins` turns off
     unreadable: int  # folders, registry entries or names that could not be used
-    settings_readable: (
-        bool  # False: nothing could be switched off, so every skill shows as available
-    )
+    # False: nothing could be switched off, so every skill shows as available
+    settings_readable: bool
+    empty_project_dirs: tuple[str, ...] = ()  # directories passed in that held no skill folder
 
 
 def default_config_dir(environ: Mapping[str, str] | None = None) -> Path:
@@ -61,10 +63,13 @@ def read_inventory(config_dir: Path, project_dirs: Sequence[Path] = ()) -> Inven
     own, bad = _skills_in(config_dir / "skills", YOURS, "")
     candidates.extend(own)
     unreadable += bad
+    empty_project_dirs: list[str] = []
     for directory in project_dirs:
         found, bad = _skills_in(directory, PROJECT, "")
         candidates.extend(found)
         unreadable += bad
+        if not found:
+            empty_project_dirs.append(str(directory))
 
     plugin_skills, bad = _plugin_skills(config_dir)
     unreadable += bad
@@ -86,13 +91,38 @@ def read_inventory(config_dir: Path, project_dirs: Sequence[Path] = ()) -> Inven
             switched_off += 1
         else:
             available.append(skill)
-    return Inventory(tuple(available), switched_off, disabled, unreadable, settings_readable)
+    return Inventory(
+        tuple(available),
+        switched_off,
+        disabled,
+        unreadable,
+        settings_readable,
+        tuple(empty_project_dirs),
+    )
+
+
+def _read_config_file(path: Path) -> bytes:
+    """The bytes of a small config file, read through ONE descriptor.
+
+    A named pipe would block the command forever and a huge file would fill memory, so the
+    descriptor is opened without blocking, checked to be a regular file, and read up to a cap. A
+    symlink is followed on purpose: dotfile managers link settings.json into place.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path.name}")
+        data = handle.read(MAX_CONFIG_BYTES + 1)
+    if len(data) > MAX_CONFIG_BYTES:
+        raise OSError(f"{path.name} is over {MAX_CONFIG_BYTES} bytes")
+    return data
 
 
 def _read_settings(path: Path) -> tuple[frozenset[str], dict[str, bool], bool]:
     """(skills switched off, plugin -> enabled, readable). Only these two keys are taken."""
     try:
-        data = json.loads(path.read_bytes())
+        data = json.loads(_read_config_file(path))
     except FileNotFoundError:
         return frozenset(), {}, True  # no settings file: nothing is switched off
     except (OSError, ValueError, RecursionError):
@@ -121,7 +151,7 @@ def _skills_in(directory: Path, origin: str, prefix: str) -> tuple[list[Skill], 
             entries = sorted(listing, key=lambda entry: entry.name)
     except (FileNotFoundError, NotADirectoryError):
         return [], 0
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a NUL byte or a lone surrogate in the path
         return [], 1
     found: list[Skill] = []
     unusable = 0
@@ -143,7 +173,7 @@ def _plugin_skills(config_dir: Path) -> tuple[list[tuple[str, list[Skill]]], int
     """For each installed plugin: its registry key and its skills, named `plugin:skill`."""
     path = config_dir / "plugins" / "installed_plugins.json"
     try:
-        data = json.loads(path.read_bytes())
+        data = json.loads(_read_config_file(path))
     except FileNotFoundError:
         return [], 0
     except (OSError, ValueError, RecursionError):
@@ -154,13 +184,38 @@ def _plugin_skills(config_dir: Path) -> tuple[list[tuple[str, list[Skill]]], int
     result: list[tuple[str, list[Skill]]] = []
     unreadable = 0
     for key, entries in plugins.items():
-        entry = entries[0] if isinstance(entries, list) and entries else None
-        install = entry.get("installPath") if isinstance(entry, dict) else None
+        # One plugin can be installed more than once (per scope, per version): read them all.
+        items = entries if isinstance(entries, list) else []
+        installs = list(
+            dict.fromkeys(
+                item["installPath"]
+                for item in items
+                if isinstance(item, dict)
+                and isinstance(item.get("installPath"), str)
+                and item["installPath"]
+            )
+        )
         plugin = key.partition("@")[0] if isinstance(key, str) else ""
-        if not (isinstance(install, str) and install and privacy.is_valid_name(plugin)):
+        if not (installs and privacy.is_valid_name(plugin)):
             unreadable += 1
             continue
-        found, bad = _skills_in(Path(install) / "skills", plugin, plugin + ":")
-        result.append((key, found))
-        unreadable += bad
+        merged: dict[str, Skill] = {}
+        present = flagged = 0
+        for install in installs:
+            present += _is_directory(install)
+            found, bad = _skills_in(Path(install) / "skills", plugin, plugin + ":")
+            flagged += bad
+            for skill in found:
+                merged.setdefault(skill.name, skill)
+        unreadable += flagged
+        if not present and not flagged:
+            unreadable += 1  # every recorded install directory is gone
+        result.append((key, list(merged.values())))
     return result, unreadable
+
+
+def _is_directory(path: str) -> bool:
+    try:
+        return os.path.isdir(path)
+    except ValueError:  # a NUL byte in the path
+        return False
