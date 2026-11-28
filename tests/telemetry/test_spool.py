@@ -135,3 +135,82 @@ def test_a_line_that_brings_the_log_exactly_to_its_cap_is_written(tmp_path: Path
     spool.append_bytes(str(path), b"12345\n", cap=12)  # 12 bytes: exactly the cap
     spool.append_bytes(str(path), b"x", cap=12)  # one more would pass it
     assert path.read_bytes() == b"12345\n" * 2
+
+
+# --- links above the file: a symlinked directory, a hard link ------------------------------------
+
+
+def test_a_symlinked_directory_below_the_base_is_refused(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    base = tmp_path / "home"
+    base.mkdir()
+    (base / "telemetry").symlink_to(outside)
+    with pytest.raises(OSError):
+        spool.append_bytes(str(base / "telemetry" / "errors.jsonl"), b"x", links_below=1)
+    assert list(outside.iterdir()) == []
+
+
+def test_a_symlinked_spool_directory_is_refused(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    telemetry = tmp_path / "home" / "telemetry"
+    telemetry.mkdir(parents=True)
+    (telemetry / "spool").symlink_to(outside)
+    with pytest.raises(OSError):
+        spool.append_line(
+            str(telemetry / "spool"),
+            T0_MS,
+            b'{"n":1}\n',
+            str(telemetry / "dropped.count"),
+            links_below=2,
+        )
+    assert list(outside.iterdir()) == []
+
+
+def test_the_base_itself_may_be_a_link_because_the_owner_chose_it(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    (real / "telemetry" / "spool").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    spool_dir = link / "telemetry" / "spool"
+    assert spool.append_line(
+        str(spool_dir),
+        T0_MS,
+        b'{"n":1}\n',
+        str(link / "telemetry" / "dropped.count"),
+        links_below=2,
+    )
+    assert (real / "telemetry" / "spool" / "20261126.jsonl").read_bytes() == b'{"n":1}\n'
+
+
+def test_a_file_with_a_second_name_is_refused_and_left_alone(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n")
+    os.link(victim, tmp_path / "20261126.jsonl")
+    with pytest.raises(OSError):
+        spool.append_line(str(tmp_path), T0_MS, b'{"n":1}\n', str(tmp_path / "dropped.count"))
+    os.link(victim, tmp_path / "errors.jsonl")
+    with pytest.raises(OSError):
+        spool.append_bytes(str(tmp_path / "errors.jsonl"), b"x")
+    assert victim.read_text() == "keep\n"
+
+
+def test_the_drop_counter_follows_the_same_rules_as_the_spool(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    home = tmp_path / "home"
+    (home / "spool").mkdir(parents=True)
+    (home / "telemetry").symlink_to(outside)
+    spool.append_line(str(home / "spool"), T0_MS, b"0123456789\n", str(home / "d"), cap=15)
+    with pytest.raises(OSError):  # the second line hits the cap and the counter is under a link
+        spool.append_line(
+            str(home / "spool"),
+            T0_MS,
+            b"0123456789\n",
+            str(home / "telemetry" / "dropped.count"),
+            cap=15,
+            links_below=1,
+            dropped_links_below=1,
+        )
+    assert list(outside.iterdir()) == []

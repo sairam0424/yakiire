@@ -787,3 +787,46 @@ def test_the_error_log_stops_growing_at_its_cap(tmp_path: Path) -> None:
     for _ in range(5):
         assert emit(home, b"{not json") == 0  # each writes a 40-byte error line, if it can
     assert log.stat().st_size <= hook.ERROR_LOG_CAP
+
+
+# --- links above the file: the hook refuses a linked spool or telemetry directory -----------------
+
+
+def test_a_symlinked_spool_directory_is_refused_and_nothing_lands_outside(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (home / "telemetry" / "spool").rmdir()
+    (home / "telemetry" / "spool").symlink_to(outside)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert list(outside.iterdir()) == []
+    assert error_kinds(home) == ["spool_write_failed"]
+
+
+def test_a_symlinked_telemetry_directory_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    real = make_home(tmp_path)  # a complete, enabled state directory
+    home = tmp_path / "linked-home"
+    (home / "state").mkdir(parents=True)
+    (home / "telemetry").symlink_to(real / "telemetry")
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert list((real / "telemetry" / "spool").iterdir()) == []
+    assert not (real / "telemetry" / "emitter-errors.jsonl").exists()
+
+
+def test_a_hard_link_at_todays_spool_file_is_refused_and_left_alone(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n")
+    os.link(victim, home / "telemetry" / "spool" / TODAYS_SPOOL_FILE)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert victim.read_text() == "keep\n"
+    assert error_kinds(home) == ["spool_write_failed"]
+
+
+def test_the_state_directory_itself_may_be_a_link(tmp_path: Path) -> None:
+    real = make_home(tmp_path)
+    link = tmp_path / "home-link"
+    link.symlink_to(real)
+    assert emit(link, PRE_TOOL_USE) == 0
+    [row] = spooled(real)
+    assert row["event"] == "skill.agent_chosen"
