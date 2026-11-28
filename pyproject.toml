@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-authors = [{ name = "sairam0424" }]
+authors = [{ name = "Sairam Ugge", email = "uggesairam0000@gmail.com" }]
 dependencies = [
     "typer>=0.29,<0.30",
 ]
