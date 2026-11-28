@@ -1400,3 +1400,62 @@ def test_the_safe_skill_copy_never_changes_the_row_it_was_given() -> None:
     safe = telemetry_cli._with_safe_skill(hostile)
     assert hostile["skill"] == "bad name\x1b[2J"  # the input is untouched
     assert str(safe["skill"]).startswith("invalid:") and safe["event"] == "skill.user_typed"
+
+
+def test_top_survives_a_spool_line_with_a_list_where_the_event_name_goes(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    bad = {**_row("skill.user_typed", "alpha"), "event": ["x"], "tool_use_id": "t1"}
+    _write_spool(tmp_path, [_row("skill.user_typed", "beta"), bad])
+    result = invoke("telemetry", "top", home=tmp_path)
+    assert result.exit_code == 0 and "beta" in result.stdout
+    assert "1 spool line(s) could not be read" in result.output
+
+
+def test_top_says_when_it_stopped_at_a_limit_and_names_no_pipe_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yakiire.telemetry import derive
+
+    monkeypatch.setattr(derive, "MAX_SPOOL_ROWS", 2)
+    invoke("telemetry", "init", home=tmp_path)
+    rows = [_row("skill.user_typed", name, envelope_id=name) for name in ("a", "b", "c")]
+    _write_spool(tmp_path, rows)
+    result = invoke("telemetry", "top", home=tmp_path)
+    assert "reading stopped at a limit" in result.output and "use a shorter --days" in result.output
+    assert "collection started" not in result.output  # earlier data may exist: do not claim it
+    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    assert payload["spool_capped"] is True
+
+
+def test_unreadable_spool_files_hide_the_collection_started_note(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    (tmp_path / "telemetry" / "spool" / "20261101.jsonl").mkdir()  # could hold earlier days
+    out = invoke("telemetry", "top", home=tmp_path).output
+    assert "1 spool file(s) could not be read" in out and "collection started" not in out
+
+
+def test_status_does_not_say_emitting_when_todays_spool_file_is_a_named_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yakiire.telemetry import spool
+
+    started(tmp_path, monkeypatch)
+    today = tmp_path / "telemetry" / "spool" / spool.day_file_name(int(time.time() * 1000))
+    os.mkfifo(today)
+    line = status_line(invoke("telemetry", "status", home=tmp_path).stdout, "emitting")
+    assert line.split(None, 1)[1].startswith("NO (") and "not a plain file" in line
+
+
+def test_enable_refuses_to_write_an_identity_file_the_hook_would_then_refuse_to_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch, enable=False)
+    path = tmp_path / "telemetry" / "identity.json"
+    data = json.loads(path.read_text())
+    data["x"] = [[]] * 12000  # a few KB compact, far over the cap once written with indent=2
+    path.write_text(json.dumps(data))
+    before = path.read_text()
+    result = invoke("telemetry", "enable", home=tmp_path)
+    assert result.exit_code != 0 and "ON" not in result.stdout
+    assert path.read_text() == before  # nothing was written

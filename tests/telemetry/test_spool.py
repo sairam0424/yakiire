@@ -127,3 +127,11 @@ def test_append_bytes_with_a_cap_stops_at_the_cap_without_failing(tmp_path: Path
     for _ in range(5):
         spool.append_bytes(str(path), b"12345\n", cap=14)
     assert path.read_bytes() == b"12345\n" * 2  # a third line would reach 18 bytes
+
+
+def test_a_line_that_brings_the_log_exactly_to_its_cap_is_written(tmp_path: Path) -> None:
+    path = tmp_path / "errors.jsonl"
+    spool.append_bytes(str(path), b"12345\n", cap=12)
+    spool.append_bytes(str(path), b"12345\n", cap=12)  # 12 bytes: exactly the cap
+    spool.append_bytes(str(path), b"x", cap=12)  # one more would pass it
+    assert path.read_bytes() == b"12345\n" * 2
