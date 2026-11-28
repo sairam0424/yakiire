@@ -830,3 +830,53 @@ def test_the_state_directory_itself_may_be_a_link(tmp_path: Path) -> None:
     assert emit(link, PRE_TOOL_USE) == 0
     [row] = spooled(real)
     assert row["event"] == "skill.agent_chosen"
+
+
+def test_the_hook_asks_for_linked_folders_to_be_refused_at_every_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pin the arguments: a different value would reopen the hole and no other test would notice."""
+    from yakiire.telemetry import spool
+
+    seen: dict[str, Any] = {}
+    real_line, real_bytes = spool.append_line, spool.append_bytes
+
+    def line(*args: Any, **kwargs: Any) -> bool:
+        seen["line"] = kwargs
+        return real_line(*args, **kwargs)
+
+    def raw(*args: Any, **kwargs: Any) -> None:
+        seen["bytes"] = kwargs
+        real_bytes(*args, **kwargs)
+
+    monkeypatch.setattr(spool, "append_line", line)
+    monkeypatch.setattr(spool, "append_bytes", raw)
+    home = make_home(tmp_path)
+    assert emit(home, PRE_TOOL_USE) == 0 and emit(home, b"{not json") == 0
+    assert seen["line"]["links_below"] == 2 and seen["line"]["dropped_links_below"] == 1
+    assert seen["bytes"]["links_below"] == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permission bits")
+@pytest.mark.parametrize("folder", ["", "telemetry", "telemetry/spool"])
+def test_a_folder_without_the_read_bit_loses_the_event_and_status_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str
+) -> None:
+    """The hook now opens each folder on the way to its file, which needs the read bit."""
+    from typer.testing import CliRunner
+
+    from yakiire.cli import app
+
+    home = make_home(tmp_path)
+    target = home / folder if folder else home
+    target.chmod(0o300)
+    try:
+        assert emit(home, PRE_TOOL_USE) == 0
+        monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+        monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
+        status = CliRunner().invoke(app, ["telemetry", "status", "--home", str(home)])
+    finally:
+        target.chmod(0o700)
+    assert spooled(home) == []
+    # for the state folder itself the command line already refuses a folder it cannot read
+    assert "no read permission" in status.output or "not readable" in status.output

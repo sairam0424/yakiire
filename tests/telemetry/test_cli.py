@@ -1588,3 +1588,23 @@ def test_status_does_not_say_emitting_when_todays_spool_file_has_a_second_name(
     os.link(victim, tmp_path / "telemetry" / "spool" / spool.day_file_name(int(time.time() * 1000)))
     line = status_line(invoke("telemetry", "status", home=tmp_path).stdout, "emitting")
     assert line.split(None, 1)[1].startswith("NO (") and "single name" in line
+
+
+def test_enable_says_so_when_the_hook_would_not_write_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch, enable=False)
+    spool_dir = tmp_path / "telemetry" / "spool"
+    spool_dir.rmdir()
+    spool_dir.symlink_to(tmp_path)  # a folder the hook refuses to write through
+    result = invoke("telemetry", "enable", home=tmp_path)
+    assert result.exit_code == 0 and "Collection is ON" in result.output
+    assert "would not write yet" in result.output and "symlink" in result.output
+
+
+def test_enable_stays_quiet_when_the_hook_would_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch, enable=False)
+    result = invoke("telemetry", "enable", home=tmp_path)
+    assert result.exit_code == 0 and "would not write" not in result.output

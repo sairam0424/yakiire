@@ -189,6 +189,9 @@ def enable(
     with _explain_os_errors("save the identity file"):
         _save_identity(root, identity)
     typer.echo("Collection is ON for this machine.")
+    verdict = _emitting(identity, _root(home) / "telemetry" / "spool")
+    if not verdict.startswith("YES"):
+        typer.echo(f"note: a hook run from here would not write yet: {verdict}", err=True)
     typer.echo("No agent settings were changed. Print the hooks and install them yourself:")
     where = f" --home {root}" if home is not None else ""
     typer.echo(f"  yakiire telemetry hooks print --agent {agent} --format settings{where}")
@@ -338,6 +341,10 @@ def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
     for folder in (spool_dir.parent, spool_dir):  # `telemetry`, then `spool`
         if folder.is_symlink():
             return f"NO ({folder.name} is a symlink: the hook refuses to write through one)"
+    for folder in (spool_dir.parent.parent, spool_dir.parent, spool_dir):  # state, telemetry, spool
+        if folder.is_dir() and not os.access(folder, os.R_OK | os.X_OK):
+            # The hook opens each folder to reach the file inside it, which needs the read bit
+            return f"NO ({folder} has no read permission: the hook cannot open it)"
     if not (spool_dir.is_dir() and os.access(spool_dir, os.W_OK | os.X_OK)):
         return f"NO (the spool directory {spool_dir} is missing or not writable)"
     today = spool_dir / spool.day_file_name(int(time.time() * 1000))
