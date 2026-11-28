@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import stat
 import sys
 import types
@@ -878,5 +879,9 @@ def test_a_folder_without_the_read_bit_loses_the_event_and_status_says_so(
     finally:
         target.chmod(0o700)
     assert spooled(home) == []
+    # Colours, the error box and line breaks (which depend on the path length and the width of
+    # the terminal) are taken out before looking for the words.
+    shown = re.sub(r"\x1b\[[0-9;]*m", "", status.output)
+    shown = " ".join(re.sub(r"[│╭╮╰╯─]", " ", shown).split())
     # for the state folder itself the command line already refuses a folder it cannot read
-    assert "no read permission" in status.output or "not readable" in status.output
+    assert "no read permission" in shown or "not readable" in shown
