@@ -450,7 +450,7 @@ def test_top_ranks_skills_by_usage(tmp_path: Path) -> None:
             _row("skill.agent_chosen", "gamma", tool_use_id="t1"),
         ],
     )
-    table = invoke("telemetry", "top", home=tmp_path).stdout.splitlines()
+    table = invoke("telemetry", "top", "--source", "spool", home=tmp_path).stdout.splitlines()
     names = [line.split()[0] for line in table[1:] if line.strip()]
     assert names[:3] == ["alpha", "beta", "gamma"]
     gamma = next(line for line in table if line.startswith("gamma")).split()
@@ -460,7 +460,9 @@ def test_top_ranks_skills_by_usage(tmp_path: Path) -> None:
 def test_top_json(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
-    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout
+    )
     assert payload["skills"] == [
         {"skill": "alpha", "usage": 1, "agent": 0, "user": 1, "attempts": 0, "users": 1}
     ]
@@ -479,28 +481,41 @@ def test_top_json_counts_the_skills_whose_name_was_not_a_valid_name(tmp_path: Pa
             _row("skill.user_typed", "invalid:ba9876543210"),
         ],
     )
-    payload = json.loads(invoke("telemetry", "top", "--json", "--limit", "1", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke(
+            "telemetry", "top", "--source", "spool", "--json", "--limit", "1", home=tmp_path
+        ).stdout
+    )
     assert payload["invalid_name_skills"] == 2  # counted before --limit cuts the list
-    text = invoke("telemetry", "top", home=tmp_path)
+    text = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
     assert "2 skill name(s) were not valid names" in text.output
 
 
 def test_top_json_reports_zero_invalid_names_when_there_are_none(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
-    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout
+    )
     assert payload["invalid_name_skills"] == 0
-    assert "not valid names" not in invoke("telemetry", "top", home=tmp_path).output
+    assert (
+        "not valid names"
+        not in invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
+    )
 
 
 def test_top_limit_and_empty_window(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha"), _row("skill.user_typed", "beta")])
-    limited = invoke("telemetry", "top", "--limit", "1", home=tmp_path).stdout.splitlines()
+    limited = invoke(
+        "telemetry", "top", "--source", "spool", "--limit", "1", home=tmp_path
+    ).stdout.splitlines()
     assert len([line for line in limited if line.strip()]) == 2  # header plus one row
     empty = tmp_path / "empty"
     invoke("telemetry", "init", home=empty)
-    assert "no skill invocations" in invoke("telemetry", "top", home=empty).stdout
+    assert (
+        "no skill invocations" in invoke("telemetry", "top", "--source", "spool", home=empty).stdout
+    )
 
 
 def test_top_refuses_measures_that_do_not_exist_yet(tmp_path: Path) -> None:
@@ -510,7 +525,7 @@ def test_top_refuses_measures_that_do_not_exist_yet(tmp_path: Path) -> None:
 
 
 def test_top_without_a_spool_says_so(tmp_path: Path) -> None:
-    result = invoke("telemetry", "top", home=tmp_path / "nowhere")
+    result = invoke("telemetry", "top", "--source", "spool", home=tmp_path / "nowhere")
     assert result.exit_code == 2
     assert "telemetry init" in result.output
 
@@ -622,7 +637,9 @@ def test_top_json_says_where_the_numbers_came_from(tmp_path: Path) -> None:
 def test_top_json_from_the_spool_still_says_spool(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
-    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout
+    )
     assert payload["source"] == "spool"
 
 
@@ -666,7 +683,9 @@ def test_top_refuses_an_unknown_source(tmp_path: Path) -> None:
 
 
 def test_projects_dir_means_nothing_for_the_spool(tmp_path: Path) -> None:
-    result = invoke("telemetry", "top", "--projects-dir", str(tmp_path), home=tmp_path)
+    result = invoke(
+        "telemetry", "top", "--source", "spool", "--projects-dir", str(tmp_path), home=tmp_path
+    )
     assert result.exit_code == 2
     shown = ANSI_CODES.sub("", result.output)
     assert "--projects-dir" in shown and "transcripts" in shown
@@ -1110,18 +1129,26 @@ def test_top_says_how_many_eval_tagged_events_it_left_out(tmp_path: Path) -> Non
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, _eval_rows())
     assert (
-        "2 eval-tagged event(s) were left out" in invoke("telemetry", "top", home=tmp_path).output
+        "2 eval-tagged event(s) were left out"
+        in invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
     )
-    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout
+    )
     assert payload["eval_excluded"] == 2
 
 
 def test_top_does_not_mention_eval_when_there_is_none(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
-    assert "eval-tagged" not in invoke("telemetry", "top", home=tmp_path).output
     assert (
-        json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)["eval_excluded"] == 0
+        "eval-tagged" not in invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
+    )
+    assert (
+        json.loads(invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout)[
+            "eval_excluded"
+        ]
+        == 0
     )
 
 
@@ -1147,29 +1174,34 @@ def test_transcripts_are_never_eval_tagged_so_nothing_is_left_out(tmp_path: Path
 def test_top_json_says_how_many_skills_exist_beyond_the_limit(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha"), _row("skill.user_typed", "beta")])
-    payload = json.loads(invoke("telemetry", "top", "--json", "--limit", "1", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke(
+            "telemetry", "top", "--source", "spool", "--json", "--limit", "1", home=tmp_path
+        ).stdout
+    )
     assert payload["skills_total"] == 2 and len(payload["skills"]) == 1
-    text = invoke("telemetry", "top", "--limit", "1", home=tmp_path).output
+    text = invoke("telemetry", "top", "--source", "spool", "--limit", "1", home=tmp_path).output
     assert "showing 1 of 2" in text
 
 
 def test_top_does_not_say_showing_when_everything_is_shown(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
-    assert "showing" not in invoke("telemetry", "top", home=tmp_path).output
+    assert "showing" not in invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
 
 
 def test_an_empty_spool_points_at_the_transcripts(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
-    result = invoke("telemetry", "top", home=tmp_path)
+    result = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
     assert "no skill invocations" in result.stdout
-    assert "--source transcripts" in result.output  # the hint goes to stderr: stdout stays a table
+    assert "No hooks installed?" in result.output  # the hint goes to stderr: stdout stays a table
+    assert "without --source spool" in result.output
 
 
 def test_a_spool_that_started_recently_says_so(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
-    out = invoke("telemetry", "top", home=tmp_path).output
+    out = invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
     assert "collection started" in out and "not collected" in out
 
 
@@ -1180,7 +1212,10 @@ def test_a_spool_that_covers_the_window_does_not_say_so(tmp_path: Path) -> None:
         tmp_path,
         [_row("skill.user_typed", "alpha", emitted_at=old), _row("skill.user_typed", "beta")],
     )
-    assert "collection started" not in invoke("telemetry", "top", home=tmp_path).output
+    assert (
+        "collection started"
+        not in invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
+    )
 
 
 def test_the_help_defines_the_words_the_numbers_use() -> None:
@@ -1211,9 +1246,11 @@ def test_top_reads_past_a_named_pipe_in_the_spool_and_says_so(tmp_path: Path) ->
     # One alarm per call: the CLI runner swallows the alarm's exception, so a regression would
     # otherwise let the second call wait forever instead of failing.
     with within(10):
-        result = invoke("telemetry", "top", home=tmp_path)
+        result = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
     with within(10):
-        payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+        payload = json.loads(
+            invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout
+        )
     assert result.exit_code == 0 and "alpha" in result.stdout
     assert "1 spool file(s) could not be read" in result.output
     assert payload["unreadable_files"] == 1
@@ -1240,7 +1277,7 @@ def test_top_does_not_read_spool_files_that_ended_before_the_window(tmp_path: Pa
     long_ago = time.time() - 90 * 86_400
     os.utime(old, (long_ago, long_ago))
     _write_spool(tmp_path, [_row("skill.user_typed", "fresh")])
-    result = invoke("telemetry", "top", home=tmp_path)
+    result = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
     assert "fresh" in result.stdout and "ancient" not in result.stdout
     assert "collection started" not in result.output  # the spool began long before the window
 
@@ -1248,7 +1285,7 @@ def test_top_does_not_read_spool_files_that_ended_before_the_window(tmp_path: Pa
 def test_a_crafted_skill_name_in_the_spool_is_not_printed_raw(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "\x1b[2J\x1b[31mHACKED\nfake-row 9 9 9 9 9")])
-    out = invoke("telemetry", "top", home=tmp_path).stdout
+    out = invoke("telemetry", "top", "--source", "spool", home=tmp_path).stdout
     assert "\x1b" not in out and "fake-row" not in out
     assert "invalid:" in out
 
@@ -1406,7 +1443,7 @@ def test_top_survives_a_spool_line_with_a_list_where_the_event_name_goes(tmp_pat
     invoke("telemetry", "init", home=tmp_path)
     bad = {**_row("skill.user_typed", "alpha"), "event": ["x"], "tool_use_id": "t1"}
     _write_spool(tmp_path, [_row("skill.user_typed", "beta"), bad])
-    result = invoke("telemetry", "top", home=tmp_path)
+    result = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
     assert result.exit_code == 0 and "beta" in result.stdout
     assert "1 spool line(s) could not be read" in result.output
 
@@ -1420,10 +1457,12 @@ def test_top_says_when_it_stopped_at_a_limit_and_names_no_pipe_for_it(
     invoke("telemetry", "init", home=tmp_path)
     rows = [_row("skill.user_typed", name, envelope_id=name) for name in ("a", "b", "c")]
     _write_spool(tmp_path, rows)
-    result = invoke("telemetry", "top", home=tmp_path)
+    result = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
     assert "reading stopped at a limit" in result.output and "use a shorter --days" in result.output
     assert "collection started" not in result.output  # earlier data may exist: do not claim it
-    payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    payload = json.loads(
+        invoke("telemetry", "top", "--source", "spool", "--json", home=tmp_path).stdout
+    )
     assert payload["spool_capped"] is True
 
 
@@ -1431,7 +1470,7 @@ def test_unreadable_spool_files_hide_the_collection_started_note(tmp_path: Path)
     invoke("telemetry", "init", home=tmp_path)
     _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
     (tmp_path / "telemetry" / "spool" / "20261101.jsonl").mkdir()  # could hold earlier days
-    out = invoke("telemetry", "top", home=tmp_path).output
+    out = invoke("telemetry", "top", "--source", "spool", home=tmp_path).output
     assert "1 spool file(s) could not be read" in out and "collection started" not in out
 
 
@@ -1459,3 +1498,44 @@ def test_enable_refuses_to_write_an_identity_file_the_hook_would_then_refuse_to_
     result = invoke("telemetry", "enable", home=tmp_path)
     assert result.exit_code != 0 and "ON" not in result.stdout
     assert path.read_text() == before  # nothing was written
+
+
+# --- `top` reads the session files by default, like `unused` ------------------------------
+
+
+def test_top_reads_the_session_files_when_no_source_is_given(tmp_path: Path) -> None:
+    root = _transcripts(tmp_path / "projects")
+    result = invoke("telemetry", "top", "--projects-dir", str(root))
+    assert result.exit_code == 0 and "alpha" in result.stdout
+    payload = json.loads(invoke("telemetry", "top", "--projects-dir", str(root), "--json").stdout)
+    assert payload["source"] == "transcripts"
+
+
+def test_top_by_default_needs_no_state_directory_and_creates_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _transcripts(tmp_path / "projects")
+    monkeypatch.setenv("YAKIIRE_HOME", str(tmp_path / "never-created"))
+    result = invoke("telemetry", "top", "--projects-dir", str(root))
+    assert result.exit_code == 0 and "telemetry init" not in result.output
+    assert not (tmp_path / "never-created").exists()
+
+
+def test_the_spool_is_still_there_when_asked_for(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "from-the-spool")])
+    result = invoke("telemetry", "top", "--source", "spool", home=tmp_path)
+    assert "from-the-spool" in result.stdout
+
+
+@pytest.mark.parametrize("command", ["top", "unused"])
+def test_home_means_nothing_for_the_session_files(tmp_path: Path, command: str) -> None:
+    """After the default changed, `--home` alone must not silently read something else."""
+    result = invoke("telemetry", command, home=tmp_path)
+    shown = ANSI_CODES.sub("", result.output)
+    assert result.exit_code == 2 and "--home" in shown and "spool" in shown
+
+
+def test_the_help_names_the_default_source() -> None:
+    shown = " ".join(ANSI_CODES.sub("", invoke("telemetry", "top", "--help").output).split())
+    assert "[default: transcripts]" in shown

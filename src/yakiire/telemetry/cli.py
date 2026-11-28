@@ -516,6 +516,8 @@ def _load_usage(
         raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
     if projects_dir is not None and source != "transcripts":
         raise typer.BadParameter("--projects-dir only applies to --source transcripts")
+    if home is not None and source != "spool":
+        raise typer.BadParameter("--home only applies to --source spool")
     if source == "spool":
         return _load_spool(_root(home), since_ms)
     return _load_transcripts(projects_dir, since_ms)
@@ -529,10 +531,10 @@ def top(
     source: Annotated[
         str,
         typer.Option(
-            help="`spool` (events from the installed hooks) or `transcripts` (read Claude "
-            "Code's own session files; works with no setup and stores nothing)."
+            help="`transcripts` (read Claude Code's own session files; works with no setup and "
+            "stores nothing) or `spool` (events recorded by the opt-in hook collector)."
         ),
-    ] = "spool",
+    ] = "transcripts",
     projects_dir: Annotated[
         Path | None,
         typer.Option("--projects-dir", help="Transcripts directory (default: ~/.claude/projects)."),
@@ -540,7 +542,7 @@ def top(
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
     home: HomeOption = None,
 ) -> None:
-    """Skills ranked by use, from the hook spool or from Claude Code's own session files.
+    """Skills ranked by use, from Claude Code's own session files (or the hook spool).
 
     \b
     usage     typed + model-chosen calls that completed (failed loads too)
@@ -584,8 +586,8 @@ def top(
         typer.echo("(no skill invocations in the window)")
         if source == "spool":
             typer.echo(
-                "hint: no hooks installed yet? read Claude Code's own session files instead: "
-                "yakiire telemetry top --source transcripts",
+                "hint: this read the hook spool. No hooks installed? Claude Code's own session "
+                "files need none: run `yakiire telemetry top` without --source spool",
                 err=True,
             )
     if len(report) < len(ranked):
