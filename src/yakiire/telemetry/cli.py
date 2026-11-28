@@ -4,7 +4,8 @@ Two deliberate limits of this slice, both written down in the output so nobody i
 
 * `enable` only flips the consent flag; it does NOT edit any agent settings file. Installing the
   hooks is `hooks print` plus a human decision (D-S05-18: opt-in per machine).
-* `top` reads the spool directly (the hook-only measure); the database rollup comes later.
+* `top` and `unused` read Claude Code's session files by default; `--source spool` reads
+  the hook collector's spool directly (the hook-only measure). The database rollup comes later.
 """
 
 import contextlib
@@ -42,6 +43,14 @@ app = typer.Typer(
 HomeOption = Annotated[
     Path | None,
     typer.Option("--home", help="State directory (default: $YAKIIRE_HOME or ~/.yakiire)."),
+]
+SpoolHomeOption = Annotated[
+    Path | None,
+    typer.Option(
+        "--home",
+        help="State directory of the hook spool; only with --source spool "
+        "(default: $YAKIIRE_HOME or ~/.yakiire).",
+    ),
 ]
 SUPPORTED_AGENTS = ("claude-code",)
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
@@ -509,15 +518,20 @@ def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
     )
 
 
-def _load_usage(
-    source: str, home: Path | None, projects_dir: Path | None, since_ms: int
-) -> _Loaded:
+def _check_source_options(source: str, home: Path | None, projects_dir: Path | None) -> None:
+    """Refuse an option that does not go with the chosen source (before anything is read)."""
     if source not in USAGE_SOURCES:
         raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
     if projects_dir is not None and source != "transcripts":
         raise typer.BadParameter("--projects-dir only applies to --source transcripts")
     if home is not None and source != "spool":
         raise typer.BadParameter("--home only applies to --source spool")
+
+
+def _load_usage(
+    source: str, home: Path | None, projects_dir: Path | None, since_ms: int
+) -> _Loaded:
+    _check_source_options(source, home, projects_dir)
     if source == "spool":
         return _load_spool(_root(home), since_ms)
     return _load_transcripts(projects_dir, since_ms)
@@ -540,7 +554,7 @@ def top(
         typer.Option("--projects-dir", help="Transcripts directory (default: ~/.claude/projects)."),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
-    home: HomeOption = None,
+    home: SpoolHomeOption = None,
 ) -> None:
     """Skills ranked by use, from Claude Code's own session files (or the hook spool).
 
@@ -663,7 +677,7 @@ def unused(
         typer.Option("--skills-dir", help="Also count the skill folders in this directory."),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
-    home: HomeOption = None,
+    home: SpoolHomeOption = None,
 ) -> None:
     """Skills that are available but were not used in the window: candidates to switch off.
 
@@ -672,6 +686,7 @@ def unused(
     used       seen by name in the window (attempts count as seen)
     never used available, and neither typed nor called by the model
     """
+    _check_source_options(source, home, projects_dir)
     config = _config_dir(config_dir)
     since = int(time.time() * 1000) - days * DAY_MS
     if source == "transcripts" and projects_dir is None:

@@ -520,7 +520,7 @@ def test_top_limit_and_empty_window(tmp_path: Path) -> None:
 
 def test_top_refuses_measures_that_do_not_exist_yet(tmp_path: Path) -> None:
     invoke("telemetry", "init", home=tmp_path)
-    result = invoke("telemetry", "top", "--by", "cost", home=tmp_path)
+    result = invoke("telemetry", "top", "--source", "spool", "--by", "cost", home=tmp_path)
     assert result.exit_code == 2
 
 
@@ -1529,13 +1529,30 @@ def test_the_spool_is_still_there_when_asked_for(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("command", ["top", "unused"])
-def test_home_means_nothing_for_the_session_files(tmp_path: Path, command: str) -> None:
-    """After the default changed, `--home` alone must not silently read something else."""
+def test_home_means_nothing_for_the_session_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """After the default changed, `--home` alone must not silently read something else.
+
+    Whatever machine runs this: there is no Claude config directory, so the refusal has to come
+    before anything looks for one (a CI runner has no ~/.claude).
+    """
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude-here"))
     result = invoke("telemetry", command, home=tmp_path)
     shown = ANSI_CODES.sub("", result.output)
     assert result.exit_code == 2 and "--home" in shown and "spool" in shown
 
 
+def flattened_help(*command: str) -> str:
+    """The help with colours, the table's box characters and line breaks taken out."""
+    shown = ANSI_CODES.sub("", invoke(*command, "--help").output)
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", shown).split())
+
+
 def test_the_help_names_the_default_source() -> None:
-    shown = " ".join(ANSI_CODES.sub("", invoke("telemetry", "top", "--help").output).split())
-    assert "[default: transcripts]" in shown
+    assert "[default: transcripts]" in flattened_help("telemetry", "top")
+
+
+@pytest.mark.parametrize("command", ["top", "unused"])
+def test_the_help_of_home_says_it_only_goes_with_the_spool(command: str) -> None:
+    assert "only with --source spool" in flattened_help("telemetry", command)
