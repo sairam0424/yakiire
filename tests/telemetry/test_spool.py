@@ -1,10 +1,14 @@
 """The append-only spool: private files, one atomic write per line, a cap that drops and counts."""
 
 import json
+import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
+from tests.telemetry.hang_guard import within
 from yakiire.telemetry import spool
 
 T0_MS = 1_795_687_200_000  # 2026-11-26T10:00:00Z
@@ -59,3 +63,67 @@ def test_concurrent_hooks_never_interleave_lines(tmp_path: Path) -> None:
     assert {(row["worker"], row["seq"]) for row in rows} == {
         (w, s) for w in range(8) for s in range(300)
     }
+
+
+# --- a hostile file where the spool expects a plain one ------------------------------------------
+
+
+def test_a_named_pipe_at_the_day_file_is_refused_not_waited_on(tmp_path: Path) -> None:
+    """Opening a FIFO for writing blocks until a reader shows up: the hook must never wait."""
+    os.mkfifo(tmp_path / "20261126.jsonl")
+    with within(5), pytest.raises(OSError):
+        spool.append_line(str(tmp_path), T0_MS, b'{"n":1}\n', str(tmp_path / "dropped.count"))
+
+
+def test_a_named_pipe_with_a_reader_still_receives_nothing(tmp_path: Path) -> None:
+    pipe = tmp_path / "20261126.jsonl"
+    os.mkfifo(pipe)
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        with within(5), pytest.raises(OSError):
+            spool.append_line(str(tmp_path), T0_MS, b'{"n":1}\n', str(tmp_path / "dropped.count"))
+        assert os.read(reader, 100) == b""
+    finally:
+        os.close(reader)
+
+
+def test_a_symlink_at_the_day_file_is_not_followed(tmp_path: Path) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n")
+    (tmp_path / "20261126.jsonl").symlink_to(victim)
+    with pytest.raises(OSError):
+        spool.append_line(str(tmp_path), T0_MS, b'{"n":1}\n', str(tmp_path / "dropped.count"))
+    assert victim.read_text() == "keep\n"
+
+
+def test_a_dangling_symlink_is_not_created_through(tmp_path: Path) -> None:
+    target = tmp_path / "not-there.txt"
+    (tmp_path / "20261126.jsonl").symlink_to(target)
+    with pytest.raises(OSError):
+        spool.append_line(str(tmp_path), T0_MS, b'{"n":1}\n', str(tmp_path / "dropped.count"))
+    assert not target.exists()
+
+
+def test_append_bytes_refuses_a_named_pipe_and_a_symlink(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "errors.jsonl")
+    with within(5), pytest.raises(OSError):
+        spool.append_bytes(str(tmp_path / "errors.jsonl"), b"x")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n")
+    (tmp_path / "linked.jsonl").symlink_to(victim)
+    with pytest.raises(OSError):
+        spool.append_bytes(str(tmp_path / "linked.jsonl"), b"x")
+    assert victim.read_text() == "keep\n"
+
+
+def test_a_plain_file_still_works_after_the_new_checks(tmp_path: Path) -> None:
+    spool.append_bytes(str(tmp_path / "errors.jsonl"), b"a\n")
+    spool.append_bytes(str(tmp_path / "errors.jsonl"), b"b\n")
+    assert (tmp_path / "errors.jsonl").read_bytes() == b"a\nb\n"
+
+
+def test_append_bytes_with_a_cap_stops_at_the_cap_without_failing(tmp_path: Path) -> None:
+    path = tmp_path / "errors.jsonl"
+    for _ in range(5):
+        spool.append_bytes(str(path), b"12345\n", cap=14)
+    assert path.read_bytes() == b"12345\n" * 2  # a third line would reach 18 bytes

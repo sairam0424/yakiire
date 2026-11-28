@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from tests.core.redact_helpers import github_token, survivors
-from yakiire.telemetry import privacy
+from yakiire.telemetry import privacy, spool
 
 SRC = Path(__file__).resolve().parent.parent.parent / "src"
 BIN = Path(sys.executable).parent
@@ -120,6 +120,39 @@ def test_garbage_on_stdin_never_fails_the_agent(home: Path, stdin: bytes) -> Non
     assert done.returncode == 0
     assert done.stdout == b"" and done.stderr == b""
     assert spool_rows(home) == []
+
+
+def run_hook_within(
+    seconds: int, home: Path, payload: bytes | dict[str, Any]
+) -> subprocess.CompletedProcess[bytes]:
+    """`run_hook` that fails the test, instead of hanging it, when the hook waits."""
+    data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    return subprocess.run(
+        [str(HOOK)],
+        input=data,
+        capture_output=True,
+        env=child_env(home),
+        timeout=seconds,
+        check=False,
+    )
+
+
+def test_a_named_pipe_at_the_error_log_never_blocks_the_agent(home: Path) -> None:
+    """A bad payload makes the hook write an error line; a pipe there must not hold it."""
+    os.mkfifo(home / "telemetry" / "emitter-errors.jsonl")
+    for payload in (b"{not json", SKILL_CALL):
+        done = run_hook_within(15, home, payload)
+        assert done.returncode == 0 and done.stdout == b"" and done.stderr == b""
+    assert [row["event"] for row in spool_rows(home)] == ["skill.agent_chosen"]
+
+
+def test_a_named_pipe_at_todays_spool_file_never_blocks_the_agent(home: Path) -> None:
+    """The hook does not know the clock of the test: cover the UTC day on each side of now."""
+    now_ms = int(time.time() * 1000)
+    for offset_ms in (-86_400_000, 0, 86_400_000):
+        os.mkfifo(home / "telemetry" / "spool" / spool.day_file_name(now_ms + offset_ms))
+    done = run_hook_within(15, home, SKILL_CALL)
+    assert done.returncode == 0 and done.stdout == b"" and done.stderr == b""
 
 
 def test_do_not_track_in_the_child_environment_writes_nothing(home: Path) -> None:

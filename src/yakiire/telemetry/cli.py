@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -26,7 +27,7 @@ import typer
 
 from yakiire.core.clock import format_utc_ms, parse_utc
 from yakiire.core.config import home_dir
-from yakiire.telemetry import derive, hook, inventory, privacy, transcripts
+from yakiire.telemetry import derive, fileio, hook, inventory, privacy, transcripts
 
 app = typer.Typer(
     help=(
@@ -46,6 +47,8 @@ DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
 DAY_MS = 86_400_000
 USAGE_SOURCES = ("spool", "transcripts")
+MAX_ERROR_LINE_BYTES = 4096  # an error line is about 60 bytes; anything longer is not one
+MAX_ERROR_FILE_BYTES = 16 * hook.ERROR_LOG_CAP  # the hook stops at ERROR_LOG_CAP; far past is odd
 INVALID_NAME_PREFIX = "invalid:"  # what `privacy.safe_name` stores for a name that fails validation
 
 #: (event, matcher) pairs from S05 4.2; None means the group has no matcher.
@@ -72,12 +75,14 @@ def _identity_path(root: Path) -> Path:
 
 def _load_identity(root: Path) -> dict[str, Any]:
     path = _identity_path(root)
-    if not path.is_file():
-        typer.echo(f"Not initialised: run `yakiire telemetry init` (looked in {root}).", err=True)
-        raise typer.Exit(2)
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        # Open first and check what was opened (as the hook does): a pipe swapped in after a
+        # separate "is it a file?" check would otherwise hold this command forever.
+        loaded = json.loads(fileio.read_small_regular_file(path, hook.MAX_IDENTITY_BYTES))
+    except FileNotFoundError:
+        typer.echo(f"Not initialised: run `yakiire telemetry init` (looked in {root}).", err=True)
+        raise typer.Exit(2) from None
+    except (OSError, ValueError, RecursionError):
         loaded = None
     if not isinstance(loaded, dict):
         typer.echo(
@@ -330,12 +335,34 @@ def _error_kind(raw: bytes) -> str:
 
 
 def _error_summary(path: Path) -> str:
-    if not path.exists():
+    try:
+        handle = fileio.open_regular_file(path, MAX_ERROR_FILE_BYTES)
+    except FileNotFoundError:
         return "0"
-    with path.open("rb") as handle:
-        kinds = Counter(_error_kind(raw) for raw in handle if raw.strip())
+    except OSError:
+        return "unreadable (not a plain file, far too large, or no permission)"
+    with handle:
+        kinds = Counter(
+            "other" if raw is None else _error_kind(raw)
+            for raw in fileio.capped_lines(handle, MAX_ERROR_LINE_BYTES)
+            if raw is None or raw.strip()
+        )
     detail = ", ".join(f"{kind}: {kinds[kind]}" for kind in sorted(kinds))
     return f"{sum(kinds.values())} ({detail})" if kinds else "0"
+
+
+def _spool_summary(files: list[Path]) -> tuple[int, int, int]:
+    """(plain files, their bytes, others): a link, pipe or directory adds no bytes."""
+    plain = total = 0
+    for path in files:
+        try:
+            info = os.lstat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            plain += 1
+            total += info.st_size
+    return plain, total, len(files) - plain
 
 
 @app.command()
@@ -355,10 +382,10 @@ def status(home: HomeOption = None) -> None:
             f"hook state        the hook looks in {hook_home} unless it was installed "
             f"with --home {root}"
         )
-    typer.echo(f"team              {identity.get('team') or '-'}")
-    typer.echo(
-        f"spool             {len(files)} file(s), {sum(f.stat().st_size for f in files)} bytes"
-    )
+    typer.echo(f"team              {privacy.clean_token(identity.get('team'), 64) or '-'}")
+    plain, spool_bytes, odd = _spool_summary(files)
+    odd_note = f", {odd} not a plain file" if odd else ""
+    typer.echo(f"spool             {plain} file(s), {spool_bytes} bytes{odd_note}")
     typer.echo(f"dropped (cap)     {dropped.stat().st_size if dropped.exists() else 0}")
     typer.echo(f"emitter errors    {_error_summary(root / 'telemetry' / 'emitter-errors.jsonl')}")
     typer.echo("fields collected  " + ", ".join(privacy.ENVELOPE_FIELDS))
@@ -376,8 +403,16 @@ class _Loaded:
     notes: tuple[str, ...]
 
 
-def _collection_started(rows: tuple[dict[str, object], ...], since_ms: int) -> tuple[str, ...]:
-    """A note when the spool begins well inside the window: earlier days were never collected."""
+def _collection_started(
+    rows: tuple[dict[str, object], ...], since_ms: int, older_files_skipped: int = 0
+) -> tuple[str, ...]:
+    """A note when the spool begins well inside the window: earlier days were never collected.
+
+    Files that end before the window are not read, so their rows cannot show where the spool
+    began; that any exist at all means it began before the window.
+    """
+    if older_files_skipped:
+        return ()
     earliest: int | None = None
     for row in rows:
         stamp = row.get("emitted_at")
@@ -400,9 +435,33 @@ def _load_spool(root: Path, since_ms: int) -> _Loaded:
     if not spool_dir.is_dir():
         typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
         raise typer.Exit(2)
-    spooled = derive.read_spool(spool_dir)
-    notes = _collection_started(spooled.rows, since_ms)
-    return _Loaded(spooled.rows, "spool", spooled.unreadable_lines, {}, notes)
+    spooled = derive.read_spool(spool_dir, since_ms=since_ms)
+    notes = list(_collection_started(spooled.rows, since_ms, spooled.skipped_old_files))
+    if spooled.unreadable_files:
+        notes.append(
+            f"{spooled.unreadable_files} spool file(s) could not be read (a named pipe, a link or "
+            "a file that cannot be opened)"
+        )
+    return _Loaded(
+        tuple(_with_safe_skill(row) for row in spooled.rows),
+        "spool",
+        spooled.unreadable_lines,
+        {"unreadable_files": spooled.unreadable_files},
+        tuple(notes),
+    )
+
+
+def _with_safe_skill(row: dict[str, object]) -> dict[str, object]:
+    """A copy of `row` whose skill name is a valid name or `invalid:<hash>`.
+
+    The hook only ever writes valid names, but the spool is a file anyone with access to the state
+    directory can edit, and the name is printed in a table.
+    """
+    skill = row.get("skill")
+    if not isinstance(skill, str):
+        return row
+    safe = privacy.safe_name(skill)
+    return row if safe == skill else {**row, "skill": safe}
 
 
 def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:

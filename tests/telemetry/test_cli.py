@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from tests.telemetry.hang_guard import within
 from tests.telemetry.inventory_helpers import CANARY, make_config, skill_folder
 from tests.telemetry.transcript_helpers import (
     assistant_skill,
@@ -1196,3 +1197,206 @@ def test_the_help_does_not_promise_one_user_for_a_skill_that_was_only_attempted(
     top = " ".join(ANSI_CODES.sub("", invoke("telemetry", "top", "--help").output).split())
     assert "always 1" not in top
     assert "attempt-only" in top
+
+
+# --- state-directory hardening: a spool or log that someone has tampered with -------------
+
+ESCAPE_NAME = "t\x1b]0;PWNED\x07\nforged line 99 99 99"
+
+
+def test_top_reads_past_a_named_pipe_in_the_spool_and_says_so(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    os.mkfifo(tmp_path / "telemetry" / "spool" / "20261127.jsonl")
+    # One alarm per call: the CLI runner swallows the alarm's exception, so a regression would
+    # otherwise let the second call wait forever instead of failing.
+    with within(10):
+        result = invoke("telemetry", "top", home=tmp_path)
+    with within(10):
+        payload = json.loads(invoke("telemetry", "top", "--json", home=tmp_path).stdout)
+    assert result.exit_code == 0 and "alpha" in result.stdout
+    assert "1 spool file(s) could not be read" in result.output
+    assert payload["unreadable_files"] == 1
+
+
+def test_unused_from_the_spool_reads_past_a_named_pipe_too(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha", "beta"])
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "alpha")])
+    os.mkfifo(tmp_path / "telemetry" / "spool" / "20261127.jsonl")
+    with within(10):
+        result = invoke(
+            "telemetry", "unused", "--source", "spool", "--config-dir", str(config), home=tmp_path
+        )
+    assert result.exit_code == 0 and "beta" in result.stdout
+    assert "1 spool file(s) could not be read" in result.output
+
+
+def test_top_does_not_read_spool_files_that_ended_before_the_window(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    spool_dir = tmp_path / "telemetry" / "spool"
+    old = spool_dir / "20260101.jsonl"
+    old.write_text(json.dumps(_row("skill.user_typed", "ancient")) + "\n")
+    long_ago = time.time() - 90 * 86_400
+    os.utime(old, (long_ago, long_ago))
+    _write_spool(tmp_path, [_row("skill.user_typed", "fresh")])
+    result = invoke("telemetry", "top", home=tmp_path)
+    assert "fresh" in result.stdout and "ancient" not in result.stdout
+    assert "collection started" not in result.output  # the spool began long before the window
+
+
+def test_a_crafted_skill_name_in_the_spool_is_not_printed_raw(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    _write_spool(tmp_path, [_row("skill.user_typed", "\x1b[2J\x1b[31mHACKED\nfake-row 9 9 9 9 9")])
+    out = invoke("telemetry", "top", home=tmp_path).stdout
+    assert "\x1b" not in out and "fake-row" not in out
+    assert "invalid:" in out
+
+
+def test_status_does_not_wait_on_a_named_pipe_in_place_of_the_error_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    os.mkfifo(tmp_path / "telemetry" / "emitter-errors.jsonl")
+    with within(10):
+        out = invoke("telemetry", "status", home=tmp_path).stdout
+    assert "unreadable" in status_line(out, "emitter errors")
+
+
+def test_status_survives_a_dangling_symlink_among_the_spool_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    (tmp_path / "telemetry" / "spool" / "20261127.jsonl").symlink_to(tmp_path / "nowhere")
+    result = invoke("telemetry", "status", home=tmp_path)
+    assert result.exit_code == 0 and "spool" in result.stdout
+
+
+def test_status_does_not_count_the_size_of_what_a_spool_link_points_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    spool_dir = tmp_path / "telemetry" / "spool"
+    (spool_dir / "20261126.jsonl").write_bytes(b"x" * 10)
+    elsewhere = tmp_path / "elsewhere.bin"
+    elsewhere.write_bytes(b"y" * 1000)
+    (spool_dir / "20261127.jsonl").symlink_to(elsewhere)
+    line = status_line(invoke("telemetry", "status", home=tmp_path).stdout, "spool")
+    assert line.split(None, 1)[1] == "1 file(s), 10 bytes, 1 not a plain file"
+
+
+def test_status_does_not_print_a_team_value_that_could_forge_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    path = tmp_path / "telemetry" / "identity.json"
+    data = json.loads(path.read_text())
+    data["team"] = ESCAPE_NAME
+    path.write_text(json.dumps(data))
+    out = invoke("telemetry", "status", home=tmp_path).stdout
+    assert "\x1b" not in out and "forged line" not in out
+    assert status_line(out, "team").split() == ["team", "-"]
+
+
+def test_scan_hash_prints_file_names_with_control_characters_escaped(tmp_path: Path) -> None:
+    root = tmp_path / "skill"
+    root.mkdir()
+    (root / "SKILL.md").write_bytes(b"x\n")
+    (root / "bad\x1b]0;PWNED\x07\nfake-line").write_bytes(b"y\n")
+    out = runner.invoke(app, ["scan", "hash", str(root), "--files"]).stdout
+    assert "\x1b" not in out and "\x07" not in out
+    assert "fake-line" in out.splitlines()[-1]  # still one line: the newline in the name is escaped
+
+
+def test_scan_hash_refusal_names_the_file_with_control_characters_escaped(tmp_path: Path) -> None:
+    root = tmp_path / "skill"
+    root.mkdir()
+    big = root / "big\x1b]0;PWNED\x07\nfake-line"
+    with big.open("wb") as handle:
+        handle.truncate(21 * 1024 * 1024)  # over the 20 MiB per-file cap, sparse on disk
+    result = runner.invoke(app, ["scan", "hash", str(root)])
+    assert result.exit_code == 1
+    assert "\x1b" not in result.output and "\x07" not in result.output
+    assert not any(line.startswith("fake-line") for line in result.output.splitlines())
+
+
+def message_of(result: Any) -> str:
+    return ANSI_CODES.sub("", result.output)
+
+
+@pytest.mark.parametrize("command", ["status", "enable", "disable"])
+def test_a_deeply_nested_identity_file_is_a_message_not_a_traceback(
+    tmp_path: Path, command: str
+) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    (tmp_path / "telemetry" / "identity.json").write_bytes(b"[" * 20_000 + b"]" * 20_000)
+    result = invoke("telemetry", command, home=tmp_path)
+    assert result.exit_code == 2 and "cannot be read as an identity file" in message_of(result)
+
+
+def test_an_identity_file_over_the_cap_is_refused_not_read(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    path = tmp_path / "telemetry" / "identity.json"
+    path.write_bytes(path.read_bytes().rstrip() + b" " * (64 * 1024))  # valid JSON, over the cap
+    result = invoke("telemetry", "status", home=tmp_path)
+    assert result.exit_code == 2 and "cannot be read as an identity file" in message_of(result)
+
+
+def test_a_named_pipe_in_place_of_the_identity_file_does_not_hold_the_cli(tmp_path: Path) -> None:
+    invoke("telemetry", "init", home=tmp_path)
+    identity_path = tmp_path / "telemetry" / "identity.json"
+    identity_path.unlink()
+    os.mkfifo(identity_path)
+    with within(10):
+        result = invoke("telemetry", "status", home=tmp_path)
+    assert result.exit_code == 2 and "cannot be read as an identity file" in message_of(result)
+
+
+def test_an_over_long_error_line_counts_as_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    # A known kind, padded past the line cap: read whole it would be `bad_json`, so the count of
+    # `other` shows that the line was refused and not read.
+    padded = '{"err":"bad_json"}' + " " * 6000 + "\n"
+    (tmp_path / "telemetry" / "emitter-errors.jsonl").write_text(
+        '{"ts":"x","err":"bad_json"}\n' + padded
+    )
+    out = invoke("telemetry", "status", home=tmp_path).stdout
+    assert status_line(out, "emitter errors").endswith("2 (bad_json: 1, other: 1)")
+
+
+def test_an_error_log_nobody_can_read_is_reported_not_crashed_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    log = tmp_path / "telemetry" / "emitter-errors.jsonl"
+    log.write_text('{"ts":"x","err":"bad_json"}\n')
+    log.chmod(0)
+    try:
+        out = invoke("telemetry", "status", home=tmp_path).stdout
+    finally:
+        log.chmod(0o600)
+    assert "unreadable" in status_line(out, "emitter errors")
+
+
+def test_an_error_log_over_the_size_cap_is_reported_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started(tmp_path, monkeypatch)
+    with (tmp_path / "telemetry" / "emitter-errors.jsonl").open("wb") as handle:
+        handle.truncate(5 * 1024 * 1024 * 1024)  # sparse
+    with within(10):
+        out = invoke("telemetry", "status", home=tmp_path).stdout
+    assert "unreadable" in status_line(out, "emitter errors")
+
+
+def test_the_safe_skill_copy_never_changes_the_row_it_was_given() -> None:
+    from yakiire.telemetry import cli as telemetry_cli
+
+    valid: dict[str, object] = {"skill": "alpha", "event": "skill.user_typed"}
+    assert telemetry_cli._with_safe_skill(valid) is valid  # nothing to change: no copy at all
+    hostile: dict[str, object] = {"skill": "bad name\x1b[2J", "event": "skill.user_typed"}
+    safe = telemetry_cli._with_safe_skill(hostile)
+    assert hostile["skill"] == "bad name\x1b[2J"  # the input is untouched
+    assert str(safe["skill"]).startswith("invalid:") and safe["event"] == "skill.user_typed"

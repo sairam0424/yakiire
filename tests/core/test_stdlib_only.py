@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 SRC = Path(__file__).resolve().parent.parent.parent / "src"
-MODULES = ["errors", "clock", "ids", "config", "db", "folderhash", "redact"]
+MODULES = ["errors", "clock", "ids", "config", "db", "folderhash", "redact", "terminal"]
 
 
 @pytest.mark.parametrize("module", MODULES)

@@ -15,13 +15,38 @@ from every measure (D-S05-16). Rows that cannot be read are counted, never silen
 """
 
 import json
+import os
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from yakiire.core.clock import parse_utc
+from yakiire.telemetry import fileio, spool
 
 _COMPLETIONS = frozenset({"skill.loaded", "skill.load_failed"})
+# The hook never writes more than 4096 bytes a line; a longer one was not written by it.
+MAX_SPOOL_LINE_BYTES = 64 * 1024
+# The hook stops a day file at its own cap; one far past that was not written by the hook.
+MAX_SPOOL_FILE_BYTES = 2 * spool.SPOOL_ACTIVE_CAP
+# More rows than any real window holds (a heavy user makes a few thousand a day): beyond this a
+# planted file of tiny lines could cost gigabytes.
+MAX_SPOOL_ROWS = 500_000
+# Only these fields are read by the measures below; every other field of a line is dropped.
+_KEPT_FIELDS = (
+    "event",
+    "skill",
+    "tool_use_id",
+    "user_ref",
+    "session_id",
+    "prompt_id",
+    "envelope_id",
+    "emitted_at",
+    "is_eval",
+)
+# A day's file is last written on that day, so one whose last write is more than a day before the
+# window cannot hold an event inside it. The day of margin covers clock skew and time zones.
+_WINDOW_MARGIN_MS = 86_400_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,27 +63,81 @@ class SkillUsage:
 class SpoolRead:
     rows: tuple[dict[str, object], ...]
     unreadable_lines: int
+    unreadable_files: int = 0  # a named pipe, a link, a directory or an unopenable file
+    skipped_old_files: int = 0  # files that end before the window and so were not read
 
 
-def read_spool(spool_dir: Path) -> SpoolRead:
-    """Every JSON object in every `*.jsonl` file of the directory, oldest day first."""
+def read_spool(spool_dir: Path, since_ms: int | None = None) -> SpoolRead:
+    """The events of every `*.jsonl` file of the directory, oldest day first.
+
+    The spool is read as untrusted. A file that is not a plain regular file, or is far larger than
+    the hook ever writes, is counted and skipped. A line longer than `MAX_SPOOL_LINE_BYTES`, or
+    nested too deep to parse, is counted and skipped. A line that is valid JSON but holds neither
+    a skill nor a time is not an event and is dropped; the others keep only the fields the
+    measures read, and no more than `MAX_SPOOL_ROWS` are kept. With `since_ms` a file last
+    written long before the window is not read at all (nothing is ever pruned: a spool only grows).
+    """
     rows: list[dict[str, object]] = []
-    unreadable = 0
+    unreadable_lines = unreadable_files = skipped_old = 0
     for path in sorted(spool_dir.glob("*.jsonl")):
-        with path.open("rb") as handle:
-            for raw in handle:
+        if since_ms is not None:
+            verdict = _ended_before(path, since_ms)
+            if verdict is not None:
+                skipped_old += verdict
+                continue
+        try:
+            handle = fileio.open_regular_file(path, MAX_SPOOL_FILE_BYTES)
+        except OSError:
+            unreadable_files += 1
+            continue
+        with handle:
+            for raw in fileio.capped_lines(handle, MAX_SPOOL_LINE_BYTES):
+                if raw is None:
+                    unreadable_lines += 1
+                    continue
                 if not raw.strip():
                     continue
                 try:
                     row = json.loads(raw)
-                except ValueError:
-                    unreadable += 1
+                except (ValueError, RecursionError):
+                    unreadable_lines += 1
                     continue
-                if isinstance(row, dict):
-                    rows.append(row)
-                else:
-                    unreadable += 1
-    return SpoolRead(tuple(rows), unreadable)
+                if not isinstance(row, dict):
+                    unreadable_lines += 1
+                    continue
+                event = _projected(row)
+                if event is None:
+                    continue
+                if len(rows) >= MAX_SPOOL_ROWS:
+                    unreadable_lines += 1
+                    continue
+                rows.append(event)
+    return SpoolRead(tuple(rows), unreadable_lines, unreadable_files, skipped_old)
+
+
+def _projected(row: dict[str, object]) -> dict[str, object] | None:
+    """The fields of `row` the measures read, or None when it is not an event at all."""
+    if not (isinstance(row.get("skill"), str) or isinstance(row.get("emitted_at"), str)):
+        return None
+    return {key: row[key] for key in _KEPT_FIELDS if key in row}
+
+
+def _ended_before(path: Path, since_ms: int) -> int | None:
+    """None to read the file; 1 or 0 to skip it (1 when it held data, so the spool is older).
+
+    Only a regular file can be skipped as old: anything else (a pipe, a link, a directory) goes
+    on to be counted as unreadable, whatever its timestamp says.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None  # let the open report it
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    last_written_ms = info.st_mtime_ns // 1_000_000
+    if last_written_ms >= since_ms - _WINDOW_MARGIN_MS:
+        return None
+    return 1 if info.st_size > 0 else 0
 
 
 def _order_key(row: dict[str, object]) -> tuple[str, str]:

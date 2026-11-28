@@ -15,9 +15,11 @@ def within(seconds: int) -> Iterator[None]:
         raise Hung(f"still running after {seconds} s")
 
     previous = signal.signal(signal.SIGALRM, too_slow)
-    signal.alarm(seconds)
+    # Repeat every second: code that swallows the first alarm (the hook swallows everything) and
+    # then blocks again would otherwise wait forever instead of failing the test.
+    signal.setitimer(signal.ITIMER_REAL, seconds, 1)
     try:
         yield
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)

@@ -1,11 +1,14 @@
 """The hook-only usage measure (D-S05-9, D-S05-10, D-S05-16)."""
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.telemetry.hang_guard import within
 from yakiire.core.clock import parse_utc
 from yakiire.telemetry import derive
 
@@ -238,3 +241,177 @@ def test_the_eval_count_respects_the_window_and_the_dedupe() -> None:
 
 def test_no_eval_events_means_zero() -> None:
     assert derive.eval_excluded([typed("alpha", 1)]) == 0
+
+
+# --- reading a spool that someone has tampered with, or that has grown for months -----
+
+DAY_MS = 86_400_000
+
+
+def test_a_named_pipe_among_the_spool_files_is_counted_not_waited_on(tmp_path: Path) -> None:
+    (tmp_path / "20261125.jsonl").write_text(json.dumps(typed("alpha", 1)) + "\n")
+    os.mkfifo(tmp_path / "20261126.jsonl")
+    with within(5):
+        result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 1
+    assert result.unreadable_files == 1
+
+
+def test_a_symlinked_spool_file_is_counted_not_followed(tmp_path: Path) -> None:
+    real = tmp_path / "elsewhere.txt"
+    real.write_text(json.dumps(typed("alpha", 1)) + "\n")
+    (tmp_path / "20261126.jsonl").symlink_to(real)
+    result = derive.read_spool(tmp_path)
+    assert result.rows == ()
+    assert result.unreadable_files == 1
+
+
+def test_a_directory_named_like_a_spool_file_is_counted(tmp_path: Path) -> None:
+    (tmp_path / "20261126.jsonl").mkdir()
+    assert derive.read_spool(tmp_path).unreadable_files == 1
+
+
+def test_a_line_nested_far_too_deep_is_counted_and_does_not_stop_the_read(tmp_path: Path) -> None:
+    deep = b"[" * 60_000  # under the line cap, far over what json will recurse into
+    good = json.dumps(typed("alpha", 1)).encode()
+    (tmp_path / "20261126.jsonl").write_bytes(deep + b"\n" + good + b"\n")
+    result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 1
+    assert result.unreadable_lines == 1
+
+
+def test_a_line_over_the_cap_is_counted_without_being_held(tmp_path: Path) -> None:
+    good = json.dumps(typed("alpha", 1)).encode()
+    huge = b'{"skill":"' + b"a" * (derive.MAX_SPOOL_LINE_BYTES * 3) + b'"}'
+    (tmp_path / "20261126.jsonl").write_bytes(good + b"\n" + huge + b"\n" + good + b"\n")
+    result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 2
+    assert result.unreadable_lines == 1
+
+
+def test_the_line_cap_is_far_above_what_the_hook_writes() -> None:
+    """The hook never writes over 4096 bytes a line; the reader allows more, not unbounded."""
+    assert 4096 < derive.MAX_SPOOL_LINE_BYTES <= 1024 * 1024
+
+
+def age_file(path: Path, days_ago: float) -> None:
+    moment = time.time() - days_ago * 86_400
+    os.utime(path, (moment, moment))
+
+
+def test_files_that_end_before_the_window_are_not_read(tmp_path: Path) -> None:
+    old = tmp_path / "20260901.jsonl"
+    old.write_text(json.dumps(typed("ancient", 1)) + "\n")
+    age_file(old, 60)
+    recent = tmp_path / "20261126.jsonl"
+    recent.write_text(json.dumps(typed("fresh", 1)) + "\n")
+    since = int(time.time() * 1000) - 28 * DAY_MS
+    result = derive.read_spool(tmp_path, since_ms=since)
+    assert [r["skill"] for r in result.rows] == ["fresh"]
+    assert result.skipped_old_files == 1
+
+
+def test_a_file_just_inside_the_window_edge_is_still_read(tmp_path: Path) -> None:
+    """A day's file is last written late that day: leave a day of margin for clocks and zones."""
+    edge = tmp_path / "20261101.jsonl"
+    edge.write_text(json.dumps(typed("edge", 1)) + "\n")
+    age_file(edge, 28.5)  # half a day older than the window; only the margin keeps it
+    since = int(time.time() * 1000) - 28 * DAY_MS
+    assert [r["skill"] for r in derive.read_spool(tmp_path, since_ms=since).rows] == ["edge"]
+
+
+def test_without_a_window_every_file_is_read(tmp_path: Path) -> None:
+    old = tmp_path / "20260901.jsonl"
+    old.write_text(json.dumps(typed("ancient", 1)) + "\n")
+    age_file(old, 400)
+    result = derive.read_spool(tmp_path)
+    assert [r["skill"] for r in result.rows] == ["ancient"]
+    assert result.skipped_old_files == 0
+
+
+def test_a_spool_file_over_the_size_cap_is_counted_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = json.dumps(typed("small", 1)) + "\n"
+    monkeypatch.setattr(derive, "MAX_SPOOL_FILE_BYTES", len(small) + 10)
+    (tmp_path / "20261125.jsonl").write_text(small)
+    (tmp_path / "20261126.jsonl").write_text(small * 5)
+    result = derive.read_spool(tmp_path)
+    assert [r["skill"] for r in result.rows] == ["small"]
+    assert result.unreadable_files == 1
+
+
+def test_the_spool_size_cap_covers_what_the_hook_can_write() -> None:
+    """A day file stops growing at 64 MiB; leave room, but not terabytes."""
+    assert 64 * 1024 * 1024 < derive.MAX_SPOOL_FILE_BYTES <= 1024 * 1024 * 1024
+
+
+def test_a_line_that_is_not_an_event_is_not_kept(tmp_path: Path) -> None:
+    lines = ["{}", '{"x": [1, 2, 3]}', '{"event": "x"}', json.dumps(typed("alpha", 1))]
+    (tmp_path / "20261126.jsonl").write_text("\n".join(lines) + "\n")
+    result = derive.read_spool(tmp_path)
+    assert [r["skill"] for r in result.rows] == ["alpha"]
+    assert result.unreadable_lines == 0  # valid JSON, just nothing to count
+
+
+def test_a_kept_row_holds_only_the_fields_the_measures_read(tmp_path: Path) -> None:
+    row = typed("alpha", 1, junk="x" * 1000, session_id="s1")
+    (tmp_path / "20261126.jsonl").write_text(json.dumps(row) + "\n")
+    [kept] = derive.read_spool(tmp_path).rows
+    assert "junk" not in kept and kept["session_id"] == "s1" and kept["skill"] == "alpha"
+
+
+def test_rows_beyond_the_row_cap_are_counted_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(derive, "MAX_SPOOL_ROWS", 3)
+    lines = "".join(json.dumps(typed("alpha", second)) + "\n" for second in range(1, 6))
+    (tmp_path / "20261126.jsonl").write_text(lines)
+    result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 3 and result.unreadable_lines == 2
+
+
+def test_an_old_empty_file_is_not_counted_as_proof_that_the_spool_began_earlier(
+    tmp_path: Path,
+) -> None:
+    stray = tmp_path / "20260101.jsonl"
+    stray.write_text("")
+    age_file(stray, 90)
+    since = int(time.time() * 1000) - 28 * DAY_MS
+    result = derive.read_spool(tmp_path, since_ms=since)
+    assert result.skipped_old_files == 0 and result.unreadable_files == 0
+
+
+def test_an_old_named_pipe_is_counted_as_unreadable_not_skipped_as_old(tmp_path: Path) -> None:
+    pipe = tmp_path / "20260101.jsonl"
+    os.mkfifo(pipe)
+    age_file(pipe, 90)
+    since = int(time.time() * 1000) - 28 * DAY_MS
+    with within(5):
+        result = derive.read_spool(tmp_path, since_ms=since)
+    assert result.unreadable_files == 1 and result.skipped_old_files == 0
+
+
+def test_a_recursion_error_from_the_parser_is_counted_on_every_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python 3.14 parses far deeper than 3.12 and 3.13; do not rely on the real parser's limit."""
+    good = json.dumps(typed("alpha", 1))
+    (tmp_path / "20261126.jsonl").write_text("DEEP\n" + good + "\n")
+    real_loads = json.loads
+
+    def loads(raw: bytes) -> Any:
+        if raw.startswith(b"DEEP"):
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(raw)
+
+    monkeypatch.setattr(json, "loads", loads)
+    result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 1 and result.unreadable_lines == 1
+
+
+def test_a_balanced_deep_line_is_counted_or_parsed_but_never_fatal(tmp_path: Path) -> None:
+    deep = b"[" * 9_000 + b"]" * 9_000
+    (tmp_path / "20261126.jsonl").write_bytes(deep + b"\n" + json.dumps(typed("a", 1)).encode())
+    result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 1  # a list is not an event: it is counted or ignored, not kept

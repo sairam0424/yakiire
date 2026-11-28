@@ -26,7 +26,8 @@ if TYPE_CHECKING:
 DEFAULT_AGENT = "claude-code"
 MAX_STDIN_BYTES = 1 << 20
 MAX_IDENTITY_BYTES = 64 * 1024  # a real identity file is a few hundred bytes
-MAX_STATE_BYTES = 8 * 1024 * 1024
+MAX_STATE_BYTES = 1024 * 1024  # a registry of a few hundred skills is tens of KB; parsed per event
+ERROR_LOG_CAP = 1024 * 1024  # an error line is about 60 bytes: that is 15,000 of them
 SCHEMA = 1
 _ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _INVOKERS = frozenset({"user", "claude", "other"})
@@ -213,7 +214,9 @@ def _read_json(path: str) -> dict[str, object]:
 def _note_error(telemetry_dir: str, now_ms: int, kind: str) -> None:
     """A content-free line: when and what kind of failure, never any of the payload."""
     line = json.dumps({"ts": format_utc_ms(now_ms), "err": kind}, separators=(",", ":")) + "\n"
-    spool.append_bytes(os.path.join(telemetry_dir, "emitter-errors.jsonl"), line.encode("ascii"))
+    spool.append_bytes(
+        os.path.join(telemetry_dir, "emitter-errors.jsonl"), line.encode("ascii"), cap=ERROR_LOG_CAP
+    )
 
 
 def _read_identity(telemetry_dir: str, now_ms: int) -> dict[str, object] | None:
@@ -227,7 +230,7 @@ def _read_identity(telemetry_dir: str, now_ms: int) -> dict[str, object] | None:
         loaded = json.loads(fileio.read_small_regular_file(path, MAX_IDENTITY_BYTES))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # RecursionError: nested far too deep to parse
         loaded = None
     if not isinstance(loaded, dict):
         _note_error(telemetry_dir, now_ms, "identity_unreadable")
@@ -278,7 +281,7 @@ def _spool_event(
         installed = _as_dict(
             _read_json(os.path.join(home, "state", "installed-skills.json")).get("skills")
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         installed = {}
     ctx = EmitterContext(
         agent=agent,
