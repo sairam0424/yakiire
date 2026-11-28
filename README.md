@@ -43,7 +43,7 @@ Skills you switched off (`"skillOverrides": {"<skill>": "off"}` in `settings.jso
 ### Which skills you use, and how
 
 ```
-$ yakiire telemetry top --source transcripts
+$ yakiire telemetry top
 skill                             usage  agent  user  attempts  users
 alpha-report                          2      2     0         0      1
 loop                                  2      0     2         0      1
@@ -51,7 +51,7 @@ team-tools:review                     1      1     0         0      1
 beta-notes                            0      0     0         1      0
 ```
 
-`top` reads the hook collector's spool unless you pass `--source transcripts`, so without the collector always pass that flag (without it, `top` exits 2 and points you at `telemetry init`).
+`top` reads your session files, like `unused`, and needs no setup. `--source spool` reads the experimental hook collector's spool instead (it exits 2 until you have run `telemetry init`); `--home` only goes with `--source spool`.
 
 | column | meaning |
 |---|---|
@@ -76,7 +76,7 @@ The hash covers the regular files of the folder (sorted by path, with the execut
 
 ## What it reads, and what it keeps
 
-`top --source transcripts` and `unused` are read-only: they write nothing, create no state directory and make no network connection. `top --source transcripts` reads only the session files under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), to find skill calls and typed commands. `unused` reads those and also:
+`top` and `unused` are read-only (with their default source): they write nothing, create no state directory and make no network connection. `top` reads only the session files under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), to find skill calls and typed commands. `unused` reads those and also:
 
 - the `settings.json` in your config directory: the file is parsed whole (one over 8 MiB is treated as unreadable, with a note), but only `skillOverrides` and `enabledPlugins` are used and the rest is discarded, never printed or stored;
 - the plugin registry (`plugins/installed_plugins.json`) and the names of the skill folders in your own `skills/`, in each installed plugin (at the path the registry records) and in any `--skills-dir`. They check that a `SKILL.md` exists but never read it.
@@ -111,7 +111,7 @@ yakiire telemetry disable     # turn collection off again
 
 What it does and does not do:
 
-- It never edits Claude Code's settings. `hooks print` prints JSON; you merge it into the `hooks` section of a Claude Code settings file yourself. The hook only sees the environment Claude Code gives it, so if you use a non-default state directory, pass its absolute path to `hooks print --home`. `hooks verify` only checks that the hook program starts, prints nothing to stdout and exits 0 within 5 seconds: it runs the hook with `DO_NOT_TRACK=1`, so it does not test writing. After `enable`, using a skill and then running `yakiire telemetry top` shows whether an event arrived.
+- It never edits Claude Code's settings. `hooks print` prints JSON; you merge it into the `hooks` section of a Claude Code settings file yourself. The hook only sees the environment Claude Code gives it, so if you use a non-default state directory, pass its absolute path to `hooks print --home`. `hooks verify` only checks that the hook program starts, prints nothing to stdout and exits 0 within 5 seconds: it runs the hook with `DO_NOT_TRACK=1`, so it does not test writing. After `enable`, using a skill and then running `yakiire telemetry top --source spool` shows whether an event arrived.
 - Each event appends at most one short line (at most 4096 bytes) to `~/.yakiire/telemetry/spool/YYYYMMDD.jsonl` (private, mode 0600; the day is the UTC day). An event that would not fit is dropped, and so is input that is not valid JSON and an event whose spool file cannot be written (the hook never waits on a named pipe at the spool file and does not write through a symlink there); each writes a content-free error line to `telemetry/emitter-errors.jsonl` (which stops growing at 1 MiB). The hook prints nothing, exits 0 even on bad input, and took about 20 ms on the author's laptop.
 - It stores only an allowlist of 28 fields (event name, time, session and tool-call ids, skill name, counts such as `args_len`, a random local user id). The values are checked for shape (short tokens), not for meaning. Prompts, arguments, tool inputs and results, working directories and file paths are not stored. With `hooks print --all-tools` it also logs the name of each tool called, and the MCP server name when Claude Code supplies one, as long as the name is at most 64 characters of letters, digits and `. _ - : / [ ]`; a longer name is logged as a tool call without a name. Nothing in this version shows those events: `top` and `unused` ignore them.
 - The state directory holds `telemetry/identity.json` (the `enabled` consent flag, the random user id, an optional `team`, and an `endpoint` value that nothing uses) and the spool. `telemetry/emitter-errors.jsonl` appears only after an error, and `telemetry/dropped.count` only once a day's file has reached its cap (one byte per dropped event; no error line is written for those). If you create `state/installed-skills.json` (a plain file of at most 1 MiB; anything else is ignored without a note), the hook reads it; this version never writes it.
