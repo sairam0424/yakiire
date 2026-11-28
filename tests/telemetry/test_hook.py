@@ -703,3 +703,87 @@ def test_main_writes_into_the_home_it_was_given(
     monkeypatch.setattr(sys, "stdin", stdin)
     assert hook.main(["--agent", "claude-code", "--home", str(home)]) == 0
     assert len(spooled(home)) == 1
+
+
+# --- state-directory hardening: what stands where the hook writes -----------------------
+
+TODAYS_SPOOL_FILE = "20261126.jsonl"  # the UTC day of NOW_MS
+
+
+def test_a_named_pipe_at_todays_spool_file_does_not_block_the_hook(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    os.mkfifo(home / "telemetry" / "spool" / TODAYS_SPOOL_FILE)
+    with within(5):
+        assert emit(home, PRE_TOOL_USE) == 0
+    assert error_kinds(home) == ["spool_write_failed"]
+
+
+def test_a_symlink_at_todays_spool_file_is_not_followed(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n")
+    (home / "telemetry" / "spool" / TODAYS_SPOOL_FILE).symlink_to(victim)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert victim.read_text() == "keep\n"
+    assert error_kinds(home) == ["spool_write_failed"]
+
+
+def test_an_installed_skills_file_over_the_cap_is_ignored_not_parsed(tmp_path: Path) -> None:
+    """The hook parses this file on every event; a crafted 8 MiB one used to cost 120+ ms."""
+    home = make_home(tmp_path)
+    (home / "state").mkdir()
+    skills = {"probe-skill": {"version": "1.0.0", "sha256": SHA}}
+    body = json.dumps({"skills": skills}).encode()
+    (home / "state" / "installed-skills.json").write_bytes(
+        body + b" " * (hook.MAX_STATE_BYTES + 1 - len(body))
+    )
+    assert emit(home, PRE_TOOL_USE) == 0
+    [row] = spooled(home)
+    assert "skill_version" not in row
+
+
+def test_the_installed_skills_cap_is_generous_for_a_real_file_and_small_for_the_hot_path() -> None:
+    """A registry of a few hundred skills is tens of KB; the hook parses it on every event."""
+    assert 256 * 1024 <= hook.MAX_STATE_BYTES <= 1024 * 1024
+
+
+DEEP = b"[" * 20_000 + b"]" * 20_000  # valid JSON; far deeper than Python 3.12 and 3.13 will parse
+
+
+def test_a_deeply_nested_identity_file_is_recorded_not_silently_fatal(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    (home / "telemetry" / "identity.json").write_bytes(DEEP)
+    assert emit(home, PRE_TOOL_USE) == 0
+    assert error_kinds(home) == ["identity_unreadable"] and spooled(home) == []
+
+
+def test_a_deeply_nested_installed_skills_file_is_ignored_like_any_other_garbage(
+    tmp_path: Path,
+) -> None:
+    home = make_home(tmp_path)
+    (home / "state").mkdir()
+    (home / "state" / "installed-skills.json").write_bytes(DEEP)
+    assert emit(home, PRE_TOOL_USE) == 0
+    [row] = spooled(home)
+    assert "skill_version" not in row and error_kinds(home) == []
+
+
+def test_an_installed_skills_file_of_exactly_the_cap_is_still_read(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    (home / "state").mkdir()
+    body = json.dumps({"skills": {"probe-skill": {"version": "1.0.0", "sha256": SHA}}}).encode()
+    padded = body + b" " * (hook.MAX_STATE_BYTES - len(body))
+    assert len(padded) == hook.MAX_STATE_BYTES
+    (home / "state" / "installed-skills.json").write_bytes(padded)
+    assert emit(home, PRE_TOOL_USE) == 0
+    [row] = spooled(home)
+    assert row["skill_version"] == "1.0.0"
+
+
+def test_the_error_log_stops_growing_at_its_cap(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    log = home / "telemetry" / "emitter-errors.jsonl"
+    log.write_bytes(b"x" * (hook.ERROR_LOG_CAP - 10))
+    for _ in range(5):
+        assert emit(home, b"{not json") == 0  # each writes a 40-byte error line, if it can
+    assert log.stat().st_size <= hook.ERROR_LOG_CAP

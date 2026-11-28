@@ -9,6 +9,7 @@ import typer
 import yakiire
 from yakiire.core.errors import YakiireError
 from yakiire.core.folderhash import HashRefused, tree_manifest
+from yakiire.core.terminal import printable
 from yakiire.telemetry.cli import app as telemetry_app
 
 
@@ -66,7 +67,7 @@ def scan_hash(
                 )
             )
         else:
-            typer.echo(f"refused: {refusal}", err=True)
+            typer.echo(f"refused: {printable(str(refusal))}", err=True)
         raise typer.Exit(refusal.exit_code) from refusal
     mismatch = verify is not None and verify.lower().removeprefix("sha256:") != manifest.folder_hash
     if as_json:
@@ -88,7 +89,9 @@ def scan_hash(
         )
         if show_files:
             for entry in manifest.files:
-                typer.echo(f"  {'x' if entry.executable else '-'} {entry.size:>9}  {entry.rel}")
+                typer.echo(
+                    f"  {'x' if entry.executable else '-'} {entry.size:>9}  {printable(entry.rel)}"
+                )
         if mismatch:
             typer.echo("MISMATCH: the folder does not have the expected hash", err=True)
     if mismatch:
