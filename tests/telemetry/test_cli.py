@@ -1556,3 +1556,35 @@ def test_the_help_names_the_default_source() -> None:
 @pytest.mark.parametrize("command", ["top", "unused"])
 def test_the_help_of_home_says_it_only_goes_with_the_spool(command: str) -> None:
     assert "only with --source spool" in flattened_help("telemetry", command)
+
+
+@pytest.mark.parametrize("linked", ["telemetry", "spool"])
+def test_status_does_not_say_emitting_through_a_linked_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    started(tmp_path, monkeypatch)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = tmp_path / "telemetry" if linked == "telemetry" else tmp_path / "telemetry" / "spool"
+    if linked == "telemetry":
+        moved = tmp_path / "moved-telemetry"
+        target.rename(moved)
+        target.symlink_to(moved)
+    else:
+        target.rmdir()
+        target.symlink_to(outside)
+    line = status_line(invoke("telemetry", "status", home=tmp_path).stdout, "emitting")
+    assert line.split(None, 1)[1].startswith("NO (") and "symlink" in line
+
+
+def test_status_does_not_say_emitting_when_todays_spool_file_has_a_second_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yakiire.telemetry import spool
+
+    started(tmp_path, monkeypatch)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n")
+    os.link(victim, tmp_path / "telemetry" / "spool" / spool.day_file_name(int(time.time() * 1000)))
+    line = status_line(invoke("telemetry", "status", home=tmp_path).stdout, "emitting")
+    assert line.split(None, 1)[1].startswith("NO (") and "single name" in line

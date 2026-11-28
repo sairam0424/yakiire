@@ -215,7 +215,10 @@ def _note_error(telemetry_dir: str, now_ms: int, kind: str) -> None:
     """A content-free line: when and what kind of failure, never any of the payload."""
     line = json.dumps({"ts": format_utc_ms(now_ms), "err": kind}, separators=(",", ":")) + "\n"
     spool.append_bytes(
-        os.path.join(telemetry_dir, "emitter-errors.jsonl"), line.encode("ascii"), cap=ERROR_LOG_CAP
+        os.path.join(telemetry_dir, "emitter-errors.jsonl"),
+        line.encode("ascii"),
+        cap=ERROR_LOG_CAP,
+        links_below=1,  # `telemetry` must be a real folder, not a link to somewhere else
     )
 
 
@@ -305,6 +308,8 @@ def _spool_event(
             now,
             line,
             os.path.join(telemetry_dir, "dropped.count"),
+            links_below=2,  # `telemetry` and `spool` must be real folders
+            dropped_links_below=1,
         )
     except OSError:
         _note_error(telemetry_dir, now, "spool_write_failed")

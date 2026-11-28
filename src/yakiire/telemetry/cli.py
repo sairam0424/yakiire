@@ -335,15 +335,21 @@ def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
     reason = privacy.opt_out_reason(os.environ)
     if reason is not None:
         return f"NO ({reason} is set in this environment: a hook run from here writes nothing)"
+    for folder in (spool_dir.parent, spool_dir):  # `telemetry`, then `spool`
+        if folder.is_symlink():
+            return f"NO ({folder.name} is a symlink: the hook refuses to write through one)"
     if not (spool_dir.is_dir() and os.access(spool_dir, os.W_OK | os.X_OK)):
         return f"NO (the spool directory {spool_dir} is missing or not writable)"
     today = spool_dir / spool.day_file_name(int(time.time() * 1000))
     try:
-        todays_mode = os.lstat(today).st_mode
+        todays = os.lstat(today)
     except OSError:
         return "YES"  # no file yet: the hook creates it
-    if not stat.S_ISREG(todays_mode):
-        return f"NO (today's spool file {today.name} is not a plain file: the hook refuses it)"
+    if not stat.S_ISREG(todays.st_mode) or todays.st_nlink > 1:
+        return (
+            f"NO (today's spool file {today.name} is not a plain file with a single name: "
+            "the hook refuses it)"
+        )
     return "YES"
 
 
