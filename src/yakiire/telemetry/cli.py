@@ -8,6 +8,7 @@ Two deliberate limits of this slice, both written down in the output so nobody i
 """
 
 import contextlib
+import errno
 import json
 import os
 import secrets
@@ -25,9 +26,9 @@ from typing import Annotated, Any
 
 import typer
 
-from yakiire.core.clock import format_utc_ms, parse_utc
+from yakiire.core.clock import format_utc_ms
 from yakiire.core.config import home_dir
-from yakiire.telemetry import derive, fileio, hook, inventory, privacy, transcripts
+from yakiire.telemetry import derive, fileio, hook, inventory, privacy, spool, transcripts
 
 app = typer.Typer(
     help=(
@@ -111,12 +112,17 @@ def _save_identity(root: Path, identity: dict[str, Any]) -> None:
     A fixed temporary name would follow a symlink planted there and overwrite its target.
     """
     path = _identity_path(root)
+    body = json.dumps(identity, indent=2) + "\n"
+    if len(body.encode("utf-8")) > hook.MAX_IDENTITY_BYTES:
+        # The hook refuses to read an identity file over its cap, so saving one would switch
+        # collection off while saying it is on.
+        raise OSError(errno.EFBIG, f"the identity would be over {hook.MAX_IDENTITY_BYTES} bytes")
     temporary = path.with_name(f"{path.name}.{secrets.token_hex(6)}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(temporary, flags, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(identity, indent=2) + "\n")
+            handle.write(body)
         os.replace(temporary, path)
     except BaseException:
         with contextlib.suppress(OSError):  # cleanup only: the original error is what matters
@@ -322,6 +328,13 @@ def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
         return f"NO ({reason} is set in this environment: a hook run from here writes nothing)"
     if not (spool_dir.is_dir() and os.access(spool_dir, os.W_OK | os.X_OK)):
         return f"NO (the spool directory {spool_dir} is missing or not writable)"
+    today = spool_dir / spool.day_file_name(int(time.time() * 1000))
+    try:
+        todays_mode = os.lstat(today).st_mode
+    except OSError:
+        return "YES"  # no file yet: the hook creates it
+    if not stat.S_ISREG(todays_mode):
+        return f"NO (today's spool file {today.name} is not a plain file: the hook refuses it)"
     return "YES"
 
 
@@ -404,29 +417,18 @@ class _Loaded:
 
 
 def _collection_started(
-    rows: tuple[dict[str, object], ...], since_ms: int, older_files_skipped: int = 0
+    first_event_ms: int | None, since_ms: int, earlier_data_possible: bool
 ) -> tuple[str, ...]:
     """A note when the spool begins well inside the window: earlier days were never collected.
 
-    Files that end before the window are not read, so their rows cannot show where the spool
-    began; that any exist at all means it began before the window.
+    Not said when earlier data may exist that was not read: a file that ends before the window,
+    a file that could not be read, or a read that stopped at a limit.
     """
-    if older_files_skipped:
-        return ()
-    earliest: int | None = None
-    for row in rows:
-        stamp = row.get("emitted_at")
-        if isinstance(stamp, str):
-            try:
-                moment = parse_utc(stamp)
-            except ValueError:
-                continue
-            earliest = moment if earliest is None else min(earliest, moment)
-    if earliest is None or earliest <= since_ms + DAY_MS:
+    if earlier_data_possible or first_event_ms is None or first_event_ms <= since_ms + DAY_MS:
         return ()
     return (
-        f"collection started {format_utc_ms(earliest)[:10]}: earlier days in the window were "
-        "not collected",
+        f"collection started {format_utc_ms(first_event_ms)[:10]}: earlier days in the window "
+        "were not collected",
     )
 
 
@@ -436,17 +438,23 @@ def _load_spool(root: Path, since_ms: int) -> _Loaded:
         typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir, since_ms=since_ms)
-    notes = list(_collection_started(spooled.rows, since_ms, spooled.skipped_old_files))
+    earlier_data = bool(spooled.skipped_old_files or spooled.unreadable_files or spooled.capped)
+    notes = list(_collection_started(spooled.first_event_ms, since_ms, earlier_data))
     if spooled.unreadable_files:
         notes.append(
-            f"{spooled.unreadable_files} spool file(s) could not be read (a named pipe, a link or "
-            "a file that cannot be opened)"
+            f"{spooled.unreadable_files} spool file(s) could not be read (a named pipe, a link, a "
+            "directory, a file far larger than the hook writes, or one that cannot be opened)"
+        )
+    if spooled.capped:
+        notes.append(
+            "reading stopped at a limit (200,000 events, 2,000,000 lines or 256 MiB, newest "
+            "first): older events were left out; use a shorter --days"
         )
     return _Loaded(
         tuple(_with_safe_skill(row) for row in spooled.rows),
         "spool",
         spooled.unreadable_lines,
-        {"unreadable_files": spooled.unreadable_files},
+        {"unreadable_files": spooled.unreadable_files, "spool_capped": spooled.capped},
         tuple(notes),
     )
 

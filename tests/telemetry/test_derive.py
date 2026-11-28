@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from tests.telemetry.hang_guard import within
-from yakiire.core.clock import parse_utc
+from yakiire.core.clock import format_utc_ms, parse_utc
 from yakiire.telemetry import derive
 
 BASE = "2026-11-26T10:00:"
@@ -294,6 +294,11 @@ def test_the_line_cap_is_far_above_what_the_hook_writes() -> None:
     assert 4096 < derive.MAX_SPOOL_LINE_BYTES <= 1024 * 1024
 
 
+def current(skill: str) -> dict[str, Any]:
+    """A typed event stamped now: rows are dropped when they fall before the window."""
+    return typed(skill, 1, emitted_at=format_utc_ms(int(time.time() * 1000)))
+
+
 def age_file(path: Path, days_ago: float) -> None:
     moment = time.time() - days_ago * 86_400
     os.utime(path, (moment, moment))
@@ -304,7 +309,7 @@ def test_files_that_end_before_the_window_are_not_read(tmp_path: Path) -> None:
     old.write_text(json.dumps(typed("ancient", 1)) + "\n")
     age_file(old, 60)
     recent = tmp_path / "20261126.jsonl"
-    recent.write_text(json.dumps(typed("fresh", 1)) + "\n")
+    recent.write_text(json.dumps(current("fresh")) + "\n")
     since = int(time.time() * 1000) - 28 * DAY_MS
     result = derive.read_spool(tmp_path, since_ms=since)
     assert [r["skill"] for r in result.rows] == ["fresh"]
@@ -314,7 +319,7 @@ def test_files_that_end_before_the_window_are_not_read(tmp_path: Path) -> None:
 def test_a_file_just_inside_the_window_edge_is_still_read(tmp_path: Path) -> None:
     """A day's file is last written late that day: leave a day of margin for clocks and zones."""
     edge = tmp_path / "20261101.jsonl"
-    edge.write_text(json.dumps(typed("edge", 1)) + "\n")
+    edge.write_text(json.dumps(current("edge")) + "\n")
     age_file(edge, 28.5)  # half a day older than the window; only the margin keeps it
     since = int(time.time() * 1000) - 28 * DAY_MS
     assert [r["skill"] for r in derive.read_spool(tmp_path, since_ms=since).rows] == ["edge"]
@@ -361,14 +366,16 @@ def test_a_kept_row_holds_only_the_fields_the_measures_read(tmp_path: Path) -> N
     assert "junk" not in kept and kept["session_id"] == "s1" and kept["skill"] == "alpha"
 
 
-def test_rows_beyond_the_row_cap_are_counted_not_kept(
+def test_past_the_row_cap_the_newest_events_are_kept_and_the_read_says_it_stopped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(derive, "MAX_SPOOL_ROWS", 3)
-    lines = "".join(json.dumps(typed("alpha", second)) + "\n" for second in range(1, 6))
-    (tmp_path / "20261126.jsonl").write_text(lines)
+    for day, names in (("20261125", ("old1", "old2")), ("20261126", ("new1", "new2", "new3"))):
+        lines = "".join(json.dumps(typed(name, 1)) + "\n" for name in names)
+        (tmp_path / f"{day}.jsonl").write_text(lines)
     result = derive.read_spool(tmp_path)
-    assert len(result.rows) == 3 and result.unreadable_lines == 2
+    assert [r["skill"] for r in result.rows] == ["new1", "new2", "new3"]
+    assert result.capped and result.unreadable_lines == 0
 
 
 def test_an_old_empty_file_is_not_counted_as_proof_that_the_spool_began_earlier(
@@ -415,3 +422,114 @@ def test_a_balanced_deep_line_is_counted_or_parsed_but_never_fatal(tmp_path: Pat
     (tmp_path / "20261126.jsonl").write_bytes(deep + b"\n" + json.dumps(typed("a", 1)).encode())
     result = derive.read_spool(tmp_path)
     assert len(result.rows) == 1  # a list is not an event: it is counted or ignored, not kept
+
+
+def test_a_field_that_is_not_a_short_string_makes_the_line_unreadable(tmp_path: Path) -> None:
+    good = typed("alpha", 1)
+    bad_lines = [
+        {**typed("a", 1), "event": ["x"]},  # a list in `event` used to crash the measures
+        typed("a", 1, tool_use_id={"x": 1}),
+        typed("a", 1, user_ref=7),
+        typed("a" * 300, 1),  # a name far longer than the hook ever writes
+        typed("a", 1, is_eval="yes"),
+        typed("a", 1, session_id="[" * 5000),
+    ]
+    text = "".join(json.dumps(line) + "\n" for line in [good, *bad_lines])
+    (tmp_path / "20261126.jsonl").write_text(text)
+    result = derive.read_spool(tmp_path)
+    assert [r["skill"] for r in result.rows] == ["alpha"]
+    assert result.unreadable_lines == len(bad_lines)
+
+
+def test_a_nested_value_in_a_kept_field_is_never_held(tmp_path: Path) -> None:
+    line = json.dumps({**typed("a", 1), "event": [[[]] * 1000] * 1000})
+    (tmp_path / "20261126.jsonl").write_text(line + "\n")
+    assert derive.read_spool(tmp_path).rows == ()
+
+
+def test_the_measures_do_not_crash_on_whatever_the_reader_lets_through(tmp_path: Path) -> None:
+    lines = [
+        {**typed("a", 1), "event": ["x"], "tool_use_id": "t1"},
+        {**typed("b", 2), "event": {"k": 1}},
+    ]
+    (tmp_path / "20261126.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    assert derive.usage_by_skill(derive.read_spool(tmp_path).rows) == []
+
+
+def test_events_before_the_window_are_dropped_before_they_count_toward_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(derive, "MAX_SPOOL_ROWS", 3)
+    now = time.time()
+    old = format_utc_ms(int((now - 90 * 86_400) * 1000))
+    recent = format_utc_ms(int(now * 1000))
+    lines = [typed(f"old{n}", 1, emitted_at=old) for n in range(10)]
+    lines += [typed("new1", 1, emitted_at=recent), typed("new2", 1, emitted_at=recent)]
+    (tmp_path / "20261126.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    since = int(now * 1000) - 28 * DAY_MS
+    result = derive.read_spool(tmp_path, since_ms=since)
+    assert [r["skill"] for r in result.rows] == ["new1", "new2"]
+    assert not result.capped
+
+
+def test_an_event_without_a_skill_still_tells_when_the_spool_began(tmp_path: Path) -> None:
+    stamp = "2026-11-20T10:00:00.000Z"
+    (tmp_path / "20261126.jsonl").write_text(json.dumps({"emitted_at": stamp}) + "\n")
+    result = derive.read_spool(tmp_path)
+    assert result.rows == () and result.first_event_ms == parse_utc(stamp)
+
+
+def test_a_second_name_for_a_file_already_read_is_read_once(tmp_path: Path) -> None:
+    original = tmp_path / "20261126.jsonl"
+    original.write_text(json.dumps(typed("alpha", 1)) + "\n")
+    os.link(original, tmp_path / "20261125.jsonl")
+    os.link(original, tmp_path / "20261124.jsonl")
+    assert len(derive.read_spool(tmp_path).rows) == 1
+
+
+def test_the_total_byte_budget_keeps_the_newest_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    line = json.dumps(typed("alpha", 1)) + "\n"
+    for day in ("20261124", "20261125", "20261126"):
+        (tmp_path / f"{day}.jsonl").write_text(line * 4)
+    monkeypatch.setattr(derive, "MAX_SPOOL_TOTAL_BYTES", len(line) * 9)  # two files fit, not three
+    result = derive.read_spool(tmp_path)
+    assert len(result.rows) == 8 and result.capped
+
+
+def test_the_line_budget_stops_a_file_of_tiny_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(derive, "MAX_SPOOL_LINES", 50)
+    (tmp_path / "20261126.jsonl").write_text("1\n" * 10_000)
+    result = derive.read_spool(tmp_path)
+    assert result.capped and result.unreadable_lines <= 50
+
+
+def test_the_limits_are_far_above_a_real_window_and_far_below_a_problem() -> None:
+    """A few hundred events a month is typical; a heavy user makes a few thousand a day."""
+    assert 10_000 <= derive.MAX_SPOOL_ROWS <= 1_000_000
+    assert derive.MAX_SPOOL_LINES >= derive.MAX_SPOOL_ROWS
+    assert derive.MAX_SPOOL_TOTAL_BYTES >= derive.MAX_SPOOL_FILE_BYTES
+    assert 64 <= derive.MAX_FIELD_CHARS <= 1024  # the longest name the hook writes is 129
+
+
+def test_a_file_a_day_and_a_half_older_than_the_window_is_skipped(tmp_path: Path) -> None:
+    stale = tmp_path / "20261001.jsonl"
+    stale.write_text(json.dumps(current("stale")) + "\n")
+    age_file(stale, 29.5)  # past the one day of margin
+    near = tmp_path / "20261002.jsonl"
+    near.write_text(json.dumps(current("near")) + "\n")
+    age_file(near, 28.9)  # inside the margin: the file may hold events at the window edge
+    since = int(time.time() * 1000) - 28 * DAY_MS
+    result = derive.read_spool(tmp_path, since_ms=since)
+    assert [r["skill"] for r in result.rows] == ["near"] and result.skipped_old_files == 1
+
+
+def test_rows_come_back_oldest_day_first_although_files_are_read_newest_first(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "20261125.jsonl").write_text(json.dumps(typed("old", 1)) + "\n")
+    (tmp_path / "20261126.jsonl").write_text(json.dumps(typed("new", 1)) + "\n")
+    assert [r["skill"] for r in derive.read_spool(tmp_path).rows] == ["old", "new"]

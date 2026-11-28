@@ -11,7 +11,8 @@ invocation exists in exactly two ways:
 
 A Skill call can fire two hook groups and be spooled twice; rows that share `(event, tool_use_id)`
 store once, keeping the smaller `(emitted_at, envelope_id)` (D-S05-9). Eval traffic is excluded
-from every measure (D-S05-16). Rows that cannot be read are counted, never silently dropped.
+from every measure (D-S05-16). Lines that cannot be parsed are counted; valid JSON that is not
+an event is ignored.
 """
 
 import json
@@ -29,9 +30,14 @@ _COMPLETIONS = frozenset({"skill.loaded", "skill.load_failed"})
 MAX_SPOOL_LINE_BYTES = 64 * 1024
 # The hook stops a day file at its own cap; one far past that was not written by the hook.
 MAX_SPOOL_FILE_BYTES = 2 * spool.SPOOL_ACTIVE_CAP
-# More rows than any real window holds (a heavy user makes a few thousand a day): beyond this a
-# planted file of tiny lines could cost gigabytes.
-MAX_SPOOL_ROWS = 500_000
+# Limits on one whole read, newest files first. A real window holds a few hundred events to a few
+# thousand; these are generous, and past them a planted spool could cost minutes or gigabytes.
+MAX_SPOOL_TOTAL_BYTES = 4 * spool.SPOOL_ACTIVE_CAP
+MAX_SPOOL_LINES = 2_000_000
+MAX_SPOOL_ROWS = 200_000
+# Every kept field is a short string (the hook writes names and ids up to 129 characters), or a
+# bool for `is_eval`. Anything else in these fields is not from the hook.
+MAX_FIELD_CHARS = 256
 # Only these fields are read by the measures below; every other field of a line is dropped.
 _KEPT_FIELDS = (
     "event",
@@ -63,23 +69,33 @@ class SkillUsage:
 class SpoolRead:
     rows: tuple[dict[str, object], ...]
     unreadable_lines: int
-    unreadable_files: int = 0  # a named pipe, a link, a directory or an unopenable file
-    skipped_old_files: int = 0  # files that end before the window and so were not read
+    unreadable_files: int = 0  # a named pipe, a link, a directory, a huge file or an unopenable one
+    skipped_old_files: int = 0  # files with data that end before the window and so were not read
+    capped: bool = False  # a limit on the whole read was reached: older events were left out
+    first_event_ms: int | None = None  # the earliest event time seen, in the files that were read
 
 
 def read_spool(spool_dir: Path, since_ms: int | None = None) -> SpoolRead:
-    """The events of every `*.jsonl` file of the directory, oldest day first.
+    """The events of the `*.jsonl` files of the directory, oldest first.
 
-    The spool is read as untrusted. A file that is not a plain regular file, or is far larger than
-    the hook ever writes, is counted and skipped. A line longer than `MAX_SPOOL_LINE_BYTES`, or
-    nested too deep to parse, is counted and skipped. A line that is valid JSON but holds neither
-    a skill nor a time is not an event and is dropped; the others keep only the fields the
-    measures read, and no more than `MAX_SPOOL_ROWS` are kept. With `since_ms` a file last
-    written long before the window is not read at all (nothing is ever pruned: a spool only grows).
+    The spool is read as untrusted, newest file first, within the limits above: when a limit is
+    reached the older events are left out (`capped`). A file that is not a plain regular file, or
+    is far larger than the hook ever writes, is counted and skipped, and so is a second name for a
+    file already read. A line longer than `MAX_SPOOL_LINE_BYTES`, nested too deep to parse, or
+    holding a field of the wrong type or size is counted as unreadable. Valid JSON that is not a
+    skill event is ignored. With `since_ms`, a file last written long before the window is not read
+    at all (nothing is ever pruned: a spool only grows) and events before the window are dropped.
     """
-    rows: list[dict[str, object]] = []
+    chunks: list[list[dict[str, object]]] = []  # newest file first
+    kept = lines_seen = bytes_read = 0
     unreadable_lines = unreadable_files = skipped_old = 0
-    for path in sorted(spool_dir.glob("*.jsonl")):
+    first_event_ms: int | None = None
+    capped = False
+    seen_files: set[tuple[int, int]] = set()
+    floor = None if since_ms is None else since_ms - _WINDOW_MARGIN_MS
+    for path in sorted(spool_dir.glob("*.jsonl"), reverse=True):
+        if capped:
+            break
         if since_ms is not None:
             verdict = _ended_before(path, since_ms)
             if verdict is not None:
@@ -91,7 +107,21 @@ def read_spool(spool_dir: Path, since_ms: int | None = None) -> SpoolRead:
             unreadable_files += 1
             continue
         with handle:
+            info = os.fstat(handle.fileno())
+            if (info.st_dev, info.st_ino) in seen_files:
+                continue  # another name for a file already read (a hard link)
+            seen_files.add((info.st_dev, info.st_ino))
+            if bytes_read + info.st_size > MAX_SPOOL_TOTAL_BYTES:
+                capped = True
+                break
+            bytes_read += info.st_size
+            file_rows: list[dict[str, object]] = []
+            chunks.append(file_rows)
             for raw in fileio.capped_lines(handle, MAX_SPOOL_LINE_BYTES):
+                lines_seen += 1
+                if lines_seen > MAX_SPOOL_LINES or kept >= MAX_SPOOL_ROWS:
+                    capped = True
+                    break
                 if raw is None:
                     unreadable_lines += 1
                     continue
@@ -105,21 +135,49 @@ def read_spool(spool_dir: Path, since_ms: int | None = None) -> SpoolRead:
                 if not isinstance(row, dict):
                     unreadable_lines += 1
                     continue
-                event = _projected(row)
-                if event is None:
-                    continue
-                if len(rows) >= MAX_SPOOL_ROWS:
+                stamp = _time_ms(row.get("emitted_at"))
+                if stamp is not None and (first_event_ms is None or stamp < first_event_ms):
+                    first_event_ms = stamp
+                event, malformed = _validated(row)
+                if malformed:
                     unreadable_lines += 1
                     continue
-                rows.append(event)
-    return SpoolRead(tuple(rows), unreadable_lines, unreadable_files, skipped_old)
+                if event is None or (floor is not None and (stamp is None or stamp < floor)):
+                    continue
+                file_rows.append(event)
+                kept += 1
+    rows = tuple(row for chunk in reversed(chunks) for row in chunk)
+    return SpoolRead(rows, unreadable_lines, unreadable_files, skipped_old, capped, first_event_ms)
 
 
-def _projected(row: dict[str, object]) -> dict[str, object] | None:
-    """The fields of `row` the measures read, or None when it is not an event at all."""
-    if not (isinstance(row.get("skill"), str) or isinstance(row.get("emitted_at"), str)):
+def _time_ms(value: object) -> int | None:
+    if not isinstance(value, str):
         return None
-    return {key: row[key] for key in _KEPT_FIELDS if key in row}
+    try:
+        return parse_utc(value)
+    except ValueError:
+        return None
+
+
+def _validated(row: dict[str, object]) -> tuple[dict[str, object] | None, bool]:
+    """(the fields of `row` the measures read, whether the row is malformed).
+
+    Malformed: a kept field of the wrong type or size. Not malformed but None: valid JSON that
+    is not a skill event (nothing to count), which is ignored.
+    """
+    kept: dict[str, object] = {}
+    for key in _KEPT_FIELDS:
+        if key not in row:
+            continue
+        value = row[key]
+        if key == "is_eval":
+            fits = isinstance(value, bool)
+        else:
+            fits = isinstance(value, str) and len(value) <= MAX_FIELD_CHARS
+        if not fits:
+            return None, True
+        kept[key] = value
+    return (kept if "skill" in kept else None), False
 
 
 def _ended_before(path: Path, since_ms: int) -> int | None:
