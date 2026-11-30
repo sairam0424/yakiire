@@ -8,7 +8,7 @@ import typer
 
 import yakiire
 from yakiire.core.errors import YakiireError
-from yakiire.core.folderhash import HashRefused, tree_manifest
+from yakiire.core.folderhash import HashRefused, TreeManifest, tree_manifest
 from yakiire.core.terminal import printable
 from yakiire.telemetry.cli import app as telemetry_app
 
@@ -52,11 +52,28 @@ def scan_hash(
     path: Annotated[Path, typer.Argument(help="A skill or plugin folder.")],
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
     verify: Annotated[
-        str | None, typer.Option(help="Exit 1 unless the hash equals this value.")
+        str | None,
+        typer.Option(
+            help="Exit 1 unless the hash equals this value and no symlink or special file "
+            "is skipped (see --allow-links)."
+        ),
     ] = None,
     show_files: Annotated[bool, typer.Option("--files", help="List every hashed file.")] = False,
+    allow_links: Annotated[
+        bool,
+        typer.Option(
+            "--allow-links",
+            help="With --verify: go ahead although symlinks or special files, which the hash "
+            "does not cover, are in the folder.",
+        ),
+    ] = False,
 ) -> None:
-    """Print the content hash of a skill folder (regular files only; not tamper evidence)."""
+    """Print the content hash of a skill folder (regular files only; not tamper evidence).
+
+    Symlinks and special files are skipped; stderr says how many and names the first three
+    (--json gives the counts only). --verify refuses a folder that has any, because a change
+    behind them would still verify.
+    """
     try:
         manifest = tree_manifest(path)
     except HashRefused as refusal:
@@ -69,24 +86,38 @@ def scan_hash(
         else:
             typer.echo(f"refused: {printable(str(refusal))}", err=True)
         raise typer.Exit(refusal.exit_code) from refusal
-    mismatch = verify is not None and verify.lower().removeprefix("sha256:") != manifest.folder_hash
+    skipped = len(manifest.symlinks) + len(manifest.special)
+    uncovered = verify is not None and skipped > 0 and not allow_links
+    mismatch = (
+        verify is not None
+        and not uncovered
+        and verify.lower().removeprefix("sha256:") != manifest.folder_hash
+    )
     if as_json:
-        typer.echo(
-            json.dumps(
-                {
-                    "path": str(path),
-                    "folder_hash": manifest.folder_hash,
-                    "files": len(manifest.files),
-                    "bytes": manifest.total_bytes,
-                    "symlinks_skipped": len(manifest.symlinks),
-                    "verified": None if verify is None else not mismatch,
-                }
-            )
-        )
+        report: dict[str, object] = {
+            "path": str(path),
+            "folder_hash": manifest.folder_hash,
+            "files": len(manifest.files),
+            "bytes": manifest.total_bytes,
+            "symlinks_skipped": len(manifest.symlinks),
+            "special_skipped": len(manifest.special),
+            "verified": None if verify is None or uncovered else not mismatch,
+        }
+        if uncovered:
+            report["refused"] = "links_not_covered"
+        typer.echo(json.dumps(report))
     else:
         typer.echo(
             f"{manifest.folder_hash}  ({len(manifest.files)} files, {manifest.total_bytes} bytes)"
         )
+        if skipped:
+            typer.echo(f"note: {_skipped_summary(manifest)}", err=True)
+        if uncovered:
+            typer.echo(
+                "refused: the hash does not cover these, so a change behind them would still "
+                "verify; pass --allow-links to verify the regular files only",
+                err=True,
+            )
         if show_files:
             for entry in manifest.files:
                 typer.echo(
@@ -94,8 +125,18 @@ def scan_hash(
                 )
         if mismatch:
             typer.echo("MISMATCH: the folder does not have the expected hash", err=True)
-    if mismatch:
+    if mismatch or uncovered:
         raise typer.Exit(1)
+
+
+def _skipped_summary(manifest: TreeManifest) -> str:
+    """ "1 symlink(s) and 0 special file(s) are not part of this hash: a, b, c ..."."""
+    names = sorted([*manifest.symlinks, *manifest.special])
+    shown = ", ".join(printable(name) for name in names[:3]) + (" ..." if len(names) > 3 else "")
+    return (
+        f"{len(manifest.symlinks)} symlink(s) and {len(manifest.special)} special file(s) are "
+        f"not part of this hash (a change behind them would not change it): {shown}"
+    )
 
 
 def main() -> None:
