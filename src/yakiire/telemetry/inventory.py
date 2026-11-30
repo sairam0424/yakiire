@@ -1,8 +1,8 @@
 """Which skills Claude Code has available right now: the other half of "never used".
 
 A skill that is installed but switched off is not unused, it is off. So "available" follows what
-Claude Code itself loads (measured on a real config, 2026-11-27: 264 folders of your own skills,
-155 of them switched off, and 63 plugins of which 32 are disabled):
+Claude Code itself loads (checked on a real configuration with hundreds of skill folders, most
+of them switched off, and dozens of plugins, some disabled):
 
 * your own skills: `<config>/skills/<name>/SKILL.md` (a symlinked folder counts); the folder name
   is the identity (a skill's display `name:` in its frontmatter can differ and is not used);

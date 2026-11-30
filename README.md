@@ -128,6 +128,8 @@ uv run pytest                   # also runs the wall-clock timing tests, which n
 uv run ruff check src tests && uv run ruff format --check src tests && uv run mypy src tests
 ```
 
+Identifiers in comments such as `D-S05-9` or `[OWN:typed-dedupe]` point at a design document that is not published; they can be ignored.
+
 The tests marked `slow` (redaction timing, hook latency and one transcript-scan timing test) are noisy on a loaded or shared machine, so CI reports them without gating on them.
 
 ## License
