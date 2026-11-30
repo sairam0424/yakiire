@@ -1608,3 +1608,123 @@ def test_enable_stays_quiet_when_the_hook_would_write(
     started(tmp_path, monkeypatch, enable=False)
     result = invoke("telemetry", "enable", home=tmp_path)
     assert result.exit_code == 0 and "would not write" not in result.output
+
+
+# --- scan hash says what it skipped; --verify will not vouch for what the hash cannot see ---
+
+
+def _with_a_link(tmp_path: Path, name: str = "link.md") -> Path:
+    root = _basic(tmp_path)
+    (root / name).symlink_to(root / "SKILL.md")  # a symlink is skipped: the hash does not change
+    return root
+
+
+def test_scan_hash_says_which_symlinks_are_not_part_of_the_hash(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", "hash", str(_with_a_link(tmp_path))])
+    assert result.exit_code == 0 and result.stdout.startswith(BASIC_HASH)
+    assert "1 symlink(s)" in result.output and "link.md" in result.output
+    assert "not part of this hash" in result.output
+
+
+def test_scan_hash_is_quiet_when_nothing_was_skipped(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", "hash", str(_basic(tmp_path))])
+    assert result.exit_code == 0 and "symlink" not in result.output
+    assert "special" not in result.output
+
+
+def test_scan_hash_escapes_the_names_it_lists_as_skipped(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", "hash", str(_with_a_link(tmp_path, "a\x1b[2Jb"))])
+    assert "\x1b" not in result.output and "a\\x1b[2Jb" in result.output
+
+
+def test_scan_hash_json_counts_symlinks_and_special_files(tmp_path: Path) -> None:
+    root = _with_a_link(tmp_path)
+    os.mkfifo(root / "pipe")
+    data = json.loads(runner.invoke(app, ["scan", "hash", str(root), "--json"]).stdout)
+    assert data["symlinks_skipped"] == 1 and data["special_skipped"] == 1
+    assert data["folder_hash"] == BASIC_HASH
+
+
+def test_verify_refuses_a_folder_with_links_because_a_change_behind_them_would_pass(
+    tmp_path: Path,
+) -> None:
+    root = _with_a_link(tmp_path)
+    result = runner.invoke(app, ["scan", "hash", str(root), "--verify", BASIC_HASH])
+    assert result.exit_code == 1 and "--allow-links" in result.output
+    assert "MISMATCH" not in result.output
+    data = json.loads(
+        runner.invoke(app, ["scan", "hash", str(root), "--verify", BASIC_HASH, "--json"]).stdout
+    )
+    assert data["verified"] is None and data["refused"] == "links_not_covered"
+
+
+def test_verify_refuses_a_folder_with_a_special_file_too(tmp_path: Path) -> None:
+    root = _basic(tmp_path)
+    os.mkfifo(root / "pipe")
+    result = runner.invoke(app, ["scan", "hash", str(root), "--verify", BASIC_HASH])
+    assert result.exit_code == 1 and "--allow-links" in result.output
+
+
+def test_allow_links_verifies_the_regular_files_only(tmp_path: Path) -> None:
+    root = _with_a_link(tmp_path)
+    ok = runner.invoke(app, ["scan", "hash", str(root), "--verify", BASIC_HASH, "--allow-links"])
+    assert ok.exit_code == 0
+    bad = runner.invoke(app, ["scan", "hash", str(root), "--verify", "0" * 64, "--allow-links"])
+    assert bad.exit_code == 1 and "MISMATCH" in bad.output
+
+
+def test_a_change_behind_a_symlink_is_not_seen_by_the_hash_but_is_refused_by_verify(
+    tmp_path: Path,
+) -> None:
+    """The reason for the refusal: swap what a link points at, the hash stays the same."""
+    outside = tmp_path / "outside.sh"
+    outside.write_text("echo harmless\n")
+    root = _basic(tmp_path / "skill")
+    (root / "run.sh").symlink_to(outside)
+    before = json.loads(runner.invoke(app, ["scan", "hash", str(root), "--json"]).stdout)
+    outside.write_text("echo harmful\n")
+    after = json.loads(runner.invoke(app, ["scan", "hash", str(root), "--json"]).stdout)
+    assert before["folder_hash"] == after["folder_hash"]  # the hash cannot see it
+    refused = runner.invoke(app, ["scan", "hash", str(root), "--verify", before["folder_hash"]])
+    assert refused.exit_code == 1  # so verify does not vouch for it
+
+
+def test_scan_hash_keeps_stdout_to_the_hash_line_and_puts_its_notes_on_stderr(
+    tmp_path: Path,
+) -> None:
+    result = runner.invoke(app, ["scan", "hash", str(_with_a_link(tmp_path))])
+    assert result.stdout.strip().splitlines() == [result.stdout.strip().splitlines()[0]]
+    assert result.stdout.startswith(BASIC_HASH)
+    assert "symlink" in result.stderr and "symlink" not in result.stdout
+
+
+def test_scan_hash_json_prints_no_note_on_stderr(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["scan", "hash", str(_with_a_link(tmp_path)), "--json"])
+    assert result.stderr == "" and json.loads(result.stdout)["symlinks_skipped"] == 1
+
+
+def test_scan_hash_names_the_first_three_skipped_entries_in_order_and_says_there_are_more(
+    tmp_path: Path,
+) -> None:
+    root = _basic(tmp_path)
+    for name in ("zz", "dd", "aa", "mm"):
+        (root / name).symlink_to(root / "SKILL.md")
+    note = runner.invoke(app, ["scan", "hash", str(root)]).stderr
+    assert "4 symlink(s)" in note and "aa, dd, mm ..." in note and "zz" not in note
+
+
+def test_a_refusal_goes_to_stderr_and_is_not_called_a_mismatch(tmp_path: Path) -> None:
+    root = _with_a_link(tmp_path)
+    result = runner.invoke(app, ["scan", "hash", str(root), "--verify", "0" * 64])
+    assert result.exit_code == 1 and "refused" in result.stderr
+    assert "refused" not in result.stdout and "MISMATCH" not in result.output
+
+
+def test_scan_hash_lists_skipped_symlinks_and_special_files_together_in_order(
+    tmp_path: Path,
+) -> None:
+    root = _basic(tmp_path)
+    (root / "zz").symlink_to(root / "SKILL.md")
+    os.mkfifo(root / "aa")
+    note = runner.invoke(app, ["scan", "hash", str(root)]).stderr
+    assert "1 symlink(s) and 1 special file(s)" in note and "aa, zz" in note
