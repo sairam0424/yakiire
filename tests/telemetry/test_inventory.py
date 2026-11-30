@@ -1,8 +1,8 @@
 """Which skills Claude Code has available: user folders and enabled plugins, minus what is off.
 
-Measured on the real config (2026-11-27): 264 user skill folders (48 of them symlinks), 155
-`skillOverrides` all valued "off" and keyed by folder name, 64 `enabledPlugins` (32 false), a
-registry of 63 plugins with `installPath`; a skill's identity is its folder name (22 folders have a
+Checked on a real configuration: hundreds of user skill folders (some of them symlinks),
+`skillOverrides` all valued "off" and keyed by folder name, `enabledPlugins` with some false, a
+registry of plugins with `installPath`; a skill's identity is its folder name (some folders have a
 different display name in their frontmatter).
 """
 
