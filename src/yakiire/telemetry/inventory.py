@@ -46,7 +46,7 @@ class Inventory:
     settings_readable: bool
     empty_project_dirs: tuple[str, ...] = ()  # directories passed in that held no skill folder
     switched_off_skills: tuple[str, ...] = ()  # the names behind `switched_off`, sorted
-    plugins_registered: int = 0  # plugins in the registry, whatever their state
+    plugins_read: int = 0  # registry entries that could be used, whatever their state
     plugins_disabled: int = 0  # of those, the ones `enabledPlugins` turns off
 
 

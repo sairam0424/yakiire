@@ -604,7 +604,7 @@ def unused(
                     "never_used": len(never),
                     "switched_off": found.switched_off,
                     "switched_off_skills": list(found.switched_off_skills),
-                    "plugins_registered": found.plugins_registered,
+                    "plugins_read": found.plugins_read,
                     "plugins_disabled": found.plugins_disabled,
                     "disabled_plugin_skills": found.disabled_plugin_skills,
                     "unreadable": found.unreadable,
@@ -695,12 +695,15 @@ def _inventory_notes(found: inventory.Inventory, config: Path) -> None:
     """Which files the list of available skills came from, and what is known not to be read."""
     shown = printable(str(config))
     settings = config / "settings.json"
-    source = (
-        f"read from {shown}/settings.json" if settings.is_file() else f"no settings.json in {shown}"
-    )
+    if not settings.is_file():
+        source = f"no settings.json in {shown}"
+    elif found.settings_readable:
+        source = f"read from {shown}/settings.json"
+    else:
+        source = "settings.json could not be read"
     typer.echo(
-        f"note: switched off: {found.switched_off} ({source}); plugins registered: "
-        f"{found.plugins_registered} ({found.plugins_disabled} disabled)",
+        f"note: switched off: {found.switched_off} ({source}); plugins read: "
+        f"{found.plugins_read} ({found.plugins_disabled} disabled)",
         err=True,
     )
     if not (found.available or found.switched_off or found.disabled_plugin_skills):
