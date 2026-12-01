@@ -1,0 +1,4 @@
+# Endpoints
+
+- /health
+- /smoke
