@@ -118,6 +118,71 @@ def test_a_key_that_is_not_text_is_kept_under_its_text() -> None:
     assert loaded.key_pos["1"] == KeyPos(2, 1)
 
 
+@pytest.mark.parametrize(
+    "spelling", ["true", "false", "null", "~", "0x10", "0o17", "1.50", ".inf", "2024-01-31"]
+)
+def test_a_key_the_loader_reads_as_a_value_is_kept_under_the_text_it_was_written_as(
+    spelling: str,
+) -> None:
+    loaded = load_frontmatter(f"{spelling}: x\nname: y\n", FIRST_LINE)
+    assert loaded.diagnostics == ()
+    assert list(loaded.mapping or {}) == [spelling, "name"]
+    assert dict(loaded.key_pos) == {spelling: KeyPos(2, 1), "name": KeyPos(3, 1)}
+
+
+def test_a_key_that_is_a_collection_is_kept_under_its_text_and_has_no_position() -> None:
+    loaded = load_frontmatter("? [a, b]\n: v\nname: y\n", FIRST_LINE)
+    assert dict(loaded.mapping or {}) == {"('a', 'b')": "v", "name": "y"}
+    assert dict(loaded.key_pos) == {"name": KeyPos(4, 1)}
+
+
+@pytest.mark.parametrize(
+    ("block", "keys", "positioned"),
+    [
+        ("<<: {a: 1}\nname: y\n", {"a": 1, "name": "y"}, {"name": KeyPos(3, 1)}),
+        ("<<: {a: 1}\nc: 3\n", {"a": 1, "c": 3}, {"c": KeyPos(3, 1)}),
+        ("<<: {1: x}\nc: 3\n", {"1": "x", "c": 3}, {"c": KeyPos(3, 1)}),
+        ("<<: {a: 1, b: 2}\nc: 3\n", {"a": 1, "b": 2, "c": 3}, {"c": KeyPos(3, 1)}),
+        ("true: x\n<<: {a: 1}\n", {"a": 1, "True": "x"}, {}),
+    ],
+)
+def test_a_merge_key_reshapes_the_mapping_and_no_position_names_a_key_that_is_not_there(
+    block: str, keys: dict[str, object], positioned: dict[str, KeyPos]
+) -> None:
+    loaded = load_frontmatter(block, FIRST_LINE)
+    assert loaded.diagnostics == ()
+    assert dict(loaded.mapping or {}) == keys
+    assert dict(loaded.key_pos) == positioned
+
+
+_KEY_SPELLINGS: Final = [
+    "name",
+    "true",
+    "null",
+    "~",
+    "0x10",
+    "1.50",
+    ".inf",
+    "12",
+    "'12'",
+    "'true'",
+    '"x y"',
+    "2024-01-31",
+    "<<",
+]
+
+
+@settings(max_examples=100, deadline=None)
+@given(keys=st.lists(st.sampled_from(_KEY_SPELLINGS), min_size=1, max_size=6))
+def test_every_key_position_belongs_to_a_key_of_the_mapping(keys: list[str]) -> None:
+    block = "".join(f"{key}: {{m: 1}}\n" for key in keys)
+    loaded = load_frontmatter(block, FIRST_LINE)
+    if loaded.mapping is None:
+        assert len(loaded.diagnostics) == 1
+        return
+    assert set(loaded.key_pos) <= set(loaded.mapping)
+
+
 # --- key positions ---------------------------------------------------------------------------
 
 

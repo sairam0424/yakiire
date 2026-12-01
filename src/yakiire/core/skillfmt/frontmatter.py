@@ -18,9 +18,11 @@ is a known limit, not a hang.
 
 Then the library's parse step runs alone. It yields events and expands nothing, so an alias (the
 only way to build a billion-string bomb) is found there and refused before `load`; an anchor that
-nothing refers to is harmless and passes. The same pass records where each top-level key starts, so
-a finding can point at its line. Only then does `load` run, with the safe loader: no tag builds an
-object, a duplicate key is an error, `yes` and `on` stay strings. Whatever the library raises (it
+nothing refers to is harmless and passes. The same pass records where each top-level key starts and
+the text it was written as, so a finding can point at its line. Only then does `load` run, with the
+safe loader: no tag builds an object, a duplicate key is an error, `yes` and `on` stay strings. A
+key the loader reads as a value (`true`, `null`, `0x10`) is named by that written text in the
+mapping and in the positions alike, never by the Python object. Whatever the library raises (it
 raises `ValueError`, `KeyError` and `TypeError` as well as its own errors, and `RecursionError`
 under stack pressure) comes back as a diagnostic, never as an exception.
 
@@ -65,6 +67,7 @@ _SYNTAX_PREFIX: Final = "YAML 1.2 parse error"
 _UNQUOTED_COLON_PROBLEM: Final = "mapping values are not allowed here"
 _UNKNOWN_TAG_PROBLEM: Final = "could not determine a constructor for the tag"
 _PLAIN_KEY_RE: Final = re.compile(r"[\w.-]+")
+_MERGE_KEY: Final = "<<"  # the one key the library reads as "merge these keys in"
 _LINE_BREAK_RE: Final = re.compile(r"\r\n|[\r\n]")  # what the library numbers lines and columns by
 _SCANNER_BREAK_RE: Final = re.compile(r"[\x85\u2028\u2029]")  # more breaks, for its scanner only
 
@@ -84,7 +87,13 @@ class FrontmatterLoad:
 
     `mapping` is the loaded frontmatter, read-only all the way down, an empty mapping for an empty
     block and None when nothing could be loaded (then `diagnostics` says why). A key that is not
-    text (`1: x`) is kept under its text. `key_pos` holds the file position of each top-level key.
+    text (`true: x`, `0x10: x`) is kept under the text it was written as (`true`, `0x10`), and
+    `key_pos` holds the file position of each top-level key under that same text, so every key of
+    `key_pos` is a key of `mapping`. A key that is itself a collection (`? [a, b]`) is kept under
+    the text of what the library built (`('a', 'b')`) and has no position. A `<<` merge adds,
+    drops and moves keys, so then each key is named by its loaded value (`True` for `true`) and
+    only a key of that name keeps its position; one the merge brought in has none. A rule that
+    anchors on `key_pos` falls back to the start of the block for a key it lacks.
     """
 
     mapping: Mapping[str, object] | None
@@ -98,14 +107,23 @@ class FrontmatterLoad:
         object.__setattr__(self, "key_pos", MappingProxyType(dict(self.key_pos)))
 
 
+@dataclass(frozen=True, slots=True)
+class _TopKey:
+    """A top-level key as the parse step showed it: the text it was written as (None when the key
+    is itself a collection) and where it starts."""
+
+    text: str | None
+    pos: KeyPos
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class _EventScan:
-    """What the parse step showed: the first alias, the kind of the root and the key positions."""
+    """What the parse step showed: the first alias, the kind of the root and the top-level keys."""
 
     alias: KeyPos | None
     root: RootKind | None
     root_pos: KeyPos
-    key_pos: Mapping[str, KeyPos]
+    keys: tuple[_TopKey, ...]
 
 
 def as_boolean(value: object) -> bool | None:
@@ -162,15 +180,60 @@ def load_frontmatter(block: str, fm_first_line: int) -> FrontmatterLoad:
         return _refused(loaded)
     if not isinstance(loaded, Mapping):
         return _refused(_not_mapping_diagnostic(scan))
-    return FrontmatterLoad(_text_keys(loaded), scan.key_pos, ())
+    mapping, key_pos = _name_keys(loaded, scan.keys)
+    return FrontmatterLoad(mapping, key_pos, ())
 
 
 def _refused(diagnostic: Diagnostic) -> FrontmatterLoad:
     return FrontmatterLoad(None, {}, (diagnostic,))
 
 
-def _text_keys(loaded: Mapping[object, object]) -> dict[str, object]:
-    return {key if isinstance(key, str) else str(key): value for key, value in loaded.items()}
+def _name_keys(
+    loaded: Mapping[object, object], keys: Sequence[_TopKey]
+) -> tuple[dict[str, object], dict[str, KeyPos]]:
+    """The loaded mapping and the key positions, both under one text per key.
+
+    Each loaded key is named by the text its key event was written as, so `true: x` is `true` in
+    both and a position is found by the same name the mapping holds. When a merge has reshaped the
+    mapping the two cannot be matched up, and a key is named by its loaded value instead.
+    """
+    if _in_step(loaded, keys):
+        names = [_written_as(key, top) for key, top in zip(loaded, keys, strict=True)]
+    else:
+        names = [_as_text(key) for key in loaded]
+    return dict(zip(names, loaded.values(), strict=True)), _positions(names, keys)
+
+
+def _in_step(loaded: Mapping[object, object], keys: Sequence[_TopKey]) -> bool:
+    """Whether the loaded keys are the key events, one for one and in the same order.
+
+    They are unless the library merged a mapping in (`<<`), which adds, drops and moves keys. That
+    is checked three ways: the counts, the merge key itself, and every text key against its event.
+    """
+    if len(loaded) != len(keys) or any(top.text == _MERGE_KEY for top in keys):
+        return False
+    return all(
+        top.text is None or not isinstance(key, str) or key == top.text
+        for key, top in zip(loaded, keys, strict=True)
+    )
+
+
+def _written_as(key: object, top: _TopKey) -> str:
+    return _as_text(key) if top.text is None else top.text
+
+
+def _as_text(key: object) -> str:
+    return key if isinstance(key, str) else str(key)
+
+
+def _positions(names: Sequence[str], keys: Sequence[_TopKey]) -> dict[str, KeyPos]:
+    """The position of the first key written under each name that the mapping holds."""
+    named = frozenset(names)
+    positions: dict[str, KeyPos] = {}
+    for top in keys:
+        if top.text is not None and top.text in named:
+            positions.setdefault(top.text, top.pos)
+    return positions
 
 
 # --- the two guards ---------------------------------------------------------------------------
@@ -284,12 +347,12 @@ def _scan_events(events: "Sequence[Event]", fm_first_line: int) -> _EventScan:
 
     root: RootKind | None = None
     root_pos = KeyPos(fm_first_line, 1)
-    key_pos: dict[str, KeyPos] = {}
+    keys: list[_TopKey] = []
     depth = 0
     expecting_key = True
     for event in events:
         if isinstance(event, AliasEvent):
-            return _EventScan(_event_pos(event, fm_first_line), root, root_pos, key_pos)
+            return _EventScan(_event_pos(event, fm_first_line), root, root_pos, tuple(keys))
         if isinstance(event, DocumentEndEvent):
             break
         if isinstance(event, MappingEndEvent | SequenceEndEvent):
@@ -301,12 +364,13 @@ def _scan_events(events: "Sequence[Event]", fm_first_line: int) -> _EventScan:
             root = _root_kind(event)
             root_pos = _event_pos(event, fm_first_line)
         if depth == 1 and root == "mapping":
-            if expecting_key and isinstance(event, ScalarEvent):
-                key_pos.setdefault(str(event.value), _event_pos(event, fm_first_line))
+            if expecting_key:
+                text = str(event.value) if isinstance(event, ScalarEvent) else None
+                keys.append(_TopKey(text, _event_pos(event, fm_first_line)))
             expecting_key = not expecting_key
         if isinstance(event, MappingStartEvent | SequenceStartEvent):
             depth += 1
-    return _EventScan(None, root, root_pos, key_pos)
+    return _EventScan(None, root, root_pos, tuple(keys))
 
 
 def _root_kind(event: "Event") -> RootKind:
