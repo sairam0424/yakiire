@@ -283,6 +283,45 @@ def test_the_name_is_read_as_a_string_or_not_at_all(lines: list[str], expected: 
     assert read_frontmatter(fm(*lines)).name == expected
 
 
+UNTERMINATED_QUOTES: list[list[str]] = [  # `{key}` is the key under test
+    ['{key}: "first'],
+    ["{key}: 'first"],
+    ['{key}: "first', "  second"],
+    ["{key}: 'first", "  second"],
+    ['{key}: "first', "  # a comment", "  second"],
+    ['{key}: "ends with an escaped quote\\"'],
+    ["{key}: 'ends with a doubled quote''"],
+    ['{key}: "', "  second"],
+    ["{key}: '"],
+]
+
+
+@pytest.mark.parametrize("key", ["name", "description"])
+@pytest.mark.parametrize("lines", UNTERMINATED_QUOTES)
+def test_a_quoted_scalar_that_is_never_closed_reads_as_nothing(key: str, lines: list[str]) -> None:
+    """YAML refuses the block, so Claude loads no fields. The reader gives back no text rather
+    than the half-quoted remains, which a rule would then judge as if the author had written it."""
+    result = read_frontmatter(fm(*[line.format(key=key) for line in lines]))
+    assert (result.name, result.description) == (None, None)
+
+
+def test_a_quote_that_is_closed_after_an_escape_is_still_read() -> None:
+    """The counterpart of the cases above: the same endings with one more quote do close."""
+    assert read_frontmatter(fm("name: 'it''s'''")).name == "it's'"
+    assert read_frontmatter(fm('name: "ends with an escaped quote\\""')).name == (
+        'ends with an escaped quote"'
+    )
+
+
+def test_an_unclosed_quote_reads_no_allowed_tools_and_does_not_hide_the_other_keys() -> None:
+    result = read_frontmatter(fm('allowed-tools: "Bash, Read', "name: demo"))
+    assert result.allowed_tools == ()
+    assert (result.name, dict(result.keys)) == (
+        "demo",
+        {"allowed-tools": FIRST_LINE, "name": FIRST_LINE + 1},
+    )
+
+
 def test_a_description_may_hold_colons_and_a_block_stops_at_the_next_key() -> None:
     result = read_frontmatter(fm("description: Use when: testing", "name: demo"))
     assert result.description == "Use when: testing"
@@ -331,6 +370,24 @@ TOOL_CASES: list[tuple[list[str], tuple[str, ...]]] = [
 def test_allowed_tools_are_read_as_a_scalar_a_flow_list_or_a_block_list(
     lines: list[str], expected: tuple[str, ...]
 ) -> None:
+    assert read_frontmatter(fm(*lines)).allowed_tools == expected
+
+
+STRAY_LINE_CASES: list[tuple[list[str], tuple[str, ...]]] = [
+    (["allowed-tools:", "  - Bash", "  stray", "  - Read"], ("Bash", "Read")),
+    (["allowed-tools:", "  stray", "  - Bash"], ("Bash",)),
+    (["allowed-tools:", "  - Bash", "  stray words"], ("Bash",)),
+    (["allowed-tools:", "- Bash", "  stray", "- Read"], ("Bash", "Read")),
+    (["allowed-tools:", "  - Bash", "", "  - Read"], ("Bash", "Read")),
+]
+
+
+@pytest.mark.parametrize(("lines", "expected"), STRAY_LINE_CASES)
+def test_a_line_of_a_block_list_that_is_not_an_item_is_not_a_tool(
+    lines: list[str], expected: tuple[str, ...]
+) -> None:
+    """Only a `- item` line names a tool: the words of a line without a dash are not tools, and
+    their first letter is not cut off and read as one either."""
     assert read_frontmatter(fm(*lines)).allowed_tools == expected
 
 
