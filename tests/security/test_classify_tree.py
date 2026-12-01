@@ -1,19 +1,41 @@
-"""File classification (S12 5.2 step 2).
+"""File classification (S12 5.2 step 2) and the scanner's own tree listing (5.1, 5.2 step 1).
 
 `classify` decides from the first 512 bytes, the size and the execute bit what a file is: an
 executable component or a plain text file (to be scanned), an allowed asset (not inspected), a
 known-bad archive or binary (counts as scanned, SCAN-AST-002) or something that cannot be scanned
-(SCAN-AST-004).
+(SCAN-AST-004). `list_tree` is tolerant where the folder hash refuses: it lists whatever it can,
+never follows a link and reports why it stopped. The folder hash is still the one of
+`core.folderhash`, asked for separately through `hash_tree`, and a refusal there is data, not an
+error.
 """
 
 import dataclasses
-from typing import Final
+import hashlib
+import os
+from collections.abc import MutableMapping
+from pathlib import Path
+from typing import Final, cast
 
 import pytest
 
+from tests.support.trees import write_tree
+from yakiire.core.folderhash import folder_hash, tree_manifest
+from yakiire.security import tree
 from yakiire.security.classify import HEAD_BYTES, FileClass, classify
+from yakiire.security.errors import ScanInputError
+from yakiire.security.tree import (
+    Listing,
+    Member,
+    MemberUnreadable,
+    TreeHash,
+    hash_tree,
+    list_tree,
+    read_member,
+)
 
 MAX_FILE: Final = 8 * 1024 * 1024
+MIB: Final = 1024 * 1024
+FILE_CAP: Final = 10_000
 
 
 def run(
@@ -26,6 +48,10 @@ def run(
 ) -> FileClass:
     """`classify` with the size defaulting to the length of the head (a small whole file)."""
     return classify(rel, head, len(head) if size is None else size, executable, max_file_bytes)
+
+
+def is_root_user() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 # --- known-bad binaries and archives (AST-002) ---------------------------------------------------
@@ -254,3 +280,349 @@ def test_a_file_class_is_frozen() -> None:
     attribute = "kind"
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(result, attribute, "asset_ok")
+
+
+# --- the listing ----------------------------------------------------------------------------------
+
+
+def build_mixed_tree(root: Path) -> Path:
+    """Regular files (one executable), dotfiles, empty folders, links of every kind and a pipe."""
+    write_tree(
+        root,
+        {
+            "SKILL.md": b"---\nname: demo\n---\nbody\n",
+            "scripts/run.sh": (b"#!/bin/sh\necho hi\n", 0o755),
+            "references/deep/notes.md": b"notes\n",
+            ".hidden": b"x",
+            "dir/.dotfile": b"y",
+        },
+    )
+    (root / "empty").mkdir()
+    (root / "dir" / "nested-empty").mkdir()
+    os.symlink("SKILL.md", root / "link-to-file")
+    os.symlink("references", root / "link-to-dir")
+    os.symlink("no-such-file", root / "dangling")
+    os.symlink(".", root / "loop")
+    os.mkfifo(root / "pipe")
+    return root
+
+
+def test_the_listing_holds_the_regular_files_with_their_facts(tmp_path: Path) -> None:
+    root = build_mixed_tree(tmp_path / "skill")
+    listing = list_tree(root)
+    real = root.resolve()
+    by_rel = {member.rel: member for member in listing.members}
+    assert set(by_rel) == {
+        "SKILL.md",
+        "scripts/run.sh",
+        "references/deep/notes.md",
+        ".hidden",
+        "dir/.dotfile",
+    }
+    script = by_rel["scripts/run.sh"]
+    assert script == Member(
+        rel="scripts/run.sh",
+        path=str(real / "scripts" / "run.sh"),
+        ino=(real / "scripts" / "run.sh").stat().st_ino,
+        size=len(b"#!/bin/sh\necho hi\n"),
+        executable=True,
+    )
+    assert by_rel["SKILL.md"].executable is False
+    assert listing.total_bytes == sum(member.size for member in listing.members)
+
+
+def test_links_and_special_files_are_recorded_but_never_followed(tmp_path: Path) -> None:
+    listing = list_tree(build_mixed_tree(tmp_path / "skill"))
+    assert listing.symlinks == ("dangling", "link-to-dir", "link-to-file", "loop")
+    assert listing.special == ("pipe",)
+    assert listing.reasons == ()
+    assert listing.unlistable == ()
+
+
+def test_the_member_set_is_the_member_set_of_the_folder_hash(tmp_path: Path) -> None:
+    """The contract between the scanner's listing and `tree_manifest`: same files, same order,
+    same links, so a file is in one exactly when it is in the other."""
+    root = build_mixed_tree(tmp_path / "skill")
+    listing = list_tree(root)
+    manifest = tree_manifest(root)
+    assert [member.rel for member in listing.members] == [file.rel for file in manifest.files]
+    assert [member.size for member in listing.members] == [file.size for file in manifest.files]
+    assert [member.executable for member in listing.members] == [
+        file.executable for file in manifest.files
+    ]
+    assert listing.symlinks == manifest.symlinks
+    assert listing.special == manifest.special
+    assert listing.total_bytes == manifest.total_bytes
+
+
+def test_members_are_sorted_by_the_bytes_of_their_names(tmp_path: Path) -> None:
+    root = write_tree(
+        tmp_path / "skill",
+        {"B.md": b"1", "a.md": b"2", "dir-x": b"3", "dir/z": b"4", "é.md": b"5", "Z/a": b"6"},
+    )
+    rels = [member.rel for member in list_tree(root).members]
+    assert rels == sorted(rels, key=os.fsencode)
+    assert rels == ["B.md", "Z/a", "a.md", "dir-x", "dir/z", "é.md"]
+
+
+def test_an_empty_folder_lists_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "skill"
+    root.mkdir()
+    assert list_tree(root) == Listing((), (), (), (), ())
+
+
+def test_a_link_given_as_the_root_is_resolved_and_the_paths_are_real(tmp_path: Path) -> None:
+    real = write_tree(tmp_path / "real", {"SKILL.md": b"x"})
+    os.symlink(real, tmp_path / "via-link")
+    listing = list_tree(tmp_path / "via-link")
+    assert [member.path for member in listing.members] == [str(real.resolve() / "SKILL.md")]
+
+
+def test_a_link_to_a_folder_with_files_adds_none_of_them(tmp_path: Path) -> None:
+    outside = write_tree(tmp_path / "outside", {"secret.md": b"x"})
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"x"})
+    os.symlink(outside, root / "escape")
+    listing = list_tree(root)
+    assert [member.rel for member in listing.members] == ["SKILL.md"]
+    assert listing.symlinks == ("escape",)
+
+
+def test_the_root_must_be_a_folder_that_can_be_listed(tmp_path: Path) -> None:
+    (tmp_path / "plain").write_bytes(b"x")
+    with pytest.raises(ScanInputError, match="not a directory"):
+        list_tree(tmp_path / "plain")
+    with pytest.raises(ScanInputError, match="no such"):
+        list_tree(tmp_path / "missing")
+
+
+def test_a_hostile_root_name_is_escaped_in_the_error(tmp_path: Path) -> None:
+    with pytest.raises(ScanInputError) as raised:
+        list_tree(tmp_path / "evil\x1b[2Jname")
+    assert "\x1b" not in str(raised.value)
+    assert "\\x1b" in str(raised.value)
+
+
+@pytest.mark.skipif(is_root_user(), reason="root can list a mode 000 folder")
+def test_a_folder_that_cannot_be_listed_is_recorded_and_the_rest_is_still_listed(
+    tmp_path: Path,
+) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"x", "locked/inner.md": b"y"})
+    (root / "locked").chmod(0o000)
+    try:
+        listing = list_tree(root)
+    finally:
+        (root / "locked").chmod(0o755)
+    assert [member.rel for member in listing.members] == ["SKILL.md"]
+    assert listing.unlistable == ("locked",)
+    assert listing.reasons == ("unlistable",)
+
+
+@pytest.mark.skipif(is_root_user(), reason="root can list a mode 000 folder")
+def test_a_root_that_cannot_be_listed_is_an_input_error(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"x"})
+    root.chmod(0o000)
+    try:
+        with pytest.raises(ScanInputError, match="cannot be read"):
+            list_tree(root)
+    finally:
+        root.chmod(0o755)
+
+
+# --- caps -----------------------------------------------------------------------------------------
+
+
+def test_the_file_cap_is_the_folder_hash_cap_and_one_more_file_stops_the_listing(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "skill"
+    root.mkdir()
+    for number in range(FILE_CAP):
+        (root / f"f{number:05d}").write_bytes(b"")
+    at_the_cap = list_tree(root)
+    assert len(at_the_cap.members) == FILE_CAP
+    assert at_the_cap.reasons == ()
+    (root / "one-more").write_bytes(b"")
+    over = list_tree(root)
+    assert len(over.members) == FILE_CAP + 1
+    assert over.reasons == ("tree_over_caps",)
+
+
+def test_the_entry_cap_counts_folders_links_and_files_alike(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_tree(tmp_path / "skill", {"a.md": b"1", "d/b.md": b"2"})
+    os.symlink("a.md", root / "link")
+    monkeypatch.setattr(tree, "MAX_ENTRIES", 4)  # a.md, d, link, d/b.md
+    assert list_tree(root).reasons == ()
+    monkeypatch.setattr(tree, "MAX_ENTRIES", 3)
+    over = list_tree(root)
+    assert over.reasons == ("tree_over_caps",)
+    assert len(over.members) <= 2
+
+
+def test_the_entry_cap_is_two_hundred_thousand() -> None:
+    assert tree.MAX_ENTRIES == 200_000
+
+
+def test_a_deep_chain_of_folders_does_not_exhaust_the_stack(tmp_path: Path) -> None:
+    deepest = tmp_path / "skill"
+    for _ in range(300):
+        deepest = deepest / "d"
+    deepest.mkdir(parents=True)
+    (deepest / "leaf.md").write_bytes(b"x")
+    listing = list_tree(tmp_path / "skill")
+    assert [member.rel for member in listing.members] == ["/".join(["d"] * 300) + "/leaf.md"]
+
+
+# --- reading one member ---------------------------------------------------------------------------
+
+
+def listed(root: Path, rel: str) -> Member:
+    return next(member for member in list_tree(root).members if member.rel == rel)
+
+
+def test_a_member_is_read_whole(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello\xff"})
+    assert read_member(listed(root, "SKILL.md"), 100) == b"hello\xff"
+    assert read_member(listed(root, "SKILL.md"), 6) == b"hello\xff"
+
+
+def test_a_member_over_the_limit_is_unreadable(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(listed(root, "SKILL.md"), 4)
+    assert raised.value.reason == "unreadable_member"
+    assert raised.value.cause == "too_large"
+
+
+def test_a_member_that_grew_after_it_was_listed_is_changed(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    member = listed(root, "SKILL.md")
+    (root / "SKILL.md").write_bytes(b"hello, and more")
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(member, 100)
+    assert (raised.value.reason, raised.value.cause) == ("changed_during_scan", "changed")
+
+
+def test_a_member_replaced_by_another_file_of_the_same_size_is_changed(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    member = listed(root, "SKILL.md")
+    (root / "other").write_bytes(b"HELLO")
+    os.replace(root / "other", root / "SKILL.md")
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(member, 100)
+    assert raised.value.reason == "changed_during_scan"
+
+
+def test_a_member_replaced_by_a_symlink_is_not_followed(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    (tmp_path / "secret.txt").write_bytes(b"hello")
+    member = listed(root, "SKILL.md")
+    (root / "SKILL.md").unlink()
+    os.symlink(tmp_path / "secret.txt", root / "SKILL.md")
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(member, 100)
+    assert (raised.value.reason, raised.value.cause) == ("unreadable_member", "symlink")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this system")
+def test_a_member_replaced_by_a_pipe_is_refused_without_blocking(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    member = listed(root, "SKILL.md")
+    (root / "SKILL.md").unlink()
+    os.mkfifo(root / "SKILL.md")
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(member, 100)
+    assert (raised.value.reason, raised.value.cause) == ("unreadable_member", "not_regular")
+
+
+@pytest.mark.skipif(is_root_user(), reason="root can read a mode 000 file")
+def test_a_member_without_read_permission_is_unreadable(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    member = listed(root, "SKILL.md")
+    (root / "SKILL.md").chmod(0o000)
+    try:
+        with pytest.raises(MemberUnreadable) as raised:
+            read_member(member, 100)
+    finally:
+        (root / "SKILL.md").chmod(0o644)
+    assert (raised.value.reason, raised.value.cause) == ("unreadable_member", "unreadable")
+
+
+def test_the_unreadable_error_names_the_member_without_control_codes(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"evil\x1b[2J.md": b"hello"})
+    member = listed(root, "evil\x1b[2J.md")
+    (root / "evil\x1b[2J.md").write_bytes(b"hello again")
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(member, 100)
+    assert "\x1b" not in str(raised.value)
+    assert "\\x1b" in str(raised.value)
+
+
+# --- the folder hash, asked for separately --------------------------------------------------------
+
+
+def test_the_tree_hash_is_the_folder_hash_with_a_digest_per_file(tmp_path: Path) -> None:
+    root = build_mixed_tree(tmp_path / "skill")
+    result = hash_tree(root)
+    assert result.folder_hash == folder_hash(root)
+    assert result.hash_refusal is None
+    assert result.reasons == ()
+    assert dict(result.digests) == {file.rel: file.sha256 for file in tree_manifest(root).files}
+
+
+def test_a_scanned_file_is_confirmed_by_its_digest(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    result = hash_tree(root)
+    assert result.confirms("SKILL.md", b"hello") is True
+    assert result.confirms("SKILL.md", b"hellp") is False
+    assert result.confirms("not-in-the-manifest.md", b"hello") is False
+
+
+def test_a_refused_hash_is_data_not_an_error(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    with (root / "huge.bin").open("wb") as handle:
+        handle.truncate(21 * MIB)  # past the 20 MiB per-file cap of the folder hash
+    result = hash_tree(root)
+    assert result.folder_hash is None
+    assert result.hash_refusal == "file_too_large"
+    assert result.reasons == ("hash_refused",)  # the scan is incomplete, and carries on
+    assert dict(result.digests) == {}
+    assert result.confirms("SKILL.md", b"anything at all") is True  # nothing to compare with
+    listing = list_tree(root)  # the tolerant listing still sees both files
+    assert {member.rel for member in listing.members} == {"SKILL.md", "huge.bin"}
+
+
+def test_too_many_files_refuse_the_hash_but_not_the_listing(tmp_path: Path) -> None:
+    root = tmp_path / "skill"
+    root.mkdir()
+    for number in range(FILE_CAP + 1):
+        (root / f"f{number:05d}").write_bytes(b"")
+    result = hash_tree(root)
+    assert (result.folder_hash, result.hash_refusal) == (None, "too_many_files")
+    assert len(list_tree(root).members) == FILE_CAP + 1
+
+
+@pytest.mark.skipif(is_root_user(), reason="root can read a mode 000 file")
+def test_a_member_that_cannot_be_hashed_refuses_the_hash(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"x", "locked.md": b"y"})
+    (root / "locked.md").chmod(0o000)
+    try:
+        result = hash_tree(root)
+    finally:
+        (root / "locked.md").chmod(0o644)
+    assert (result.folder_hash, result.hash_refusal) == (None, "unreadable_member")
+
+
+def test_the_digest_is_the_sha256_of_the_bytes(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    assert hash_tree(root).digests["SKILL.md"] == hashlib.sha256(b"hello").hexdigest()
+
+
+def test_the_tree_hash_model_is_frozen(tmp_path: Path) -> None:
+    result: TreeHash = hash_tree(write_tree(tmp_path / "skill", {"SKILL.md": b"x"}))
+    attribute = "folder_hash"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(result, attribute, None)
+    with pytest.raises(TypeError):
+        cast(MutableMapping[str, str], result.digests)["new"] = "x"
