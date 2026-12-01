@@ -109,7 +109,8 @@ def _load_identity(root: Path) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         typer.echo(
             f"{printable(str(path))} cannot be read as an identity file. Move it away and run "
-            "`yakiire telemetry init` (a new random user reference is created).",
+            f"`yakiire telemetry init{usage_read.home_flag(root)}` (a new random user reference "
+            "is created).",
             err=True,
         )
         raise typer.Exit(2)
@@ -167,7 +168,8 @@ def init(home: HomeOption = None) -> None:
         for directory in (root, root / "telemetry", root / "telemetry" / "spool", root / "state"):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if _identity_path(root).exists():
-        typer.echo(f"Already initialised: {_identity_path(root)} (left unchanged).")
+        shown = printable(str(_identity_path(root)))
+        typer.echo(f"Already initialised: {shown} (left unchanged).")
         return
     identity = {
         "schema": 1,
@@ -208,7 +210,7 @@ def enable(
     if not verdict.startswith("YES"):
         typer.echo(f"note: a hook run from here would not write yet: {verdict}", err=True)
     typer.echo("No agent settings were changed. Print the hooks and install them yourself:")
-    where = f" --home {printable(str(root))}" if home is not None else ""
+    where = f" --home {usage_read.paste_safe(root)}" if home is not None else ""
     typer.echo(f"  yakiire telemetry hooks print --agent {agent} --format settings{where}")
 
 
