@@ -467,6 +467,8 @@ def top(
         raise typer.BadParameter("only --by usage exists in this build")
     if config_dir is not None and source != "transcripts":
         raise typer.BadParameter("--config-dir only applies to --source transcripts")
+    if config_dir is not None:
+        config_dir = _config_dir(config_dir)  # a typo is an error, not an empty history
     since = int(time.time() * 1000) - days * DAY_MS
     loaded = usage_read.load_usage(source, home, projects_dir, since, config_dir)
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
@@ -695,7 +697,11 @@ def _inventory_notes(found: inventory.Inventory, config: Path) -> None:
     """Which files the list of available skills came from, and what is known not to be read."""
     shown = printable(str(config))
     settings = config / "settings.json"
-    if not settings.is_file():
+    try:
+        has_settings = settings.is_file()
+    except OSError:  # a config directory that cannot be searched
+        has_settings = True
+    if not has_settings:
         source = f"no settings.json in {shown}"
     elif found.settings_readable:
         source = f"read from {shown}/settings.json"

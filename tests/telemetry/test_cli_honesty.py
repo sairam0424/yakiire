@@ -411,3 +411,72 @@ def test_a_negative_time_reads_as_the_epoch() -> None:
     from yakiire.telemetry import usage_read
 
     assert usage_read.date_of(-5_000) == "1970-01-01"
+
+
+# --- the reviewer's LOW findings ----------------------------------------------------------------
+
+
+def test_top_refuses_a_config_dir_that_is_not_there_like_unused_does(tmp_path: Path) -> None:
+    result = invoke("top", "--config-dir", str(tmp_path / "typo"))
+    assert result.exit_code == 2
+    assert "No Claude config directory" in result.output and "first session" not in result.output
+
+
+def test_a_projects_path_that_is_a_file_is_not_called_missing(tmp_path: Path) -> None:
+    config, _ = _setup(tmp_path)
+    plain = tmp_path / "plain.txt"
+    plain.write_text("x")
+    result = _unused(config, "--projects-dir", str(plain))
+    assert result.exit_code == 2
+    assert "is not a directory" in result.output and "does not exist" not in result.output
+
+
+@needs_non_root
+def test_a_config_dir_that_cannot_be_searched_does_not_crash_the_spool_view(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "state"
+    invoke("init", "--home", str(home))
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    config.chmod(0o600)  # may be listed by name but not entered
+    try:
+        result = invoke(
+            "unused", "--source", "spool", "--home", str(home), "--config-dir", str(config)
+        )
+    finally:
+        config.chmod(0o700)
+    assert result.exit_code == 0, result.output
+    assert not isinstance(result.exception, OSError)
+
+
+@needs_non_root
+def test_more_than_three_unreadable_files_say_how_many_are_not_named(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    locked = [
+        write_transcript(
+            config / "projects" / "p", f"s{n}.jsonl", _stamped([typed("x", f"q{n}", 1)])
+        )
+        for n in range(5)
+    ]
+    for path in locked:
+        path.chmod(0)
+    try:
+        output = _unused(config).output
+    finally:
+        for path in locked:
+            path.chmod(0o600)
+    assert "5 transcript file(s) could not be opened" in output
+    assert "and 2 more" in output
+
+
+def test_a_removed_working_directory_does_not_stop_the_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, _ = _setup(tmp_path)
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    result = _unused(config)
+    assert result.exit_code == 0, result.output
+    assert "settings.local.json" not in result.output
