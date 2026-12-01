@@ -97,3 +97,20 @@ jobs:
         run: uv sync --locked --python 3.13
       - name: Slow tests
         run: uv run --python 3.13 pytest -m slow -s -rs
+
+  windows:
+    # The README says Windows has not been tried. This job runs the same non-slow tests there so
+    # the failures are visible and can be fixed or marked, without gating a merge on them yet.
+    name: windows (reported, not gating)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Install the locked environment
+        run: uv sync --locked --python 3.13
+      - name: Tests
+        run: uv run --python 3.13 pytest -m "not slow" -rs
