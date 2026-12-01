@@ -533,3 +533,115 @@ def test_rows_come_back_oldest_day_first_although_files_are_read_newest_first(
     (tmp_path / "20261125.jsonl").write_text(json.dumps(typed("old", 1)) + "\n")
     (tmp_path / "20261126.jsonl").write_text(json.dumps(typed("new", 1)) + "\n")
     assert [r["skill"] for r in derive.read_spool(tmp_path).rows] == ["old", "new"]
+
+
+# --- ranking by another column, and zero rows -----------------------------------------------------
+
+
+def usage_item(
+    skill: str, *, agent: int = 0, user: int = 0, attempts: int = 0
+) -> derive.SkillUsage:
+    return derive.SkillUsage(skill, agent + user, agent, user, attempts, 1 if agent + user else 0)
+
+
+def names(items: list[derive.SkillUsage]) -> list[str]:
+    return [item.skill for item in items]
+
+
+def test_sorting_by_usage_is_the_order_usage_by_skill_already_returns() -> None:
+    rows = [
+        typed("beta", 1),
+        typed("beta", 2),
+        typed("alpha", 3),
+        typed("alpha", 4),
+        typed("gamma", 5),
+        chosen("delta", "t1", 6),
+        loaded("delta", "t1", 7),
+        chosen("zeta", "t2", 8),  # only attempted
+        chosen("eta", "t3", 9),  # only attempted
+    ]
+    ranked = derive.usage_by_skill(rows)
+    assert names(ranked) == ["alpha", "beta", "delta", "gamma", "eta", "zeta"]
+    assert derive.sort_usage(ranked, "usage") == ranked
+    assert derive.sort_usage(list(reversed(ranked)), "usage") == ranked
+
+
+def test_sorting_by_agent_puts_model_chosen_first_and_breaks_ties_by_usage_then_name() -> None:
+    items = [
+        usage_item("typed-only", user=6),
+        usage_item("chosen-a", agent=2),
+        usage_item("chosen-b", agent=2, user=1),  # same agent count, more usage
+        usage_item("chosen-c", agent=2),
+        usage_item("one", agent=1),
+    ]
+    assert names(derive.sort_usage(items, "agent")) == [
+        "chosen-b",
+        "chosen-a",
+        "chosen-c",
+        "one",
+        "typed-only",
+    ]
+
+
+def test_sorting_by_user_puts_typed_first_and_breaks_ties_by_usage_then_name() -> None:
+    items = [
+        usage_item("chosen-only", agent=9),
+        usage_item("typed-a", user=3),
+        usage_item("typed-b", user=3, agent=1),
+        usage_item("typed-c", user=3),
+        usage_item("one", user=1),
+    ]
+    assert names(derive.sort_usage(items, "user")) == [
+        "typed-b",
+        "typed-a",
+        "typed-c",
+        "one",
+        "chosen-only",
+    ]
+
+
+def test_zero_rows_sort_last_by_name_and_after_attempt_only_rows_under_every_key() -> None:
+    items = [
+        usage_item("aaa-zero"),
+        usage_item("used", agent=1),
+        usage_item("attempt-b", attempts=2),
+        usage_item("attempt-a", attempts=1),
+        usage_item("zzz-zero"),
+    ]
+    for key in derive.SORT_FIELDS:
+        assert names(derive.sort_usage(items, key)) == [
+            "used",
+            "attempt-a",
+            "attempt-b",
+            "aaa-zero",
+            "zzz-zero",
+        ]
+
+
+@pytest.mark.parametrize("key", ["attempts", "users", "cost", "Agent", ""])
+def test_sorting_refuses_any_other_key(key: str) -> None:
+    with pytest.raises(ValueError, match="usage, agent, user"):
+        derive.sort_usage([usage_item("a", agent=1)], key)
+
+
+def test_the_sort_keys_are_exactly_usage_agent_and_user() -> None:
+    assert derive.SORT_FIELDS == ("usage", "agent", "user")
+
+
+def test_zero_rows_are_added_only_for_missing_names_and_nothing_is_mutated() -> None:
+    items = [usage_item("alpha", agent=1), usage_item("beta", attempts=1)]
+    before = list(items)
+    result = derive.with_zero_rows(items, ["zeta", "alpha", "gamma", "beta", "zeta"])
+    assert items == before  # the input list is untouched
+    assert result is not items
+    assert names(result) == ["alpha", "beta", "gamma", "zeta"]
+    assert result[:2] == before
+    assert result[2:] == [derive.SkillUsage("gamma", 0, 0, 0, 0, 0)] + [
+        derive.SkillUsage("zeta", 0, 0, 0, 0, 0)
+    ]
+
+
+def test_no_zero_rows_are_added_when_every_name_is_already_there() -> None:
+    items = [usage_item("alpha", agent=1)]
+    assert derive.with_zero_rows(items, ["alpha"]) == items
+    assert derive.with_zero_rows([], []) == []

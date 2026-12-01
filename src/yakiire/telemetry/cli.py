@@ -67,6 +67,8 @@ DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
 MAX_ERROR_LINE_BYTES = 4096  # an error line is about 60 bytes; anything longer is not one
 MAX_ERROR_FILE_BYTES = 16 * hook.ERROR_LOG_CAP  # the hook stops at ERROR_LOG_CAP; far past is odd
+DEFAULT_TOP_LIMIT = 20
+NO_ORIGIN = "-"  # the `from` of a name that is not among the skills found
 INVALID_NAME_PREFIX = "invalid:"  # what `privacy.safe_name` stores for a name that fails validation
 
 #: (event, matcher) pairs from S05 4.2; None means the group has no matcher.
@@ -437,9 +439,28 @@ def status(home: HomeOption = None) -> None:
 
 @app.command()
 def top(
-    by: Annotated[str, typer.Option(help="Only `usage` is available in this build.")] = "usage",
+    by: Annotated[
+        str,
+        typer.Option(
+            help="Rank by `usage` (default), `agent` (completed model-chosen calls) or `user` "
+            "(typed commands). Ties go to the larger usage, then the name."
+        ),
+    ] = "usage",
     days: Annotated[int, typer.Option(min=1, help="Look back this many days.")] = 28,
-    limit: Annotated[int, typer.Option(min=1, help="Rows to show.")] = 20,
+    limit: Annotated[
+        int | None,
+        typer.Option(min=1, show_default="20, or every row with --all", help="Rows to show."),
+    ] = None,
+    show_all: Annotated[
+        bool,
+        typer.Option(
+            "--all",
+            help="Also list available skills with no use in the window (not typed, completed or "
+            "attempted in the last --days days), with zero counts, and add a `from` column "
+            "(`origin` in --json). Shows every row unless --limit is given. Reads skill folders, "
+            "plugins and settings.json, as `unused` does; project skills only with --skills-dir.",
+        ),
+    ] = False,
     source: Annotated[
         str,
         typer.Option(
@@ -451,13 +472,21 @@ def top(
         Path | None,
         typer.Option(
             "--config-dir",
-            help="Claude config directory; its projects folder is read "
-            "(default: $CLAUDE_CONFIG_DIR or ~/.claude).",
+            help="Claude config directory (default: $CLAUDE_CONFIG_DIR or ~/.claude). With "
+            "--source transcripts its projects folder is read; with --all its skills, plugins "
+            "and settings.json are read too.",
         ),
     ] = None,
     projects_dir: Annotated[
         Path | None,
         typer.Option("--projects-dir", help="Transcripts directory (default: <config>/projects)."),
+    ] = None,
+    skills_dirs: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--skills-dir",
+            help="With --all: also count the skill folders in this directory (shown as `project`).",
+        ),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
     home: SpoolHomeOption = None,
@@ -470,44 +499,49 @@ def top(
     user      typed commands
     attempts  model-chosen calls that never completed (not in usage)
     users     distinct people (from transcripts: 1 if typed or completed, 0 if attempt-only)
+    from      with --all: yours, project or the plugin name; - if the name is not among the
+              skills found (built-in, plugin command, switched off, removed, or a project
+              skill without --skills-dir)
     """
-    if by != "usage":
-        raise typer.BadParameter("only --by usage exists in this build")
-    if config_dir is not None and source != "transcripts":
-        raise typer.BadParameter("--config-dir only applies to --source transcripts")
-    if config_dir is not None:
-        config_dir = _config_dir(config_dir)  # a typo is an error, not an empty history
+    _check_top_options(by, source, config_dir, show_all, skills_dirs, home, projects_dir)
+    config = _config_dir(config_dir) if show_all or config_dir is not None else None
     since = int(time.time() * 1000) - days * DAY_MS
-    loaded = usage_read.load_usage(source, home, projects_dir, since, config_dir)
+    loaded = usage_read.load_usage(source, home, projects_dir, since, config)
+    found = inventory.read_inventory(config, skills_dirs or []) if show_all and config else None
+    origins = None if found is None else {skill.name: skill.origin for skill in found.available}
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
+    rows = derive.sort_usage(
+        ranked if origins is None else derive.with_zero_rows(ranked, origins), by
+    )
+    report = rows[: limit if limit is not None else (None if show_all else DEFAULT_TOP_LIMIT)]
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
     left_out = derive.eval_excluded(loaded.rows, since_ms=since)
-    report = ranked[:limit]
     if as_json:
-        typer.echo(
-            json.dumps(
-                {
-                    "source": source,
-                    "window_days": days,
-                    "unreadable_lines": loaded.unreadable_lines,
-                    "invalid_name_skills": invalid_names,
-                    "eval_excluded": left_out,
-                    **loaded.json_extra,
-                    "skills_total": len(ranked),
-                    "truncated": len(report) < len(ranked),
-                    "skills": [_as_dict(item) for item in report],
-                },
-                indent=2,
-            )
+        head = {"source": source, "window_days": days}
+        if by != "usage" or found is not None:
+            head["by"] = by
+        extra = (
+            {}
+            if found is None
+            else {"available": len(found.available), **inventory_report.json_fields(found)}
         )
+        payload = {
+            **head,
+            "unreadable_lines": loaded.unreadable_lines,
+            "invalid_name_skills": invalid_names,
+            "eval_excluded": left_out,
+            **loaded.json_extra,
+            **extra,
+            "skills_total": len(rows),
+            "truncated": len(report) < len(rows),
+            "skills": [_as_dict(item, origins) for item in report],
+        }
+        typer.echo(json.dumps(payload, indent=2))
         return
-    typer.echo(f"{'skill':<32} {'usage':>6} {'agent':>6} {'user':>5} {'attempts':>9} {'users':>6}")
+    typer.echo(_top_header(origins is not None))
     for item in report:
-        typer.echo(
-            f"{item.skill:<32} {item.usage:>6} {item.agent:>6} {item.user:>5} "
-            f"{item.attempts:>9} {item.users:>6}"
-        )
-    if not report:
+        typer.echo(_top_line(item, origins))
+    if not ranked:
         typer.echo("(no skill invocations in the window)")
         if source == "spool":
             typer.echo(
@@ -515,8 +549,8 @@ def top(
                 "files need none: run `yakiire telemetry top` without --source spool",
                 err=True,
             )
-    if len(report) < len(ranked):
-        typer.echo(f"(showing {len(report)} of {len(ranked)}: --limit N shows more)", err=True)
+    if len(report) < len(rows):
+        typer.echo(f"(showing {len(report)} of {len(rows)}: --limit N shows more)", err=True)
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
     eval_note(left_out)
@@ -530,6 +564,45 @@ def top(
             f"(shown as {INVALID_NAME_PREFIX}<hash>)",
             err=True,
         )
+    if found is not None and origins is not None and config is not None:
+        inventory_report.notes(found, config)
+        inventory_report.problem_notes(
+            found, sorted(item.skill for item in ranked if item.skill not in origins)
+        )
+
+
+def _check_top_options(
+    by: str,
+    source: str,
+    config_dir: Path | None,
+    show_all: bool,
+    skills_dirs: list[Path] | None,
+    home: Path | None,
+    projects_dir: Path | None,
+) -> None:
+    """Refuse a mistaken option before anything is read, so it is not reported as a missing
+    config directory."""
+    if by not in derive.SORT_FIELDS:
+        raise typer.BadParameter(f"--by must be one of: {', '.join(derive.SORT_FIELDS)}")
+    if skills_dirs and not show_all:
+        raise typer.BadParameter("--skills-dir only applies with --all")
+    if show_all:
+        usage_read.check_source_options(source, home, projects_dir)
+    elif config_dir is not None and source != "transcripts":
+        raise typer.BadParameter("--config-dir only applies to --source transcripts, or with --all")
+
+
+def _top_header(show_origin: bool) -> str:
+    header = f"{'skill':<32} {'usage':>6} {'agent':>6} {'user':>5} {'attempts':>9} {'users':>6}"
+    return f"{header} from" if show_origin else header
+
+
+def _top_line(item: derive.SkillUsage, origins: dict[str, str] | None) -> str:
+    line = (
+        f"{item.skill:<32} {item.usage:>6} {item.agent:>6} {item.user:>5} "
+        f"{item.attempts:>9} {item.users:>6}"
+    )
+    return line if origins is None else f"{line} {origins.get(item.skill, NO_ORIGIN)}"
 
 
 def _config_dir(config_dir: Path | None) -> Path:
@@ -669,8 +742,8 @@ def _unused_notes(
     inventory_report.problem_notes(found, outside)
 
 
-def _as_dict(item: derive.SkillUsage) -> dict[str, object]:
-    return {
+def _as_dict(item: derive.SkillUsage, origins: dict[str, str] | None = None) -> dict[str, object]:
+    row: dict[str, object] = {
         "skill": item.skill,
         "usage": item.usage,
         "agent": item.agent,
@@ -678,3 +751,6 @@ def _as_dict(item: derive.SkillUsage) -> dict[str, object]:
         "attempts": item.attempts,
         "users": item.users,
     }
+    if origins is not None:
+        row["origin"] = origins.get(item.skill)  # None: the name is not among the skills found
+    return row
