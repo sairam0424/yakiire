@@ -12,6 +12,7 @@ from yakiire.core.errors import YakiireError
 from yakiire.core.folderhash import HashRefused, TreeManifest, tree_manifest
 from yakiire.core.terminal import printable
 from yakiire.telemetry.cli import app as telemetry_app
+from yakiire.telemetry.cli import top, unused
 
 
 def _show_version(value: bool) -> None:
@@ -45,6 +46,10 @@ def _root(
 
 
 app.add_typer(telemetry_app, name="telemetry")
+# The two read-only commands also work at the top level; the same functions, so no option is
+# defined twice and the two spellings cannot differ.
+app.command("top")(top)
+app.command("unused")(unused)
 app.add_typer(scan_app, name="scan")
 
 

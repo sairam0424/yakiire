@@ -2,7 +2,7 @@
 
 Which Claude Code skills do you actually use, and which have you never touched?
 
-yakiire reads the session files that Claude Code already keeps on your machine and tells you. The commands below only read: they write nothing, install nothing into Claude Code and send nothing anywhere. The one part that writes, and only to its own folder, is the optional, experimental [hook collector](#experimental-the-hook-collector): `init` creates the folder with collection off, and no event is recorded until you run `enable`. (The commands sit under the group name `telemetry`, meaning usage data; despite the name, nothing leaves your machine.)
+yakiire reads the session files that Claude Code already keeps on your machine and tells you. The commands below only read: they write nothing, install nothing into Claude Code and send nothing anywhere. The one part that writes, and only to its own folder, is the optional, experimental [hook collector](#experimental-the-hook-collector): `init` creates the folder with collection off, and no event is recorded until you run `enable`. (`top` and `unused` are top-level commands; they also work as `yakiire telemetry top` and `yakiire telemetry unused`, and the group name `telemetry` now holds only the optional collector. Nothing leaves your machine.)
 
 > **Pre-release (version 0.0.0).** Claude Code only. Python 3.12 or newer. Tested in CI on Linux (Python 3.12 and 3.13) and macOS (Python 3.13); Windows has not been tried. Not affiliated with or endorsed by Anthropic.
 
@@ -12,8 +12,8 @@ yakiire has not been published; install it from a clone of this repository. The 
 
 ```
 uv tool install .
-yakiire telemetry unused
-yakiire telemetry top --all
+yakiire unused
+yakiire top --all
 ```
 
 That gives you three commands: `yakiire`, its short alias `yk`, and `yakiire-hook` (used only by the experimental collector below). `python -m yakiire` works too. If `yakiire` is not found afterwards, run `uv tool update-shell` and open a new terminal. To upgrade after pulling changes run `uv tool install --reinstall .`; to remove it run `uv tool uninstall yakiire`.
@@ -25,7 +25,7 @@ A *skill* here is a folder with a `SKILL.md` file. yakiire looks in three places
 ### Which skills are available but unused
 
 ```
-$ yakiire telemetry unused
+$ yakiire unused
 available     7   (2 switched off and 1 from disabled plugins are not counted)
 used          3   in the last 28 days
 never used    4   (not seen in the last 28 days)
@@ -44,7 +44,7 @@ Skills you switched off (`"skillOverrides": {"<skill>": "off"}` in `settings.jso
 ### Which skills you use, and how
 
 ```
-$ yakiire telemetry top
+$ yakiire top
 skill                             usage  agent  user  attempts  users
 alpha-report                          2      2     0         0      1
 loop                                  2      0     2         0      1
@@ -54,10 +54,10 @@ beta-notes                            0      0     0         1      0
 
 `top` reads your session files, like `unused`, and needs no setup. `--config-dir` (default `$CLAUDE_CONFIG_DIR` or `~/.claude`) reads that config directory's `projects` folder, as `unused` does; `--projects-dir` names the sessions folder directly and wins if you give both (a `--config-dir` you give must exist even then, and with `--all` the config directory is also read for the skills). A plain `top` lists every name it saw, including built-in commands the model ran and plugin commands; only `unused` and `top --all` know which names are on disk. `--source spool` reads the experimental hook collector's spool instead (it exits 2 until you have run `telemetry init`); `--home` (and `$YAKIIRE_HOME`) only count with `--source spool`; the flag alone is refused.
 
-`--by agent` ranks by model-chosen calls and `--by user` by typed commands (the default is `usage`; any other value is refused with exit 2). Rows are ordered by that column, then by the larger `usage`, then by name; a row that was only attempted comes after every row with use (such rows are ordered by name), and a row with all zeros comes last, by name. Sorting by `usage` alone would tie a skill typed six times with one the model chose six times; `--by agent` and `--by user` pull them apart. `--all` also lists the available skills that were not typed, completed or attempted in the window, with zero counts and a `from` column (`origin` in `--json`): `yours`, `project`, the plugin name, or `-` for a name that is not among the skills found (a built-in command, a plugin command, a plugin skill typed by its bare name, a switched-off or removed skill, a skill of a disabled plugin, or a project skill when you did not pass `--skills-dir`). A zero row means not seen in the window by that exact name, not never used: the table ends with a line saying so, and a note on stderr counts the zero rows. In `top`, `--all` only lifts the default cap of 20 rows; in `unused`, `--all` overrides `--limit`. `--all` names every installed skill and plugin it lists, including private ones: check the output before sharing it. With `--all` and no `--limit` every row is listed (without `--all` the default is 20); `--limit` always wins. `--all` also reads what `unused` reads (see below) and takes `--skills-dir` and `--config-dir`; a plain `top` is unchanged.
+`--by agent` ranks by model-chosen calls and `--by user` by typed commands (the default is `usage`; any other value is refused with exit 2). Rows are ordered by that column, then by the larger `usage`, then by name; a row that was only attempted comes after every row with use (such rows are ordered by name), and a row with all zeros comes last, by name. Sorting by `usage` alone would tie a skill typed six times with one the model chose six times; `--by agent` and `--by user` pull them apart. `--all` also lists the available skills that were not typed, completed or attempted in the window, with zero counts and a `from` column (`origin` in `--json`): `yours`, `project`, the plugin name, or `-` for a name that is not among the skills found (a built-in command, a plugin command, a plugin skill typed by its bare name, a switched-off or removed skill, a skill of a disabled plugin, or a project skill when you did not pass `--skills-dir`). A zero row means not seen in the window by that exact name, not never used: the table ends with a line saying so, and a note on stderr counts the zero rows. In `top`, `--all` only lifts the default cap of 20 rows; in `unused`, `--all` overrides `--limit`. `--all` names every installed skill and plugin it lists, including private ones: check the output before sharing it. With `--all` and no `--limit` every row is listed (without `--all` the default is 20); `--limit` always wins. `--all` also reads what `unused` reads (see below) and takes `--skills-dir` and `--config-dir`, and `--only typed-not-chosen` (below); a plain `top` is unchanged.
 
 ```
-$ yakiire telemetry top --all --by agent
+$ yakiire top --all --by agent
 skill                             usage  agent  user  attempts  users from
 alpha-report                          6      5     1         0      1 yours
 team-tools:review                     3      3     0         0      1 team-tools
@@ -77,7 +77,17 @@ team-tools:deploy                     0      0     0         0      0 team-tools
 | `users` | distinct people: from session files, 1 for a skill with typed or completed use and 0 for an attempt-only skill, so there it adds nothing to the other columns |
 | `from` | only with `--all`: `yours`, `project` or the plugin name; `-` when the name is not among the skills found |
 
-The split between `agent` and `user` is useful to a skill author: a skill that you type often but the model never chooses may have a description that is not making the model reach for it (unless it is meant to be run only by you). That is an inference to check, not something yakiire measures: typing a command takes the choice away from the model, so a skill you always type may simply be one you like to type, and a count of two or three says little. A typed command and a separate model call of the same skill count as two uses (one `user`, one `agent`); the same occurrence seen twice counts once. To list the skills you have typed but the model never chose: `yakiire telemetry top --all --by user --json | jq -r '.skills[] | select(.origin != null and .user > 0 and .agent == 0 and .attempts == 0) | "\(.skill)\t\(.user)"'` (add `--config-dir` if your Claude files are not in `~/.claude`). The count is there so you can weigh it, and a plugin skill typed by its bare name is not listed (its row has no origin): treat the result as a lead, not a verdict.
+The split between `agent` and `user` is useful to a skill author: a skill that you type often but the model never chooses may have a description that is not making the model reach for it (unless it is meant to be run only by you). That is an inference to check, not something yakiire measures: typing a command takes the choice away from the model, so a skill you always type may simply be one you like to type, and a count of two or three says little. A typed command and a separate model call of the same skill count as two uses (one `user`, one `agent`); the same occurrence seen twice counts once. To list the skills you have typed but the model never chose, add `--only typed-not-chosen` (it needs `--all`; add `--config-dir` if your Claude files are not in `~/.claude`):
+
+```
+$ yakiire top --all --only typed-not-chosen
+skill                             usage  agent  user  attempts  users from
+release-notes                         6      0     6         0      1 yours
+(typed in the last 28 days, not chosen or attempted by the model; typing takes the choice from the model, and skills meant only for you are listed too: a lead, not a verdict)
+(not listed because they are not among the skills found: 1 typed name(s) the model did not choose, such as built-in or plugin commands, switched-off skills, project skills without --skills-dir)
+```
+
+It keeps the skills found on disk that you typed in the window and the model neither completed nor attempted. Names with no origin (a built-in or plugin command, a plugin skill typed by its bare name, a switched-off skill, a project skill when you did not pass `--skills-dir`) are not listed but are counted in the last line, so a short list is not read as "nothing was typed". A skill set to `user-invocable-only` or `name-only` in `skillOverrides` is still listed (only `off` is read). `--limit` cuts after the filter, `--by` does not change the order of the kept rows, and the table ends with prose lines, so scripts should use `--json` (two extra keys, `only` and `only_without_origin`). With `yakiire unused --all` on the same `--config-dir` and `--skills-dir`, the two lists together are the skills the model did not choose in the window. Treat the result as a lead, not a verdict: a count of two or three says little.
 
 (The sample outputs above are made-up examples from different synthetic setups, not a real one.)
 

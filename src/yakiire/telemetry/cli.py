@@ -45,8 +45,8 @@ _with_safe_skill = usage_read.with_safe_skill  # the tests reach it by this name
 
 app = typer.Typer(
     help=(
-        "Read your skill usage back (top, unused). init, enable, disable, hooks and status set up "
-        "the experimental hook collector."
+        "The experimental hook collector: init, enable, disable, hooks and status. top and unused, "
+        "which only read your session files, also work here and at the top level."
     ),
     no_args_is_help=True,
     add_completion=False,
