@@ -72,8 +72,8 @@ def problem_notes(found: inventory.Inventory, outside: list[str]) -> None:
         )
     for empty in found.empty_project_dirs:
         typer.echo(
-            f"note: --skills-dir {empty}: no skill folders found (missing, not a directory, "
-            "or no <name>/SKILL.md inside)",
+            f"note: --skills-dir {printable(empty)}: no skill folders found (missing, not a "
+            "directory, or no <name>/SKILL.md inside)",
             err=True,
         )
     if outside:
