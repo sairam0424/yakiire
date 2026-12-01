@@ -1,6 +1,7 @@
 """The `yakiire` command (alias `yk`)."""
 
 import json
+import signal
 from pathlib import Path
 from typing import Annotated
 
@@ -141,6 +142,9 @@ def _skipped_summary(manifest: TreeManifest) -> str:
 
 def main() -> None:
     """Console entry point; typed errors become a message and their own exit code."""
+    if hasattr(signal, "SIGPIPE"):
+        # `yakiire ... | head` ends the program, quietly, as it does any Unix tool
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     try:
         app()
     except YakiireError as error:
