@@ -8,6 +8,14 @@ apostrophe, and it never counts below zero. That makes a few unbalanced brackets
 alarm, which is the price of not letting a 64 KiB `[[[[` payload reach a loader that needed 2.8 s
 and then ran out of stack on 2,000 levels.
 
+Lines are the library's: LF, CRLF and a lone CR each end one, and a position is counted by them.
+The library's scanner also reads NEL, LS and PS as line breaks without restarting its column, so
+the indent scan counts the spaces after one of those too. It cannot see a chain of keys joined by
+them with no space at all (`k:` NEL `k:` NEL ...), which nests one block per key: a text scan
+cannot tell such a break between two tokens from one inside a scalar. That block is size-capped
+and ends as the `recursion` diagnostic in about a second (0.6 to 1.1 s measured at the cap), so it
+is a known limit, not a hang.
+
 Then the library's parse step runs alone. It yields events and expands nothing, so an alias (the
 only way to build a billion-string bomb) is found there and refused before `load`; an anchor that
 nothing refers to is harmless and passes. The same pass records where each top-level key starts, so
@@ -57,6 +65,8 @@ _SYNTAX_PREFIX: Final = "YAML 1.2 parse error"
 _UNQUOTED_COLON_PROBLEM: Final = "mapping values are not allowed here"
 _UNKNOWN_TAG_PROBLEM: Final = "could not determine a constructor for the tag"
 _PLAIN_KEY_RE: Final = re.compile(r"[\w.-]+")
+_LINE_BREAK_RE: Final = re.compile(r"\r\n|[\r\n]")  # what the library numbers lines and columns by
+_SCANNER_BREAK_RE: Final = re.compile(r"[\x85\u2028\u2029]")  # more breaks, for its scanner only
 
 type RootKind = Literal["mapping", "sequence", "scalar"]
 
@@ -120,9 +130,9 @@ def prescan_guards(block: str, fm_first_line: int = FM_FIRST_LINE) -> Diagnostic
     Pure text work: no YAML object is built. Returns None for a block within both limits.
     """
     depth = 0
-    for offset, line in enumerate(block.split("\n")):
+    for offset, line in enumerate(_lines(block)):
         line_number = fm_first_line + offset
-        indent = len(line) - len(line.lstrip(" "))
+        indent = _line_indent(line)
         if indent > MAX_INDENT:
             return _indent_diagnostic(line_number, indent)
         crossed_at, depth = _flow_depth(line, depth)
@@ -164,6 +174,26 @@ def _text_keys(loaded: Mapping[object, object]) -> dict[str, object]:
 
 
 # --- the two guards ---------------------------------------------------------------------------
+
+
+def _lines(block: str) -> list[str]:
+    """`block` split into the lines the library numbers: LF, CRLF and a lone CR each end one.
+
+    The marks the library reports, and so every position this module returns, count these and
+    nothing else; indexing the text by a mark's line only works when split the same way.
+    """
+    return _LINE_BREAK_RE.split(block)
+
+
+def _line_indent(line: str) -> int:
+    """The most spaces that open `line`, or open any part of it after a NEL, LS or PS.
+
+    The library's scanner reads those three as line breaks too (a block can start after one) but
+    its column does not restart there. Counting the spaces after each of them as an indent is
+    literal and cannot fire on prose: a break far along a line adds nothing, only the spaces after
+    it do.
+    """
+    return max(len(part) - len(part.lstrip(" ")) for part in _SCANNER_BREAK_RE.split(line))
 
 
 def _flow_depth(line: str, depth: int) -> tuple[int | None, int]:
@@ -380,7 +410,7 @@ def _duplicate_key(error: "MarkedYAMLError", block: str, fm_first_line: int) -> 
 
 def _key_at(block: str, mark: _Mark | None) -> str:
     """The key that starts at `mark`, as the source spells it, cut to `MAX_KEY_CHARS`."""
-    lines = block.split("\n")
+    lines = _lines(block)
     if mark is None or mark.line >= len(lines):
         return ""
     head = lines[mark.line][mark.column :].partition(":")[0]
@@ -392,9 +422,9 @@ def _offset_pos(error: "ReaderError", block: str, fallback: KeyPos) -> KeyPos:
     offset = error.position
     if not isinstance(offset, int) or offset < 0:
         return fallback
-    before = block[:offset]
-    line_start = before.rfind("\n") + 1
-    return KeyPos(fallback.line + before.count("\n"), offset - line_start + 1)
+    breaks = list(_LINE_BREAK_RE.finditer(block[:offset]))
+    line_start = breaks[-1].end() if breaks else 0
+    return KeyPos(fallback.line + len(breaks), offset - line_start + 1)
 
 
 def _quote_hint(block: str, error: "MarkedYAMLError") -> str | None:
@@ -403,7 +433,7 @@ def _quote_hint(block: str, error: "MarkedYAMLError") -> str | None:
     Only when the failing colon is a later one than the key's own, so the value is what holds the
     colon (`description: Use this skill when: the user asks`); a mistake of layout gets no hint.
     """
-    lines = block.split("\n")
+    lines = _lines(block)
     mark = error.problem_mark
     if mark is None or mark.line >= len(lines):
         return None

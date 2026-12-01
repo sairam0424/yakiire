@@ -332,6 +332,36 @@ def test_the_key_in_a_duplicate_key_diagnostic_is_cut_to_a_short_length() -> Non
     assert diagnostic.data == {"key": "k" * 64}
 
 
+# --- the library's lines: LF, CRLF and a lone CR each end one -------------------------------
+
+LIBRARY_BREAKS: Final = ["\n", "\r", "\r\n"]
+
+
+@pytest.mark.parametrize("line_break", LIBRARY_BREAKS, ids=["lf", "cr", "crlf"])
+def test_a_duplicate_key_keeps_its_name_whichever_break_ends_the_lines(line_break: str) -> None:
+    diagnostic = _only(line_break.join(["x: 0", "name: a", "name: b", ""]))
+    assert diagnostic.reason == "duplicate_key"
+    assert (diagnostic.line, diagnostic.col) == (4, 1)
+    assert diagnostic.data == {"key": "name"}
+
+
+@pytest.mark.parametrize("line_break", LIBRARY_BREAKS, ids=["lf", "cr", "crlf"])
+def test_the_quoting_hint_is_found_whichever_break_ends_the_lines(line_break: str) -> None:
+    diagnostic = _only(line_break.join(["name: x", "description: Use this when: asked", ""]))
+    assert diagnostic.reason == "yaml_syntax"
+    assert (diagnostic.line, diagnostic.col) == (3, 27)
+    assert diagnostic.hint == 'quote the value, e.g. description: "Use this when: asked"'
+
+
+@pytest.mark.parametrize("line_break", LIBRARY_BREAKS, ids=["lf", "cr", "crlf"])
+def test_a_forbidden_character_is_positioned_by_the_lines_the_library_counts(
+    line_break: str,
+) -> None:
+    diagnostic = _only(line_break.join(["a: 1", "b: \x01x", ""]))
+    assert diagnostic.reason == "yaml_syntax"
+    assert (diagnostic.line, diagnostic.col) == (3, 4)
+
+
 @pytest.mark.parametrize(
     "tag",
     [

@@ -191,6 +191,105 @@ def test_a_block_at_every_limit_loads_without_a_recursion_error() -> None:
     assert loaded.mapping is not None and "k0" in loaded.mapping
 
 
+# --- every line break the YAML library honours -----------------------------------------------
+#
+# The library ends a line at LF, CRLF and a lone CR (its marks and columns count those). Its
+# scanner also reads NEL, LS and PS as line breaks, though they do not restart the column. A guard
+# that split on LF alone let a deeply indented block through whenever one of the others separated
+# its lines.
+
+LIBRARY_BREAKS = ["\n", "\r", "\r\n"]
+SCANNER_ONLY_BREAKS = ["\x85", "\u2028", "\u2029"]
+EVERY_BREAK = LIBRARY_BREAKS + SCANNER_ONLY_BREAKS
+BREAK_IDS = ["lf", "cr", "crlf", "nel", "ls", "ps"]
+NESTING_PAYLOAD_LINES = 352  # the verifier's probe: indent up to 351 behind a lone CR
+
+
+def _stepped_block(levels: int, line_break: str) -> str:
+    """`levels` nested block mappings, each indented one space more than its parent, then a last
+    line indented by `levels` spaces (the indent the guard measures)."""
+    lines = [" " * depth + f"k{depth}:" for depth in range(levels)]
+    return line_break.join([*lines, " " * levels + "x: 1"]) + line_break
+
+
+@pytest.mark.parametrize("line_break", EVERY_BREAK, ids=BREAK_IDS)
+def test_the_indent_limit_is_inclusive_whichever_break_ends_the_lines(line_break: str) -> None:
+    assert _reason(_stepped_block(INDENT_LIMIT, line_break)) is None
+    assert _reason(_stepped_block(INDENT_LIMIT + 1, line_break)) == (
+        "SK-FM-003",
+        "indent_too_deep",
+    )
+
+
+@pytest.mark.parametrize(
+    ("line_break", "lines_before_the_deep_one"),
+    [("\n", 65), ("\r", 65), ("\r\n", 65), ("\x85", 0), ("\u2028", 0), ("\u2029", 0)],
+    ids=BREAK_IDS,
+)
+def test_the_indent_diagnostic_numbers_lines_the_way_the_library_does(
+    line_break: str, lines_before_the_deep_one: int
+) -> None:
+    """LF, CRLF and a lone CR start a new line; NEL, LS and PS do not (the library's marks stay on
+    the line they are in), so the diagnostic agrees with every other one in the same block."""
+    found = prescan_guards(_stepped_block(INDENT_LIMIT + 1, line_break))
+    assert found is not None
+    assert (found.line, found.col) == (FIRST_LINE + lines_before_the_deep_one, 1)
+    assert found.data == {"limit": INDENT_LIMIT, "indent": INDENT_LIMIT + 1}
+
+
+@pytest.mark.parametrize("line_break", ["\r", "\x85", "\u2028"], ids=["cr", "nel", "ls"])
+def test_a_deep_indent_behind_any_break_is_refused_without_calling_the_yaml_class(
+    monkeypatch: pytest.MonkeyPatch, line_break: str
+) -> None:
+    block = _stepped_block(NESTING_PAYLOAD_LINES, line_break)
+    assert len(block.encode("utf-8")) <= BLOCK_LIMIT_BYTES
+    calls = spy_on_yaml(monkeypatch)
+    loaded = load_frontmatter(block, FIRST_LINE)
+    assert loaded.mapping is None
+    assert [d.reason for d in loaded.diagnostics] == ["indent_too_deep"]
+    assert dict(calls) == {}
+
+
+@pytest.mark.parametrize("line_break", ["\r", "\r\n"], ids=["cr", "crlf"])
+def test_the_nesting_diagnostic_numbers_lines_the_way_the_library_does(line_break: str) -> None:
+    block = f"a: {'[' * 20}{line_break}b: {'[' * 13}{line_break}"
+    found = prescan_guards(block)
+    assert found is not None and found.reason == "nesting_too_deep"
+    assert (found.line, found.col) == (FIRST_LINE + 1, 3 + 13)
+
+
+@pytest.mark.parametrize("line_break", EVERY_BREAK, ids=BREAK_IDS)
+def test_a_block_within_every_limit_loads_whichever_break_ends_the_lines(line_break: str) -> None:
+    loaded = load_frontmatter(_stepped_block(INDENT_LIMIT, line_break), FIRST_LINE)
+    assert loaded.diagnostics == ()
+    assert loaded.mapping is not None and "k0" in loaded.mapping
+
+
+@pytest.mark.parametrize("line_break", SCANNER_ONLY_BREAKS, ids=["nel", "ls", "ps"])
+def test_text_with_one_of_these_breaks_far_along_a_line_is_not_an_indent(line_break: str) -> None:
+    """The library does not restart the column at NEL, LS or PS, but a break inside prose is not
+    an indent: only the spaces after it count, so a long description is never refused for one."""
+    block = "description: " + "word " * 40 + line_break + "more words\n"
+    assert _reason(block) is None
+
+
+@pytest.mark.parametrize("line_break", SCANNER_ONLY_BREAKS, ids=["nel", "ls", "ps"])
+def test_a_chain_of_keys_joined_by_these_breaks_is_a_known_limit_that_still_ends_cleanly(
+    line_break: str,
+) -> None:
+    """Known limit: NEL, LS and PS do not restart the column, so `k:` + NEL + `k:` ... nests one
+    block per segment with no space at all, and a text scan cannot tell such a break between two
+    tokens from one inside a scalar. The block is size-capped, so the library runs out of stack
+    in about a second (0.6 to 1.1 s measured at the 64 KiB cap) and that is a diagnostic, never an
+    exception."""
+    segments = BLOCK_LIMIT_BYTES // (len(f"k:{line_break}".encode()) + 1)
+    block = (f"k:{line_break}" * segments) + "x: 1\n"
+    assert len(block.encode("utf-8")) <= BLOCK_LIMIT_BYTES
+    loaded = load_frontmatter(block, FIRST_LINE)
+    assert loaded.mapping is None
+    assert [d.reason for d in loaded.diagnostics] == ["recursion"]
+
+
 # --- the wall-clock check (slow: acceptance on a quiet machine, not CI) ----------------------
 
 
