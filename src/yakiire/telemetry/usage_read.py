@@ -11,6 +11,7 @@ import typer
 
 from yakiire.core.clock import format_utc_ms
 from yakiire.core.config import home_dir
+from yakiire.core.terminal import printable
 from yakiire.telemetry import derive, privacy, transcripts
 
 DAY_MS = 86_400_000
@@ -84,9 +85,82 @@ def with_safe_skill(row: dict[str, object]) -> dict[str, object]:
     return row if safe == skill else {**row, "skill": safe}
 
 
-def load_transcripts(projects_dir: Path | None, since_ms: int) -> Loaded:
+def _date(ms: int) -> str:
+    """The UTC date of a time in epoch milliseconds (a window can reach back before 1970)."""
+    return format_utc_ms(max(ms, 0))[:10]
+
+
+def _missing_history(directory: Path, given: bool) -> str:
+    shown = printable(str(directory))
+    if given:
+        return (
+            f"No transcripts directory at {shown}: the path you gave with --projects-dir "
+            "does not exist."
+        )
+    return (
+        f"No session history at {shown} yet: Claude Code creates it with your first session. "
+        "Kept somewhere else? Set CLAUDE_CONFIG_DIR, or pass --config-dir or --projects-dir."
+    )
+
+
+def _transcript_notes(
+    result: transcripts.TranscriptRead, directory: Path, since_ms: int
+) -> list[str]:
+    """What the reader must be told: what was read, what was not, and how far back it can see."""
+    notes = [f"read {result.files_read} transcript file(s); nothing was stored or changed"]
+    if result.unreadable_files:
+        notes.append(f"{result.unreadable_files} transcript file(s) could not be opened")
+    if result.unreadable_directories:
+        notes.append(f"{result.unreadable_directories} directory(ies) could not be listed")
+    if result.problem_paths:
+        total = result.unreadable_files + result.unreadable_directories
+        more = total - len(result.problem_paths)
+        listed = "; ".join(printable(path) for path in result.problem_paths)
+        notes.append(
+            f"could not open or list: {listed}" + (f" and {more} more" if more > 0 else "")
+        )
+    skipped = [
+        f"{count} {what}"
+        for count, what in (
+            (result.symlinks_skipped, "symlink(s)"),
+            (result.special_skipped, "special file(s)"),
+        )
+        if count
+    ]
+    if skipped:
+        notes.append(
+            f"{' and '.join(skipped)} under the sessions folder were skipped unread (links are "
+            "never followed, so a history kept behind one is not counted)"
+        )
+    nothing_opened = not (
+        result.files_read or result.unreadable_files or result.unreadable_directories
+    )
+    oldest = result.oldest_session_ms
+    if nothing_opened and oldest is None:
+        notes.append(f"no session files under {printable(str(directory))}: nothing can be counted")
+    elif nothing_opened:
+        notes.append("no session file was written in this window, so this says nothing about use")
+    if oldest is not None and oldest > since_ms + DAY_MS:
+        notes.append(
+            f"the oldest session file was last written {_date(oldest)}, after this window starts "
+            f"({_date(since_ms)}): earlier use may not be recorded (Claude Code deletes old "
+            "sessions)"
+        )
+    return notes
+
+
+def load_transcripts(
+    projects_dir: Path | None, since_ms: int, config_dir: Path | None = None
+) -> Loaded:
+    """Rows from the session files under `projects_dir`, else `<config_dir>/projects`, else the
+    default. Only a `projects_dir` the caller was given counts as one the reader named."""
     try:
-        directory = projects_dir if projects_dir is not None else transcripts.default_projects_dir()
+        if projects_dir is not None:
+            directory = projects_dir
+        elif config_dir is not None:
+            directory = config_dir / "projects"
+        else:
+            directory = transcripts.default_projects_dir()
     except RuntimeError:  # `~user` that does not exist, or no home directory to expand
         typer.echo(
             "Cannot work out the transcripts directory: CLAUDE_CONFIG_DIR (or the home directory) "
@@ -95,19 +169,13 @@ def load_transcripts(projects_dir: Path | None, since_ms: int) -> Loaded:
         )
         raise typer.Exit(2) from None
     if not directory.is_dir():
-        typer.echo(
-            f"No transcripts directory at {directory}: pass --projects-dir "
-            "(Claude Code keeps its session files in ~/.claude/projects).",
-            err=True,
-        )
+        typer.echo(_missing_history(directory, projects_dir is not None), err=True)
         raise typer.Exit(2)
-    typer.echo(f"scanning {directory} (a long history can take a minute) ...", err=True)
+    typer.echo(
+        f"scanning {printable(str(directory))} (a long history can take a minute) ...", err=True
+    )
     result = transcripts.read_transcripts(directory, since_ms=since_ms)
-    notes = [f"read {result.files_read} transcript file(s); nothing was stored or changed"]
-    if result.unreadable_files:
-        notes.append(f"{result.unreadable_files} transcript file(s) could not be opened")
-    if result.unreadable_directories:
-        notes.append(f"{result.unreadable_directories} directory(ies) could not be listed")
+    oldest = result.oldest_session_ms
     return Loaded(
         result.rows,
         "transcript",
@@ -116,8 +184,11 @@ def load_transcripts(projects_dir: Path | None, since_ms: int) -> Loaded:
             "transcript_files_read": result.files_read,
             "unreadable_files": result.unreadable_files,
             "unreadable_directories": result.unreadable_directories,
+            "symlinks_skipped": result.symlinks_skipped,
+            "special_skipped": result.special_skipped,
+            "oldest_session_file": None if oldest is None else _date(oldest),
         },
-        tuple(notes),
+        tuple(_transcript_notes(result, directory, since_ms)),
     )
 
 
@@ -131,11 +202,17 @@ def check_source_options(source: str, home: Path | None, projects_dir: Path | No
         raise typer.BadParameter("--home only applies to --source spool")
 
 
-def load_usage(source: str, home: Path | None, projects_dir: Path | None, since_ms: int) -> Loaded:
+def load_usage(
+    source: str,
+    home: Path | None,
+    projects_dir: Path | None,
+    since_ms: int,
+    config_dir: Path | None = None,
+) -> Loaded:
     check_source_options(source, home, projects_dir)
     if source == "spool":
         return load_spool((home if home is not None else home_dir()), since_ms)
-    return load_transcripts(projects_dir, since_ms)
+    return load_transcripts(projects_dir, since_ms, config_dir)
 
 
 def eval_note(count: int) -> None:
