@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from tests.telemetry.inventory_helpers import make_config
+from tests.telemetry.inventory_helpers import make_config, skill_folder
 from tests.telemetry.transcript_helpers import (
     assistant_skill,
     expansion,
@@ -313,3 +313,341 @@ def test_an_empty_skills_dir_note_escapes_control_characters(tmp_path: Path) -> 
     result = invoke("unused", "--config-dir", str(config), "--skills-dir", str(hostile))
     assert "\x1b" not in result.stderr
     assert "bad\\x1b[31mname" in result.stderr and "no skill folders found" in result.stderr
+
+
+# --- B: the new behaviour -------------------------------------------------------------------------
+
+BY_MESSAGE = "--by must be one of: usage, agent, user"
+INVENTORY_KEYS = [
+    "switched_off",
+    "switched_off_skills",
+    "plugins_read",
+    "plugins_disabled",
+    "disabled_plugin_skills",
+    "unreadable",
+    "settings_readable",
+    "skills_dirs_without_skills",
+]
+
+
+def catalog(root: Path, *, extra_skills: tuple[str, ...] = ()) -> Path:
+    """A config with alpha, beta, gamma (own), switched (off), live:one (plugin), dead:two (off)."""
+    config = make_config(
+        root / "cfg",
+        user_skills=["alpha", "beta", "gamma", "switched", *extra_skills],
+        overrides=["switched"],
+        plugins={
+            "live@m": {"skills": ["one"], "enabled": True},
+            "dead@m": {"skills": ["two"], "enabled": False},
+        },
+    )
+    history(config / "projects", chosen={"alpha": 1}, typed_counts={"loop": 1}, attempted=("beta",))
+    return config
+
+
+def top_all(config: Path, *extra: str) -> Any:
+    return invoke("top", "--all", "--config-dir", str(config), *extra)
+
+
+def skills(result: Any) -> list[dict[str, Any]]:
+    assert result.exit_code == 0, result.output
+    rows = json.loads(result.stdout)["skills"]
+    assert isinstance(rows, list)
+    return rows
+
+
+@pytest.mark.parametrize("value", ["cost", "attempts", "users", "Agent", ""])
+def test_by_refuses_unknown_values_before_reading_anything(tmp_path: Path, value: str) -> None:
+    result = invoke("top", "--projects-dir", str(tmp_path / "missing"), "--by", value)
+    assert result.exit_code == 2
+    assert result.stdout == "" and BY_MESSAGE in flat(result.output)
+    assert "No transcripts directory" not in result.output
+
+
+def ranking_history(projects: Path) -> Path:
+    """gamma typed 6, alpha chosen 5 and typed 1, beta chosen 1."""
+    return history(projects, chosen={"alpha": 5, "beta": 1}, typed_counts={"gamma": 6, "alpha": 1})
+
+
+def order(result: Any) -> list[str]:
+    assert result.exit_code == 0, result.output
+    return [row[0] for row in table(result.stdout)[1:]]
+
+
+def test_by_agent_and_by_user_rank_by_that_column(tmp_path: Path) -> None:
+    projects = ranking_history(tmp_path / "projects")
+    base = ("top", "--projects-dir", str(projects))
+    assert order(invoke(*base)) == ["alpha", "gamma", "beta"]  # a tie at 6 goes to the name
+    assert order(invoke(*base, "--by", "usage")) == ["alpha", "gamma", "beta"]
+    assert order(invoke(*base, "--by", "agent")) == ["alpha", "beta", "gamma"]
+    assert order(invoke(*base, "--by", "user")) == ["gamma", "alpha", "beta"]
+
+
+def test_by_without_all_only_reorders_and_adds_the_by_key(tmp_path: Path) -> None:
+    projects = ranking_history(tmp_path / "projects")
+    base = ("top", "--projects-dir", str(projects))
+    default = invoke(*base)
+    for key in ("agent", "user"):
+        result = invoke(*base, "--by", key)
+        assert sorted(result.stdout.splitlines()[1:]) == sorted(default.stdout.splitlines()[1:])
+        assert all(len(line.split()) == 6 for line in result.stdout.splitlines()[1:])
+        payload = json.loads(invoke(*base, "--by", key, "--json").stdout)
+        assert payload["by"] == key
+        assert list(payload).index("by") == list(payload).index("window_days") + 1
+        assert all("origin" not in row for row in payload["skills"])
+    for plain in ([], ["--by", "usage"]):
+        assert "by" not in json.loads(invoke(*base, *plain, "--json").stdout)
+
+
+def test_by_is_reported_in_the_json_of_every_all_run(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    payload = json.loads(top_all(config, "--json").stdout)
+    assert list(payload)[:3] == ["source", "window_days", "by"] and payload["by"] == "usage"
+
+
+def test_all_lists_every_available_skill_with_zero_counts(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    result = top_all(config)
+    assert result.exit_code == 0, result.output
+    rows = table(result.stdout)
+    assert rows[0] == [*HEADER.split(), "from"]
+    assert [row[0] for row in rows[1:]] == ["alpha", "loop", "beta", "gamma", "live:one"]
+    assert all(len(row) == 7 for row in rows[1:])
+    by_name = {row[0]: row for row in rows[1:]}
+    assert by_name["gamma"][1:] == ["0", "0", "0", "0", "0", "yours"]
+    assert by_name["live:one"][1:] == ["0", "0", "0", "0", "0", "live"]
+    assert by_name["loop"][-1] == "-" and by_name["alpha"][-1] == "yours"
+    assert "switched" not in by_name and "dead:two" not in by_name
+
+
+def test_all_zero_rows_are_exactly_what_unused_lists(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    zero = {
+        (row["skill"], row["origin"])
+        for row in skills(top_all(config, "--json"))
+        if row["usage"] == 0 and row["attempts"] == 0 and row["origin"] is not None
+    }
+    unused = json.loads(invoke("unused", "--config-dir", str(config), "--all", "--json").stdout)
+    assert zero == {(item["skill"], item["origin"]) for item in unused["unused"]}
+
+
+def test_all_json_rows_carry_origin_last_and_nothing_is_called_from(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    project = tmp_path / "project-skills"
+    skill_folder(project, "proj")
+    result = top_all(config, "--skills-dir", str(project), "--json")
+    rows = {row["skill"]: row for row in skills(result)}
+    assert rows["alpha"]["origin"] == "yours" and rows["live:one"]["origin"] == "live"
+    assert rows["loop"]["origin"] is None and rows["proj"]["origin"] == "project"
+    assert all(list(row) == [*ROW_KEYS, "origin"] for row in rows.values())
+    assert '"from"' not in result.stdout
+    for absent in ("seen", "all", "used", "never_used", "not_in_available"):
+        assert absent not in json.loads(result.stdout)
+
+
+def test_all_json_carries_the_inventory_facts_of_unused(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    payload = json.loads(top_all(config, "--json").stdout)
+    unused = json.loads(invoke("unused", "--config-dir", str(config), "--json").stdout)
+    assert [key for key in payload if key in INVENTORY_KEYS] == INVENTORY_KEYS
+    assert all(payload[key] == unused[key] for key in INVENTORY_KEYS)
+    assert payload["available"] == unused["available"] == 4  # not the number of rows
+    assert payload["skills_total"] == len(payload["skills"]) == 5  # four available plus loop
+    assert payload["truncated"] is False
+    keys = list(payload)
+    assert keys.index("available") < keys.index("switched_off") < keys.index("skills_total")
+
+
+def test_all_json_unreadable_groups_are_independent(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    registry = config / "plugins" / "installed_plugins.json"
+    loaded = json.loads(registry.read_text())
+    loaded["plugins"]["broken@m"] = [{"version": "1"}]
+    registry.write_text(json.dumps(loaded))
+    payload = json.loads(top_all(config, "--json").stdout)
+    assert payload["unreadable"] == 1 and payload["unreadable_files"] == 0
+
+
+def test_all_text_has_a_from_column_and_its_notes_on_stderr(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    result = top_all(config)
+    assert result.stdout.splitlines()[0].endswith(" from")
+    assert "note:" not in result.stdout
+    assert "switched off: 1" in result.stderr
+    assert "are not among the available skills" in result.stderr and "loop" in result.stderr
+    first_six = [row[:6] for row in table(result.stdout)[1:]]
+    plain = table(invoke("top", "--projects-dir", str(config / "projects")).stdout)[1:]
+    assert [row for row in first_six if row[0] in {p[0] for p in plain}] == plain
+
+
+def test_all_json_stdout_is_one_clean_document_with_a_broken_settings_file(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    (config / "settings.json").write_text("{PRIVATE-GARBAGE-CANARY")
+    result = top_all(config, "--json")
+    payload = json.loads(result.stdout)
+    assert payload["settings_readable"] is False
+    assert "PRIVATE-GARBAGE-CANARY" not in result.stdout and "note:" not in result.stdout
+
+
+def test_all_lifts_the_default_cap_but_honours_limit(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=[f"skill-{n:02d}" for n in range(30)])
+    (config / "projects").mkdir()
+    everything = json.loads(top_all(config, "--json").stdout)
+    assert len(everything["skills"]) == 30 and everything["truncated"] is False
+    cut = top_all(config, "--limit", "5", "--json")
+    payload = json.loads(cut.stdout)
+    assert len(payload["skills"]) == 5 and payload["skills_total"] == 30
+    assert payload["truncated"] is True
+    assert "showing 5 of 30" in top_all(config, "--limit", "5").stderr
+    assert json.loads(top_all(config, "--limit", "99", "--json").stdout)["truncated"] is False
+
+
+def test_all_puts_an_attempt_only_skill_before_every_zero_row(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["aaa-zero", "beta", "zzz-zero"])
+    history(config / "projects", attempted=("beta",))
+    for key in ("usage", "agent", "user"):
+        rows = skills(top_all(config, "--by", key, "--json"))
+        assert [row["skill"] for row in rows] == ["beta", "aaa-zero", "zzz-zero"]
+        assert rows[0]["attempts"] == 1
+
+
+def test_all_reports_option_mistakes_before_the_config_directory(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    other = tmp_path / "projects"
+    for args, message in (
+        (["top", "--all", "--home", str(state)], "--home only applies to --source spool"),
+        (["top", "--all", "--source", "cloud"], "source must be one of"),
+        (
+            ["top", "--all", "--source", "spool", "--projects-dir", str(other)],
+            "--projects-dir only applies",
+        ),
+        (["top", "--by", "cost", "--all"], BY_MESSAGE),
+    ):
+        result = invoke(*args)
+        assert result.exit_code == 2, args
+        assert message in flat(result.output), args
+        assert "No Claude config directory" not in result.output, args
+    plain = invoke("top", "--config-dir", str(tmp_path / "missing"))
+    assert plain.exit_code == 2 and "No Claude config directory" in plain.output
+
+
+def test_all_needs_a_config_directory_like_unused_does(tmp_path: Path) -> None:
+    projects = history(tmp_path / "projects", chosen={"alpha": 1})
+    for extra in (["--config-dir", str(tmp_path / "missing")], ["--projects-dir", str(projects)]):
+        result = invoke("top", "--all", *extra)
+        assert result.exit_code == 2 and "No Claude config directory" in result.output
+        assert result.stdout == "" and "scanning" not in result.output
+
+
+def _spool(home: Path, rows: list[dict[str, Any]]) -> None:
+    folder = home / "telemetry" / "spool"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "20261126.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+def _spool_row(skill: str) -> dict[str, Any]:
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000Z"
+    return {
+        "event": "skill.user_typed",
+        "skill": skill,
+        "emitted_at": stamp,
+        "envelope_id": f"e-{skill}",
+        "user_ref": "ur-a",
+        "is_eval": False,
+    }
+
+
+def test_all_works_with_the_spool_and_a_config_directory(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha", "beta"])
+    home = tmp_path / "state"
+    invoke("init", "--home", str(home))
+    _spool(home, [_spool_row("alpha")])
+    base = ("top", "--source", "spool", "--home", str(home))
+    result = invoke(*base, "--all", "--config-dir", str(config), "--json")
+    assert [(row["skill"], row["usage"]) for row in skills(result)] == [("alpha", 1), ("beta", 0)]
+    refused = invoke(*base, "--config-dir", str(config))
+    assert refused.exit_code == 2 and "--config-dir only applies" in flat(refused.output)
+
+
+def test_all_on_an_empty_spool_keeps_the_hint(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    home = tmp_path / "state"
+    invoke("init", "--home", str(home))
+    base = ("top", "--all", "--source", "spool", "--home", str(home), "--config-dir", str(config))
+    result = invoke(*base)
+    assert result.exit_code == 0
+    assert "alpha" in result.stdout and "(no skill invocations in the window)" in result.stdout
+    assert "No hooks installed?" in result.stderr
+    assert json.loads(invoke(*base, "--json").stdout)["skills"][0]["usage"] == 0
+
+
+def test_skills_dir_needs_all(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    refused = invoke("top", "--projects-dir", str(config / "projects"), "--skills-dir", str(empty))
+    assert refused.exit_code == 2 and "--skills-dir only applies with --all" in flat(refused.output)
+    result = top_all(config, "--skills-dir", str(empty), "--json")
+    assert json.loads(result.stdout)["skills_dirs_without_skills"] == [str(empty)]
+    assert "no skill folders found" in top_all(config, "--skills-dir", str(empty)).stderr
+
+
+def test_a_project_skill_shows_only_with_skills_dir(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    project = tmp_path / "project-skills"
+    skill_folder(project, "proj")
+    skill_folder(project, "idle")
+    history(config / "projects", typed_counts={"proj": 1})
+    without = {row["skill"]: row["origin"] for row in skills(top_all(config, "--json"))}
+    assert without == {"proj": None, "alpha": "yours"}
+    with_dir = top_all(config, "--skills-dir", str(project), "--json")
+    assert {row["skill"]: row["origin"] for row in skills(with_dir)} == {
+        "proj": "project",
+        "alpha": "yours",
+        "idle": "project",
+    }
+
+
+def test_a_plugin_skill_typed_by_its_bare_name_gets_two_rows(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", plugins={"live@m": {"skills": ["one"], "enabled": True}})
+    history(config / "projects", typed_counts={"one": 1})
+    assert {row["skill"]: row["origin"] for row in skills(top_all(config, "--json"))} == {
+        "one": None,
+        "live:one": "live",
+    }
+
+
+def test_all_with_nothing_at_all(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg")
+    (config / "projects").mkdir()
+    result = top_all(config)
+    assert result.exit_code == 0
+    assert result.stdout.splitlines() == [f"{HEADER} from", "(no skill invocations in the window)"]
+    payload = json.loads(top_all(config, "--json").stdout)
+    assert payload["skills"] == [] and payload["available"] == 0
+
+
+def _tree(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        str(path): (path.stat().st_mtime_ns, path.stat().st_size)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_all_writes_nothing(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    before = _tree(tmp_path)
+    for extra in ([], ["--json"], ["--by", "agent"]):
+        assert top_all(config, *extra).exit_code == 0
+    assert _tree(tmp_path) == before
+    assert not (tmp_path / "no-home").exists()
+
+
+def test_the_help_lists_the_new_options_and_keeps_the_old_words() -> None:
+    shown = flat(invoke("top", "--help").output)
+    for word in ("--all", "--skills-dir", "agent", "user", "from", "completed model-chosen"):
+        assert word in shown, word
+    for word in ("usage", "attempts", "typed", "completed", "users", "attempt-only"):
+        assert word in shown, word
+    assert "[default: transcripts]" in shown and "20, or every row with --all" in shown
+    assert "always 1" not in shown and "experimental" not in shown

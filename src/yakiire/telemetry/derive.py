@@ -307,3 +307,39 @@ def usage_by_skill(
         for name in names
     ]
     return sorted(report, key=lambda item: (-item.usage, item.skill))
+
+
+# The columns `top --by` can rank on. `attempts` is not one: a list led by calls that never
+# returned would read as use, and `users` is one person's count from the session files.
+SORT_FIELDS: tuple[str, ...] = ("usage", "agent", "user")
+
+
+def with_zero_rows(items: Iterable[SkillUsage], names: Iterable[str]) -> list[SkillUsage]:
+    """`items` plus an all-zero row for each name in `names` that has no row (a new list).
+
+    A zero row means not typed, completed or attempted in the window, by exact name: it does not
+    say the skill was never used.
+    """
+    kept = list(items)
+    present = {item.skill for item in kept}
+    return [*kept, *(SkillUsage(name, 0, 0, 0, 0, 0) for name in sorted(set(names) - present))]
+
+
+def sort_usage(items: Iterable[SkillUsage], by: str = "usage") -> list[SkillUsage]:
+    """`items` ranked by one column, largest first; a new list.
+
+    Rows with no usage and no attempt come last, by name, and an attempt-only row sits before
+    them. Ties go to the larger usage, then the name, so the order is always the same. With
+    `by="usage"` and no zero rows this is exactly the order `usage_by_skill` returns.
+    """
+    if by not in SORT_FIELDS:
+        raise ValueError(f"sort key must be one of: {', '.join(SORT_FIELDS)}")
+    return sorted(
+        items,
+        key=lambda item: (
+            not (item.usage or item.attempts),
+            -getattr(item, by),
+            -item.usage,
+            item.skill,
+        ),
+    )
