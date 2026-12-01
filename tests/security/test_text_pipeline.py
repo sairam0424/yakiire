@@ -466,6 +466,32 @@ def test_a_variation_selector_anywhere_else_is_hidden(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
+        f"{VS16}{HEART}",
+        f"{VS16}{SMILE}",
+        f"{VS16}1",
+        f"{VS16}#",
+        f"{VS16}a{HEART}",
+        f"{VS16}a1",
+    ],
+    ids=["emoji-last", "emoji-4-byte-last", "keycap-base-last", "hash-last", "gap", "gap-base"],
+)
+def test_a_selector_at_the_start_of_a_line_has_nothing_before_it_whatever_ends_the_line(
+    line: str,
+) -> None:
+    """Index 0 has no character before it. A negative index would read the END of the line, so a
+    selector that opens a line could borrow the last emoji or keycap base of that line as its
+    carrier and slip past SCAN-INJ-002 unreported."""
+    assert hidden_positions(line)[0] == (0, 0xFE0F)
+
+
+def test_a_zero_width_joiner_after_a_leading_selector_has_no_emoji_before_it() -> None:
+    """The same guard for the joiner, which looks one character back past a selector."""
+    assert hidden_positions(f"{VS16}{ZWJ}{WOMAN}") == [(0, 0xFE0F), (1, 0x200D)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         f"{WOMAN}{ZWJ}{WOMAN}",
         f"{MAN}{ZWJ}{WOMAN}{ZWJ}{GIRL}",
         f"{WOMAN}{TONE}{ZWJ}{ROCKET}",
