@@ -303,3 +303,13 @@ UNUSED_STDERR = [
         "skills, plugin commands, or switched off): loop"
     ),
 ]
+
+
+def test_an_empty_skills_dir_note_escapes_control_characters(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    history(config / "projects", chosen={"alpha": 1})
+    hostile = tmp_path / "bad\x1b[31mname"
+    hostile.mkdir()
+    result = invoke("unused", "--config-dir", str(config), "--skills-dir", str(hostile))
+    assert "\x1b" not in result.stderr
+    assert "bad\\x1b[31mname" in result.stderr and "no skill folders found" in result.stderr
