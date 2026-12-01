@@ -159,7 +159,8 @@ NEEDS_ALL = "--only needs --all: it filters the skills that --all finds"
 BY_MESSAGE = "--by must be one of: usage, agent, user"
 FOOTER = (
     "(typed in the last 28 days, not chosen or attempted by the model; typing takes the choice "
-    "from the model, and skills meant only for you are listed too: a lead, not a verdict)"
+    "from the model, so this alone does not show a weak description, and skills you are meant "
+    "to run yourself are listed too; counts of two or three say little: a lead, not a verdict)"
 )
 
 

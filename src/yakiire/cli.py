@@ -29,6 +29,11 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
+    epilog=(
+        "top, unused and scan only read. The experimental hook collector (yakiire telemetry "
+        "init, enable, disable, hooks, status) is the only part that writes, and only to its "
+        "own state folder (~/.yakiire by default)."
+    ),
 )
 scan_app = typer.Typer(help="Checks on a skill folder.", no_args_is_help=True)
 

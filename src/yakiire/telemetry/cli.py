@@ -45,8 +45,8 @@ _with_safe_skill = usage_read.with_safe_skill  # the tests reach it by this name
 
 app = typer.Typer(
     help=(
-        "The experimental hook collector: init, enable, disable, hooks and status. top and unused, "
-        "which only read your session files, also work here and at the top level."
+        "The experimental hook collector: init, enable, disable, hooks and status. top and "
+        "unused, which are read-only and write nothing, also work under this name."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -671,7 +671,10 @@ def unused(
     ] = "transcripts",
     config_dir: Annotated[
         Path | None,
-        typer.Option("--config-dir", help="Claude config directory (default: ~/.claude)."),
+        typer.Option(
+            "--config-dir",
+            help="Claude config directory (default: $CLAUDE_CONFIG_DIR or ~/.claude).",
+        ),
     ] = None,
     projects_dir: Annotated[
         Path | None,

@@ -87,8 +87,9 @@ def test_check_messages_are_exact_and_the_value_is_never_echoed() -> None:
 def test_footer_lines_are_exact() -> None:
     shown = (
         "(typed in the last 28 days, not chosen or attempted by the model; typing takes the "
-        "choice from the model, and skills meant only for you are listed too: a lead, not a "
-        "verdict)"
+        "choice from the model, so this alone does not show a weak description, and skills "
+        "you are meant to run yourself are listed too; counts of two or three say little: a "
+        "lead, not a verdict)"
     )
     none = "(no skill found on disk matches --only typed-not-chosen in the last 28 days)"
     unlisted = (
