@@ -46,11 +46,18 @@ def collection_started(
     )
 
 
+def home_flag(root: Path) -> str:
+    """` --home <root>` (escaped) for a command that must name a state directory, or nothing when
+    `root` is the one the commands use by default."""
+    return "" if root == home_dir() else f" --home {printable(str(root))}"
+
+
 def load_spool(root: Path, since_ms: int) -> Loaded:
     spool_dir = root / "telemetry" / "spool"
     if not fileio.is_directory(spool_dir):
         shown = printable(str(spool_dir))
-        typer.echo(f"No spool at {shown}: run `yakiire telemetry init`.", err=True)
+        init = f"yakiire telemetry init{home_flag(root)}"
+        typer.echo(f"No spool at {shown}: run `{init}`.", err=True)
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir, since_ms=since_ms)
     earlier_data = bool(spooled.skipped_old_files or spooled.unreadable_files or spooled.capped)

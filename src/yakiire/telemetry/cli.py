@@ -101,13 +101,14 @@ def _load_identity(root: Path) -> dict[str, Any]:
         # separate "is it a file?" check would otherwise hold this command forever.
         loaded = json.loads(fileio.read_small_regular_file(path, hook.MAX_IDENTITY_BYTES))
     except FileNotFoundError:
-        typer.echo(f"Not initialised: run `yakiire telemetry init` (looked in {root}).", err=True)
+        init = f"yakiire telemetry init{usage_read.home_flag(root)}"
+        typer.echo(f"Not initialised: run `{init}` (looked in {printable(str(root))}).", err=True)
         raise typer.Exit(2) from None
     except (OSError, ValueError, RecursionError):
         loaded = None
     if not isinstance(loaded, dict):
         typer.echo(
-            f"{path} cannot be read as an identity file. Move it away and run "
+            f"{printable(str(path))} cannot be read as an identity file. Move it away and run "
             "`yakiire telemetry init` (a new random user reference is created).",
             err=True,
         )
@@ -121,7 +122,7 @@ def _explain_os_errors(action: str) -> Iterator[None]:
     try:
         yield
     except OSError as error:
-        where = f" ({error.filename})" if error.filename else ""
+        where = f" ({printable(str(error.filename))})" if error.filename else ""
         typer.echo(f"cannot {action}: {error.strerror or error}{where}", err=True)
         raise typer.Exit(1) from None
 
@@ -177,7 +178,10 @@ def init(home: HomeOption = None) -> None:
     }
     with _explain_os_errors("save the identity file"):
         _save_identity(root, identity)
-    typer.echo(f"Initialised {root}. Collection is OFF until you run `yakiire telemetry enable`.")
+    typer.echo(
+        f"Initialised {printable(str(root))}. Collection is OFF until you run "
+        "`yakiire telemetry enable`."
+    )
 
 
 @app.command()
@@ -204,7 +208,7 @@ def enable(
     if not verdict.startswith("YES"):
         typer.echo(f"note: a hook run from here would not write yet: {verdict}", err=True)
     typer.echo("No agent settings were changed. Print the hooks and install them yourself:")
-    where = f" --home {root}" if home is not None else ""
+    where = f" --home {printable(str(root))}" if home is not None else ""
     typer.echo(f"  yakiire telemetry hooks print --agent {agent} --format settings{where}")
 
 
@@ -337,9 +341,9 @@ def hooks_command(
         return
     problem = check_hook(path)
     if problem is not None:
-        typer.echo(f"FAIL  {problem}", err=True)
+        typer.echo(f"FAIL  {printable(problem)}", err=True)
         raise typer.Exit(1)
-    typer.echo(f"ok  {path} starts, stays silent and exits 0 (run with DO_NOT_TRACK=1)")
+    typer.echo(f"ok  {printable(path)} starts, stays silent and exits 0 (run with DO_NOT_TRACK=1)")
 
 
 def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
@@ -355,9 +359,9 @@ def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
     for folder in (spool_dir.parent.parent, spool_dir.parent, spool_dir):  # state, telemetry, spool
         if fileio.is_directory(folder) and not os.access(folder, os.R_OK | os.X_OK):
             # The hook opens each folder to reach the file inside it, which needs the read bit
-            return f"NO ({folder} has no read permission: the hook cannot open it)"
+            return f"NO ({printable(str(folder))} has no read permission: the hook cannot open it)"
     if not (fileio.is_directory(spool_dir) and os.access(spool_dir, os.W_OK | os.X_OK)):
-        return f"NO (the spool directory {spool_dir} is missing or not writable)"
+        return f"NO (the spool directory {printable(str(spool_dir))} is missing or not writable)"
     today = spool_dir / spool.day_file_name(int(time.time() * 1000))
     try:
         todays = os.lstat(today)
@@ -419,14 +423,14 @@ def status(home: HomeOption = None) -> None:
     spool_dir = root / "telemetry" / "spool"
     files = sorted(spool_dir.glob("*.jsonl")) if fileio.is_directory(spool_dir) else []
     dropped = root / "telemetry" / "dropped.count"
-    typer.echo(f"state directory   {root}")
+    typer.echo(f"state directory   {printable(str(root))}")
     typer.echo(f"collection        {'ON' if identity.get('enabled') is True else 'OFF'}")
     typer.echo(f"emitting          {_emitting(identity, spool_dir)}")
     hook_home = Path(hook._home())
     if hook_home.resolve() != root.resolve():
         typer.echo(
-            f"hook state        the hook looks in {hook_home} unless it was installed "
-            f"with --home {root}"
+            f"hook state        the hook looks in {printable(str(hook_home))} unless it was "
+            f"installed with --home {printable(str(root))}"
         )
     typer.echo(f"team              {privacy.clean_token(identity.get('team'), 64) or '-'}")
     plain, spool_bytes, odd = _spool_summary(files)
