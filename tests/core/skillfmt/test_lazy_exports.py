@@ -50,8 +50,15 @@ def _module(name: str) -> ModuleType:
     return importlib.import_module(f"{PACKAGE}.{HOLDERS[name]}")
 
 
+def _missing() -> set[str]:
+    """Every name of the export map that its own module does not define, listed or not."""
+    return {name for name in HOLDERS if not hasattr(_module(name), name)}
+
+
 def _unbuilt() -> list[str]:
-    return [name for name in NOT_BUILT if not hasattr(_module(name), name)]
+    """The names that are missing and that this file allows to be missing."""
+    missing = _missing()
+    return [name for name in NOT_BUILT if name in missing]
 
 
 def _built() -> list[str]:
@@ -101,7 +108,8 @@ def test_a_name_is_the_object_its_own_module_defines(name: str) -> None:
 
 
 def test_only_a_name_that_is_listed_as_not_built_can_be_missing() -> None:
-    assert set(_unbuilt()) <= set(NOT_BUILT)
+    unlisted = _missing() - set(NOT_BUILT)
+    assert not unlisted, f"promised by the export map, defined nowhere, and not listed: {unlisted}"
 
 
 def test_a_name_that_is_built_resolves_the_same_object_every_time() -> None:
