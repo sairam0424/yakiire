@@ -113,3 +113,38 @@ def test_python_dash_m_and_the_short_name_reach_the_root_commands(tmp_path: Path
         timeout=120,
     )
     assert done.returncode == 0 and "alpha" in done.stdout
+
+
+def test_the_group_help_does_not_understate_what_top_and_unused_read() -> None:
+    shown = _flat(runner.invoke(app, ["--help"]).output)
+    assert "only read your session files" not in shown
+    assert "read-only" in shown and "write nothing" in shown
+
+
+def test_the_root_help_says_which_part_writes_and_where_the_collector_lives() -> None:
+    shown = _flat(runner.invoke(app, ["--help"]).output)
+    assert "top, unused and scan only read" in shown
+    assert "yakiire telemetry init" in shown and "is the only part that writes" in shown
+    assert "experimental" in shown
+
+
+def test_unused_names_the_environment_variable_for_the_config_directory() -> None:
+    for command in (["top", "--help"], ["unused", "--help"]):
+        assert "$CLAUDE_CONFIG_DIR or ~/.claude" in _flat(runner.invoke(app, command).output)
+
+
+def test_the_short_command_yk_reaches_the_root_commands(tmp_path: Path) -> None:
+    yk = Path(sys.executable).parent / "yk"
+    if not yk.exists():
+        pytest.skip("the yk script is not installed next to this interpreter")
+    config = _config(tmp_path)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "no-home")}
+    done = subprocess.run(
+        [str(yk), "top", "--config-dir", str(config)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0 and "alpha" in done.stdout

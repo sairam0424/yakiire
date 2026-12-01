@@ -24,7 +24,8 @@ HELP = (
 )
 FOOTER = (
     "(typed in the last {window}, not chosen or attempted by the model; typing takes the choice "
-    "from the model, and skills meant only for you are listed too: a lead, not a verdict)"
+    "from the model, so this alone does not show a weak description, and skills you are meant "
+    "to run yourself are listed too; counts of two or three say little: a lead, not a verdict)"
 )
 NO_MATCH = "(no skill found on disk matches --only {only} in the last {window})"
 NOT_LISTED = (
