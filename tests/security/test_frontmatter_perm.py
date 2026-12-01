@@ -266,6 +266,15 @@ NAME_CASES: list[tuple[list[str], str | None]] = [
     (["name: 'first", "  second'"], "first second"),
     (["name: demo", "other: x"], "demo"),
     (["x: 1"], None),
+    # a comment line inside a value that goes on over several lines is not part of the value
+    (["name: first", "  # a comment", "  second"], "first second"),
+    (["name: first", "  #not-spaced", "  second"], "first second"),
+    (["name: first", "  # a comment"], "first"),
+    (['name: "first', "  # a comment", '  second"'], "first second"),
+    (["name: 'first", "  # a comment", "  second'"], "first second"),
+    (["name:", "  # a comment", "  value"], "value"),
+    (["name:", "  # only a comment"], None),
+    (["name: >", "  folded", "  # kept as text", "  more"], "folded # kept as text more"),
 ]
 
 
@@ -309,6 +318,12 @@ TOOL_CASES: list[tuple[list[str], tuple[str, ...]]] = [
     (["allowed-tools: []"], ()),
     (["allowed-tools: Bash", "name: x"], ("Bash",)),
     (["name: x"], ()),
+    # a comment line inside the value is not a tool, however the value is spelled
+    (["allowed-tools: Bash", "  # Read", "  Grep"], ("Bash", "Grep")),
+    (["allowed-tools:", "  # Read", "  Bash"], ("Bash",)),
+    (["allowed-tools: [Bash,", "  # Read,", "  Grep]"], ("Bash", "Grep")),
+    (['allowed-tools: "Bash', "  # Read", '  Grep"'], ("Bash", "Grep")),
+    (["allowed-tools:", "  - Bash", "  # - Read", "  - Grep"], ("Bash", "Grep")),
 ]
 
 
