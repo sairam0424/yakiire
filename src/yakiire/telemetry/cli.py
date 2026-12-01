@@ -36,6 +36,7 @@ from yakiire.telemetry import (
     inventory_report,
     privacy,
     spool,
+    top_filter,
     usage_read,
 )
 from yakiire.telemetry.usage_read import DAY_MS, Loaded, eval_note
@@ -468,6 +469,7 @@ def top(
             "plugins and settings.json, as `unused` does; project skills only with --skills-dir.",
         ),
     ] = False,
+    only: Annotated[str | None, typer.Option(help=top_filter.HELP)] = None,
     source: Annotated[
         str,
         typer.Option(
@@ -514,6 +516,7 @@ def top(
               --skills-dir
     """
     _check_top_options(by, source, config_dir, show_all, skills_dirs, home, projects_dir)
+    top_filter.check(only, show_all)
     config = _config_dir(config_dir) if show_all or config_dir is not None else None
     since = int(time.time() * 1000) - days * DAY_MS
     loaded = usage_read.load_usage(source, home, projects_dir, since, config)
@@ -523,6 +526,7 @@ def top(
     rows = derive.sort_usage(
         ranked if origins is None else derive.with_zero_rows(ranked, origins), by
     )
+    rows, unlisted = top_filter.keep(rows, only, origins)
     report = rows[: limit if limit is not None else (None if show_all else DEFAULT_TOP_LIMIT)]
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
     left_out = derive.eval_excluded(loaded.rows, since_ms=since)
@@ -537,6 +541,7 @@ def top(
         )
         payload = {
             **head,
+            **top_filter.json_head(only, unlisted),
             "unreadable_lines": loaded.unreadable_lines,
             "invalid_name_skills": invalid_names,
             "eval_excluded": left_out,
@@ -564,6 +569,7 @@ def top(
             f"(rows with all zeros: not used under that name in the last {_days(days)}; "
             "not proof a skill is never used)"
         )
+    top_filter.echo_footer(only, bool(report), unlisted, _days(days))
     if len(report) < len(rows):
         typer.echo(f"(showing {len(report)} of {len(rows)}: --limit N shows more)", err=True)
     for note in loaded.notes:
