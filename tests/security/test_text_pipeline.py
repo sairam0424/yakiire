@@ -500,6 +500,118 @@ def test_a_zero_width_non_joiner_is_always_hidden() -> None:
     assert hidden_code_points(f"{WOMAN}{ZWNJ}{WOMAN}") == [0x200C]
 
 
+# The emoji table is a list of ranges, so a one-off bound would turn a legitimate emoji sequence
+# into a SCAN-INJ-002 finding or hide a joiner that sits next to a letter. Each range is pinned
+# at both of its ends and just outside them (an outside neighbour that is itself the start of the
+# next range is left out: the two ranges are one, and a bound between them changes nothing).
+EMOJI_EDGES: list[int] = [
+    0x00A9,
+    0x00AE,
+    0x203C,
+    0x2049,
+    0x2122,
+    0x2139,
+    0x2190,
+    0x21FF,
+    0x2300,
+    0x23FF,
+    0x24C2,
+    0x25A0,
+    0x25FF,
+    0x2600,
+    0x27BF,
+    0x2934,
+    0x2935,
+    0x2B00,
+    0x2BFF,
+    0x3030,
+    0x303D,
+    0x3297,
+    0x3299,
+    0x1F000,
+    0x1FAFF,
+]
+NOT_EMOJI_EDGES: list[int] = [
+    0x00A8,
+    0x00AA,
+    0x00AD,
+    0x00AF,
+    0x203B,
+    0x203D,
+    0x2048,
+    0x204A,
+    0x2121,
+    0x2123,
+    0x2138,
+    0x213A,
+    0x218F,
+    0x2200,
+    0x22FF,
+    0x2400,
+    0x24C1,
+    0x24C3,
+    0x259F,
+    0x27C0,
+    0x2933,
+    0x2936,
+    0x2AFF,
+    0x2C00,
+    0x302F,
+    0x3031,
+    0x303C,
+    0x303E,
+    0x3296,
+    0x3298,
+    0x329A,
+    0x1EFFF,
+    0x1FB00,
+]
+KEYCAP_BASES: Final = "#*0123456789"
+NOT_KEYCAP_BASES: Final = '"$)+/:'  # the characters next to the ends of the three keycap runs
+
+
+@pytest.mark.parametrize("code", EMOJI_EDGES, ids=lambda code: f"U+{code:04X}")
+def test_the_first_and_last_code_point_of_every_emoji_range_is_an_emoji(code: int) -> None:
+    emoji = chr(code)
+    assert hidden_code_points(f"{emoji}{VS16}") == []
+    assert hidden_code_points(f"{emoji}{ZWJ}{WOMAN}") == []
+    assert hidden_code_points(f"{WOMAN}{ZWJ}{emoji}") == []
+
+
+@pytest.mark.parametrize("code", NOT_EMOJI_EDGES, ids=lambda code: f"U+{code:04X}")
+def test_the_code_point_just_outside_an_emoji_range_is_not_an_emoji(code: int) -> None:
+    other = chr(code)
+    assert 0xFE0F in hidden_code_points(f"{other}{VS16}")
+    assert 0x200D in hidden_code_points(f"{other}{ZWJ}{WOMAN}")
+    assert 0x200D in hidden_code_points(f"{WOMAN}{ZWJ}{other}")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "\U0001fa75" + VS16,  # light blue heart
+        "\U0001faf2" + ZWJ + WOMAN,
+        WOMAN + ZWJ + "\U0001faf2",
+        "\U0001faf1\U0001f3fb" + ZWJ + "\U0001faf2\U0001f3ff",  # handshake, two skin tones
+        "\U0001f426" + ZWJ + "⬛",  # black bird
+        "\U0001f426" + ZWJ + FIRE,  # phoenix
+    ],
+    ids=["selector", "joiner-before", "joiner-after", "handshake", "black-bird", "phoenix"],
+)
+def test_an_emoji_sequence_of_the_newest_unicode_blocks_is_not_hidden(line: str) -> None:
+    assert hidden_code_points(line) == []
+
+
+@pytest.mark.parametrize("base", list(KEYCAP_BASES))
+def test_every_keycap_base_may_carry_the_emoji_selector(base: str) -> None:
+    assert hidden_code_points(f"{base}{VS16}{KEYCAP}") == []
+
+
+@pytest.mark.parametrize("char", list(NOT_KEYCAP_BASES))
+def test_a_character_next_to_the_keycap_bases_may_not(char: str) -> None:
+    assert hidden_code_points(f"{char}{VS16}{KEYCAP}") == [0xFE0F]
+
+
 @settings(max_examples=100, deadline=None)
 @given(st.text(max_size=200))
 def test_the_two_forms_agree(line: str) -> None:
