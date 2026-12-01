@@ -23,6 +23,8 @@ from yakiire.core.skillfmt.frontmatter import as_boolean, load_frontmatter
 from yakiire.core.skillfmt.models import Diagnostic, KeyPos
 
 FIRST_LINE: Final = 2
+SYNTAX_PREFIX: Final = "YAML 1.2 parse error: "
+PROBLEM_LIMIT: Final = 120  # the library's problem phrase is cut to this many characters
 # The spec's oracle 7: a plain scalar with a colon inside, the commonest breakage in the wild.
 BAD_COLON: Final = "name: pdf\ndescription: Use this skill when: the user asks about PDFs\n"
 
@@ -212,6 +214,37 @@ def test_a_long_value_is_cut_in_the_hint() -> None:
     value = "y: " + "x" * 300
     diagnostic = _only(f"description: {value}\n")
     assert diagnostic.hint == f'quote the value, e.g. description: "{value[:80]}..."'
+
+
+def _tag_problem(handle_chars: int) -> str:
+    """The library's problem phrase, as it reaches the message, for an undefined tag handle.
+
+    The library names the handle in full, so this is the one place a run of source text of any
+    length can come back inside a message (the other quoted pieces are cut elsewhere).
+    """
+    message = _only("a: !" + "e" * handle_chars + "!x y\n").message
+    assert message.startswith(SYNTAX_PREFIX)
+    return message.removeprefix(SYNTAX_PREFIX)
+
+
+def test_a_problem_phrase_of_exactly_the_limit_is_kept_whole() -> None:
+    words_around_the_handle = len(_tag_problem(1)) - 1
+    problem = _tag_problem(PROBLEM_LIMIT - words_around_the_handle)
+    assert len(problem) == PROBLEM_LIMIT
+    assert not problem.endswith("...")
+
+
+def test_a_problem_phrase_over_the_limit_is_cut_to_it_and_marked() -> None:
+    words_around_the_handle = len(_tag_problem(1)) - 1
+    just_over = _tag_problem(PROBLEM_LIMIT - words_around_the_handle + 1)
+    assert len(just_over) == PROBLEM_LIMIT + len("...")
+    assert just_over.endswith("...")
+
+
+def test_a_long_run_of_source_text_never_reaches_the_message() -> None:
+    problem = _tag_problem(300)
+    assert len(problem) == PROBLEM_LIMIT + len("...")
+    assert "e" * 300 not in problem
 
 
 @pytest.mark.parametrize(
