@@ -21,15 +21,16 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from yakiire.core.clock import format_utc_ms
 from yakiire.core.config import home_dir
-from yakiire.telemetry import derive, fileio, hook, inventory, privacy, spool, transcripts
+from yakiire.telemetry import derive, fileio, hook, inventory, privacy, spool, usage_read
+from yakiire.telemetry.usage_read import DAY_MS, Loaded, eval_note
+
+_with_safe_skill = usage_read.with_safe_skill  # the tests reach it by this name
 
 app = typer.Typer(
     help=(
@@ -55,8 +56,6 @@ SpoolHomeOption = Annotated[
 SUPPORTED_AGENTS = ("claude-code",)
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
-DAY_MS = 86_400_000
-USAGE_SOURCES = ("spool", "transcripts")
 MAX_ERROR_LINE_BYTES = 4096  # an error line is about 60 bytes; anything longer is not one
 MAX_ERROR_FILE_BYTES = 16 * hook.ERROR_LOG_CAP  # the hook stops at ERROR_LOG_CAP; far past is odd
 INVALID_NAME_PREFIX = "invalid:"  # what `privacy.safe_name` stores for a name that fails validation
@@ -427,129 +426,6 @@ def status(home: HomeOption = None) -> None:
     typer.echo("never collected   " + ", ".join(sorted(privacy.DENYLIST)))
 
 
-@dataclass(frozen=True, slots=True)
-class _Loaded:
-    """Usage rows from one source, plus what to tell the reader about how they were read."""
-
-    rows: tuple[dict[str, object], ...]
-    unit: str
-    unreadable_lines: int
-    json_extra: dict[str, object]
-    notes: tuple[str, ...]
-
-
-def _collection_started(
-    first_event_ms: int | None, since_ms: int, earlier_data_possible: bool
-) -> tuple[str, ...]:
-    """A note when the spool begins well inside the window: earlier days were never collected.
-
-    Not said when earlier data may exist that was not read: a file that ends before the window,
-    a file that could not be read, or a read that stopped at a limit.
-    """
-    if earlier_data_possible or first_event_ms is None or first_event_ms <= since_ms + DAY_MS:
-        return ()
-    return (
-        f"collection started {format_utc_ms(first_event_ms)[:10]}: earlier days in the window "
-        "were not collected",
-    )
-
-
-def _load_spool(root: Path, since_ms: int) -> _Loaded:
-    spool_dir = root / "telemetry" / "spool"
-    if not spool_dir.is_dir():
-        typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
-        raise typer.Exit(2)
-    spooled = derive.read_spool(spool_dir, since_ms=since_ms)
-    earlier_data = bool(spooled.skipped_old_files or spooled.unreadable_files or spooled.capped)
-    notes = list(_collection_started(spooled.first_event_ms, since_ms, earlier_data))
-    if spooled.unreadable_files:
-        notes.append(
-            f"{spooled.unreadable_files} spool file(s) could not be read (a named pipe, a link, a "
-            "directory, a file far larger than the hook writes, or one that cannot be opened)"
-        )
-    if spooled.capped:
-        notes.append(
-            "reading stopped at a limit (200,000 events, 2,000,000 lines or 256 MiB, newest "
-            "first): older events were left out; use a shorter --days"
-        )
-    return _Loaded(
-        tuple(_with_safe_skill(row) for row in spooled.rows),
-        "spool",
-        spooled.unreadable_lines,
-        {"unreadable_files": spooled.unreadable_files, "spool_capped": spooled.capped},
-        tuple(notes),
-    )
-
-
-def _with_safe_skill(row: dict[str, object]) -> dict[str, object]:
-    """A copy of `row` whose skill name is a valid name or `invalid:<hash>`.
-
-    The hook only ever writes valid names, but the spool is a file anyone with access to the state
-    directory can edit, and the name is printed in a table.
-    """
-    skill = row.get("skill")
-    if not isinstance(skill, str):
-        return row
-    safe = privacy.safe_name(skill)
-    return row if safe == skill else {**row, "skill": safe}
-
-
-def _load_transcripts(projects_dir: Path | None, since_ms: int) -> _Loaded:
-    try:
-        directory = projects_dir if projects_dir is not None else transcripts.default_projects_dir()
-    except RuntimeError:  # `~user` that does not exist, or no home directory to expand
-        typer.echo(
-            "Cannot work out the transcripts directory: CLAUDE_CONFIG_DIR (or the home directory) "
-            "cannot be expanded. Set it to an absolute path or pass --projects-dir.",
-            err=True,
-        )
-        raise typer.Exit(2) from None
-    if not directory.is_dir():
-        typer.echo(
-            f"No transcripts directory at {directory}: pass --projects-dir "
-            "(Claude Code keeps its session files in ~/.claude/projects).",
-            err=True,
-        )
-        raise typer.Exit(2)
-    typer.echo(f"scanning {directory} (a long history can take a minute) ...", err=True)
-    result = transcripts.read_transcripts(directory, since_ms=since_ms)
-    notes = [f"read {result.files_read} transcript file(s); nothing was stored or changed"]
-    if result.unreadable_files:
-        notes.append(f"{result.unreadable_files} transcript file(s) could not be opened")
-    if result.unreadable_directories:
-        notes.append(f"{result.unreadable_directories} directory(ies) could not be listed")
-    return _Loaded(
-        result.rows,
-        "transcript",
-        result.unreadable_lines,
-        {
-            "transcript_files_read": result.files_read,
-            "unreadable_files": result.unreadable_files,
-            "unreadable_directories": result.unreadable_directories,
-        },
-        tuple(notes),
-    )
-
-
-def _check_source_options(source: str, home: Path | None, projects_dir: Path | None) -> None:
-    """Refuse an option that does not go with the chosen source (before anything is read)."""
-    if source not in USAGE_SOURCES:
-        raise typer.BadParameter(f"source must be one of: {', '.join(USAGE_SOURCES)}")
-    if projects_dir is not None and source != "transcripts":
-        raise typer.BadParameter("--projects-dir only applies to --source transcripts")
-    if home is not None and source != "spool":
-        raise typer.BadParameter("--home only applies to --source spool")
-
-
-def _load_usage(
-    source: str, home: Path | None, projects_dir: Path | None, since_ms: int
-) -> _Loaded:
-    _check_source_options(source, home, projects_dir)
-    if source == "spool":
-        return _load_spool(_root(home), since_ms)
-    return _load_transcripts(projects_dir, since_ms)
-
-
 @app.command()
 def top(
     by: Annotated[str, typer.Option(help="Only `usage` is available in this build.")] = "usage",
@@ -581,7 +457,7 @@ def top(
     if by != "usage":
         raise typer.BadParameter("only --by usage exists in this build")
     since = int(time.time() * 1000) - days * DAY_MS
-    loaded = _load_usage(source, home, projects_dir, since)
+    loaded = usage_read.load_usage(source, home, projects_dir, since)
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
     left_out = derive.eval_excluded(loaded.rows, since_ms=since)
@@ -621,7 +497,7 @@ def top(
         typer.echo(f"(showing {len(report)} of {len(ranked)}: --limit N shows more)", err=True)
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
-    _eval_note(left_out)
+    eval_note(left_out)
     if loaded.unreadable_lines:
         typer.echo(
             f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
@@ -630,15 +506,6 @@ def top(
         typer.echo(
             f"note: {invalid_names} skill name(s) were not valid names "
             f"(shown as {INVALID_NAME_PREFIX}<hash>)",
-            err=True,
-        )
-
-
-def _eval_note(count: int) -> None:
-    if count:
-        typer.echo(
-            f"note: {count} eval-tagged event(s) were left out of the numbers (YAKIIRE_EVAL=1 in "
-            "the environment of the hook marks eval traffic)",
             err=True,
         )
 
@@ -699,12 +566,12 @@ def unused(
     used       seen by name in the window (attempts count as seen)
     never used available, and neither typed nor called by the model
     """
-    _check_source_options(source, home, projects_dir)
+    usage_read.check_source_options(source, home, projects_dir)
     config = _config_dir(config_dir)
     since = int(time.time() * 1000) - days * DAY_MS
     if source == "transcripts" and projects_dir is None:
         projects_dir = config / "projects"
-    loaded = _load_usage(source, home, projects_dir, since)
+    loaded = usage_read.load_usage(source, home, projects_dir, since)
     found = inventory.read_inventory(config, skills_dirs or [])
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     seen = {item.skill for item in ranked if item.usage or item.attempts}
@@ -753,11 +620,11 @@ def unused(
 
 
 def _unused_notes(
-    loaded: _Loaded, found: inventory.Inventory, outside: list[str], left_out: int
+    loaded: Loaded, found: inventory.Inventory, outside: list[str], left_out: int
 ) -> None:
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
-    _eval_note(left_out)
+    eval_note(left_out)
     if loaded.unreadable_lines:
         typer.echo(
             f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
