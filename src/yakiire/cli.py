@@ -10,7 +10,9 @@ import typer
 import yakiire
 from yakiire.core.errors import YakiireError
 from yakiire.core.folderhash import HashRefused, TreeManifest, tree_manifest
+from yakiire.core.lint.cli_lint import lint_app
 from yakiire.core.terminal import printable
+from yakiire.security.cli import register_scan_commands
 from yakiire.telemetry.cli import app as telemetry_app
 from yakiire.telemetry.cli import top, unused
 
@@ -148,6 +150,11 @@ def _skipped_summary(manifest: TreeManifest) -> str:
         f"{len(manifest.symlinks)} symlink(s) and {len(manifest.special)} special file(s) are "
         f"not part of this hash (a change behind them would not change it): {shown}"
     )
+
+
+# `lint` and the other `scan` commands live in their own modules; `scan hash` above stays here.
+app.add_typer(lint_app, name="lint")
+register_scan_commands(scan_app)
 
 
 def main() -> None:
