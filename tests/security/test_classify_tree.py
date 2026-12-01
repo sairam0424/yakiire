@@ -355,6 +355,34 @@ def test_the_member_set_is_the_member_set_of_the_folder_hash(tmp_path: Path) -> 
     assert listing.total_bytes == manifest.total_bytes
 
 
+EXECUTE_MODES: list[tuple[int, bool]] = [
+    (0o644, False),
+    (0o600, False),
+    (0o666, False),
+    (0o700, True),
+    (0o610, True),  # only the group may run it
+    (0o601, True),  # only others may run it
+    (0o654, True),
+    (0o755, True),
+]
+
+
+def test_any_execute_bit_makes_a_member_executable_as_it_does_in_the_folder_hash(
+    tmp_path: Path,
+) -> None:
+    """The decision between code and text, and the x1.3 weight after it, rest on this flag, so a
+    file that only the group or only others may run must read as executable in both places."""
+    root = write_tree(
+        tmp_path / "skill",
+        {f"mode-{mode:03o}.txt": (b"data\n", mode) for mode, _ in EXECUTE_MODES},
+    )
+    listing = list_tree(root)
+    manifest = tree_manifest(root)
+    expected = {f"mode-{mode:03o}.txt": executable for mode, executable in EXECUTE_MODES}
+    assert {member.rel: member.executable for member in listing.members} == expected
+    assert {file.rel: file.executable for file in manifest.files} == expected
+
+
 def test_members_are_sorted_by_the_bytes_of_their_names(tmp_path: Path) -> None:
     root = write_tree(
         tmp_path / "skill",
