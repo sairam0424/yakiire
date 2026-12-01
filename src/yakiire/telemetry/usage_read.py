@@ -102,7 +102,7 @@ def _missing_history(directory: Path, given: bool) -> str:
     if given:
         return (
             f"No transcripts directory at {shown}: the path you gave with --projects-dir "
-            "does not exist."
+            "is not a directory."
         )
     return (
         f"No session history at {shown} yet: Claude Code creates it with your first session. "
