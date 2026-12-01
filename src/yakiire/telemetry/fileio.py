@@ -17,6 +17,12 @@ from collections.abc import Iterator
 from typing import BinaryIO
 
 
+def is_directory(path: str | os.PathLike[str]) -> bool:
+    """True if `path` is a directory. A path the system cannot even look up (longer than it
+    allows, a loop of links, no permission to search a parent) is not one, instead of an error."""
+    return os.path.isdir(path)
+
+
 def read_small_regular_file(path: str | os.PathLike[str], cap: int) -> bytes:
     """The bytes of `path`, read through one non-blocking descriptor.
 

@@ -27,6 +27,7 @@ from typing import Annotated, Any
 import typer
 
 from yakiire.core.config import home_dir
+from yakiire.core.terminal import printable
 from yakiire.telemetry import (
     derive,
     fileio,
@@ -352,10 +353,10 @@ def _emitting(identity: dict[str, Any], spool_dir: Path) -> str:
         if folder.is_symlink():
             return f"NO ({folder.name} is a symlink: the hook refuses to write through one)"
     for folder in (spool_dir.parent.parent, spool_dir.parent, spool_dir):  # state, telemetry, spool
-        if folder.is_dir() and not os.access(folder, os.R_OK | os.X_OK):
+        if fileio.is_directory(folder) and not os.access(folder, os.R_OK | os.X_OK):
             # The hook opens each folder to reach the file inside it, which needs the read bit
             return f"NO ({folder} has no read permission: the hook cannot open it)"
-    if not (spool_dir.is_dir() and os.access(spool_dir, os.W_OK | os.X_OK)):
+    if not (fileio.is_directory(spool_dir) and os.access(spool_dir, os.W_OK | os.X_OK)):
         return f"NO (the spool directory {spool_dir} is missing or not writable)"
     today = spool_dir / spool.day_file_name(int(time.time() * 1000))
     try:
@@ -416,7 +417,7 @@ def status(home: HomeOption = None) -> None:
     root = _root(home)
     identity = _load_identity(root)
     spool_dir = root / "telemetry" / "spool"
-    files = sorted(spool_dir.glob("*.jsonl")) if spool_dir.is_dir() else []
+    files = sorted(spool_dir.glob("*.jsonl")) if fileio.is_directory(spool_dir) else []
     dropped = root / "telemetry" / "dropped.count"
     typer.echo(f"state directory   {root}")
     typer.echo(f"collection        {'ON' if identity.get('enabled') is True else 'OFF'}")
@@ -498,10 +499,13 @@ def top(
     agent     model-chosen calls that completed
     user      typed commands
     attempts  model-chosen calls that never completed (not in usage)
-    users     distinct people (from transcripts: 1 if typed or completed, 0 if attempt-only)
-    from      with --all: yours, project or the plugin name; - if the name is not among the
-              skills found (built-in, plugin command, switched off, removed, or a project
-              skill without --skills-dir)
+    users     distinct people (from transcripts: 1 if typed or completed,
+              0 if attempt-only)
+    from      with --all: yours, project or the plugin name; - for a name not
+              among the skills found: a built-in or plugin command, a plugin
+              skill typed by its bare name, a switched-off or removed skill, a
+              skill of a disabled plugin, or a project skill without
+              --skills-dir
     """
     _check_top_options(by, source, config_dir, show_all, skills_dirs, home, projects_dir)
     config = _config_dir(config_dir) if show_all or config_dir is not None else None
@@ -565,6 +569,13 @@ def top(
             err=True,
         )
     if found is not None and origins is not None and config is not None:
+        zero_rows = sum(1 for item in rows if not (item.usage or item.attempts))
+        if zero_rows:
+            typer.echo(
+                f"note: {zero_rows} row(s) have all zeros: not used under that name in the last "
+                f"{_days(days)}, which is not the same as never used",
+                err=True,
+            )
         inventory_report.notes(found, config)
         inventory_report.problem_notes(
             found, sorted(item.skill for item in ranked if item.skill not in origins)
@@ -615,12 +626,14 @@ def _config_dir(config_dir: Path | None) -> Path:
             err=True,
         )
         raise typer.Exit(2) from None
-    if not config.is_dir():
-        typer.echo(
-            f"No Claude config directory at {config}: pass --config-dir "
-            "(Claude Code keeps it in ~/.claude).",
-            err=True,
-        )
+    if not fileio.is_directory(config):
+        if config_dir is not None:
+            reason = "the path you gave with --config-dir is not a directory."
+        elif os.environ.get("CLAUDE_CONFIG_DIR"):
+            reason = "$CLAUDE_CONFIG_DIR points there: unset it or pass --config-dir."
+        else:
+            reason = "pass --config-dir (Claude Code keeps it in ~/.claude)."
+        typer.echo(f"No Claude config directory at {printable(str(config))}: {reason}", err=True)
         raise typer.Exit(2)
     return config
 

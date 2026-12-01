@@ -645,3 +645,8 @@ def test_no_zero_rows_are_added_when_every_name_is_already_there() -> None:
     items = [usage_item("alpha", agent=1)]
     assert derive.with_zero_rows(items, ["alpha"]) == items
     assert derive.with_zero_rows([], []) == []
+
+
+def test_a_tie_is_broken_by_the_plain_name_so_capitals_sort_first() -> None:
+    items = [usage_item("alpha", agent=1), usage_item("Beta", agent=1)]
+    assert names(derive.sort_usage(items, "agent")) == ["Beta", "alpha"]
