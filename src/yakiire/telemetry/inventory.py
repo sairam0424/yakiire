@@ -45,6 +45,9 @@ class Inventory:
     # False: nothing could be switched off, so every skill shows as available
     settings_readable: bool
     empty_project_dirs: tuple[str, ...] = ()  # directories passed in that held no skill folder
+    switched_off_skills: tuple[str, ...] = ()  # the names behind `switched_off`, sorted
+    plugins_registered: int = 0  # plugins in the registry, whatever their state
+    plugins_disabled: int = 0  # of those, the ones `enabledPlugins` turns off
 
 
 def default_config_dir(environ: Mapping[str, str] | None = None) -> Path:
@@ -72,31 +75,35 @@ def read_inventory(config_dir: Path, project_dirs: Sequence[Path] = ()) -> Inven
 
     plugin_skills, bad = _plugin_skills(config_dir)
     unreadable += bad
-    disabled = 0
+    disabled = disabled_plugins = 0
     for key, found in plugin_skills:
         if enabled.get(key, True):  # installed and not turned off: available
             candidates.extend(found)
         else:
             disabled += len(found)
+            disabled_plugins += 1
 
     available: list[Skill] = []
     seen: set[str] = set()
-    switched_off = 0
+    off_names: list[str] = []
     for skill in candidates:
         if skill.name in seen:
             continue
         seen.add(skill.name)
         if skill.name in off:
-            switched_off += 1
+            off_names.append(skill.name)
         else:
             available.append(skill)
     return Inventory(
         tuple(available),
-        switched_off,
+        len(off_names),
         disabled,
         unreadable,
         settings_readable,
         tuple(empty_project_dirs),
+        tuple(sorted(off_names)),
+        len(plugin_skills),
+        disabled_plugins,
     )
 
 

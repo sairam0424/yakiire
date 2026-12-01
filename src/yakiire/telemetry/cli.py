@@ -27,6 +27,7 @@ from typing import Annotated, Any
 import typer
 
 from yakiire.core.config import home_dir
+from yakiire.core.terminal import printable
 from yakiire.telemetry import derive, fileio, hook, inventory, privacy, spool, usage_read
 from yakiire.telemetry.usage_read import DAY_MS, Loaded, eval_note
 
@@ -438,9 +439,17 @@ def top(
             "stores nothing) or `spool` (events recorded by the opt-in hook collector)."
         ),
     ] = "transcripts",
+    config_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--config-dir",
+            help="Claude config directory; its projects folder is read "
+            "(default: $CLAUDE_CONFIG_DIR or ~/.claude).",
+        ),
+    ] = None,
     projects_dir: Annotated[
         Path | None,
-        typer.Option("--projects-dir", help="Transcripts directory (default: ~/.claude/projects)."),
+        typer.Option("--projects-dir", help="Transcripts directory (default: <config>/projects)."),
     ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
     home: SpoolHomeOption = None,
@@ -456,8 +465,10 @@ def top(
     """
     if by != "usage":
         raise typer.BadParameter("only --by usage exists in this build")
+    if config_dir is not None and source != "transcripts":
+        raise typer.BadParameter("--config-dir only applies to --source transcripts")
     since = int(time.time() * 1000) - days * DAY_MS
-    loaded = usage_read.load_usage(source, home, projects_dir, since)
+    loaded = usage_read.load_usage(source, home, projects_dir, since, config_dir)
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     invalid_names = sum(1 for item in ranked if item.skill.startswith(INVALID_NAME_PREFIX))
     left_out = derive.eval_excluded(loaded.rows, since_ms=since)
@@ -473,6 +484,7 @@ def top(
                     "eval_excluded": left_out,
                     **loaded.json_extra,
                     "skills_total": len(ranked),
+                    "truncated": len(report) < len(ranked),
                     "skills": [_as_dict(item) for item in report],
                 },
                 indent=2,
@@ -564,20 +576,21 @@ def unused(
     \b
     available  on disk, not switched off, not in a disabled plugin
     used       seen by name in the window (attempts count as seen)
-    never used available, and neither typed nor called by the model
+    never used available, and neither typed nor called by the model in the window
     """
     usage_read.check_source_options(source, home, projects_dir)
     config = _config_dir(config_dir)
     since = int(time.time() * 1000) - days * DAY_MS
-    if source == "transcripts" and projects_dir is None:
-        projects_dir = config / "projects"
-    loaded = usage_read.load_usage(source, home, projects_dir, since)
+    loaded = usage_read.load_usage(source, home, projects_dir, since, config)
     found = inventory.read_inventory(config, skills_dirs or [])
     ranked = derive.usage_by_skill(loaded.rows, since_ms=since)
     seen = {item.skill for item in ranked if item.usage or item.attempts}
     names = {skill.name for skill in found.available}
     never = sorted((s for s in found.available if s.name not in seen), key=_origin_order)
     outside = sorted(seen - names)
+    attempt_only = sorted(
+        item.skill for item in ranked if item.skill in names and not item.usage and item.attempts
+    )
     left_out = derive.eval_excluded(loaded.rows, since_ms=since)
     shown = never if show_all else never[:limit]
     if as_json:
@@ -590,14 +603,19 @@ def unused(
                     "used": len(names & seen),
                     "never_used": len(never),
                     "switched_off": found.switched_off,
+                    "switched_off_skills": list(found.switched_off_skills),
+                    "plugins_registered": found.plugins_registered,
+                    "plugins_disabled": found.plugins_disabled,
                     "disabled_plugin_skills": found.disabled_plugin_skills,
                     "unreadable": found.unreadable,
                     "settings_readable": found.settings_readable,
                     "skills_dirs_without_skills": list(found.empty_project_dirs),
                     "not_in_available": outside,
+                    "attempt_only": attempt_only,
                     "eval_excluded": left_out,
                     "unreadable_lines": loaded.unreadable_lines,
                     **loaded.json_extra,
+                    "truncated": len(shown) < len(never),
                     "unused": [{"skill": s.name, "origin": s.origin} for s in shown],
                 },
                 indent=2,
@@ -608,22 +626,42 @@ def unused(
         f"available     {len(found.available)}   ({found.switched_off} switched off and "
         f"{found.disabled_plugin_skills} from disabled plugins are not counted)"
     )
-    typer.echo(f"used          {len(names & seen)}   in the last {days} days")
-    typer.echo(f"never used    {len(never)}")
+    typer.echo(f"used          {len(names & seen)}   in the last {_days(days)}")
+    typer.echo(f"never used    {len(never)}   (not seen in the last {_days(days)})")
     typer.echo("")
     typer.echo(f"{'skill':<40} from")
     for skill in shown:
         typer.echo(f"{skill.name:<40} {skill.origin}")
     if len(shown) < len(never):
         typer.echo(f"(showing {len(shown)} of {len(never)}: --all lists every one)")
-    _unused_notes(loaded, found, outside, left_out)
+    _unused_notes(loaded, found, outside, left_out, config, attempt_only)
+
+
+def _days(count: int) -> str:
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+def _listed(names: list[str]) -> str:
+    return ", ".join(names[:12]) + (" ..." if len(names) > 12 else "")
 
 
 def _unused_notes(
-    loaded: Loaded, found: inventory.Inventory, outside: list[str], left_out: int
+    loaded: Loaded,
+    found: inventory.Inventory,
+    outside: list[str],
+    left_out: int,
+    config: Path,
+    attempt_only: list[str],
 ) -> None:
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
+    _inventory_notes(found, config)
+    if attempt_only:
+        typer.echo(
+            f"note: {len(attempt_only)} skill(s) counted as used were only attempted (the model "
+            f"called them but no result came back): {_listed(attempt_only)}",
+            err=True,
+        )
     eval_note(left_out)
     if loaded.unreadable_lines:
         typer.echo(
@@ -646,10 +684,39 @@ def _unused_notes(
             err=True,
         )
     if outside:
-        listed = ", ".join(outside[:12]) + (" ..." if len(outside) > 12 else "")
         typer.echo(
             f"note: {len(outside)} skill name(s) were used but are not among the available skills "
-            f"(built-in skills, plugin commands, or switched off): {listed}",
+            f"(built-in skills, plugin commands, or switched off): {_listed(outside)}",
+            err=True,
+        )
+
+
+def _inventory_notes(found: inventory.Inventory, config: Path) -> None:
+    """Which files the list of available skills came from, and what is known not to be read."""
+    shown = printable(str(config))
+    settings = config / "settings.json"
+    source = (
+        f"read from {shown}/settings.json" if settings.is_file() else f"no settings.json in {shown}"
+    )
+    typer.echo(
+        f"note: switched off: {found.switched_off} ({source}); plugins registered: "
+        f"{found.plugins_registered} ({found.plugins_disabled} disabled)",
+        err=True,
+    )
+    if not (found.available or found.switched_off or found.disabled_plugin_skills):
+        typer.echo(
+            f"note: no skills found under {shown}: check --config-dir or CLAUDE_CONFIG_DIR",
+            err=True,
+        )
+    try:
+        local = Path.cwd() / ".claude" / "settings.local.json"
+        project_settings = local.is_file()
+    except OSError:  # the working directory was removed
+        project_settings = False
+    if project_settings:
+        typer.echo(
+            "note: .claude/settings.local.json in this folder is not read: skills you switched "
+            "off there still count as available",
             err=True,
         )
 
