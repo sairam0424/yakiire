@@ -10,14 +10,16 @@ error.
 """
 
 import dataclasses
+import errno
 import hashlib
 import os
-from collections.abc import MutableMapping
+from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 from typing import Final, cast
 
 import pytest
 
+from tests.support.adversarial import fake_os
 from tests.support.trees import write_tree
 from yakiire.core.folderhash import folder_hash, tree_manifest
 from yakiire.security import tree
@@ -454,6 +456,82 @@ def test_a_root_that_cannot_be_listed_is_an_input_error(tmp_path: Path) -> None:
             list_tree(root)
     finally:
         root.chmod(0o755)
+
+
+@pytest.mark.skipif(is_root_user(), reason="root can examine the entries of any folder")
+def test_an_entry_that_cannot_be_examined_makes_the_listing_incomplete(tmp_path: Path) -> None:
+    """A folder that may be read but not searched (mode 444) shows the names of its entries and
+    refuses to say what they are. The scanner cannot tell a file from a link there, so those
+    names are reported and the tree is not called whole: a hidden entry must never read as a
+    complete, clean scan."""
+    root = write_tree(
+        tmp_path / "skill",
+        {"SKILL.md": b"x", "closed/a.md": b"y", "closed/b.md": b"z"},
+    )
+    (root / "closed").chmod(0o444)
+    try:
+        listing = list_tree(root)
+    finally:
+        (root / "closed").chmod(0o755)
+    assert [member.rel for member in listing.members] == ["SKILL.md"]
+    assert listing.unlistable == ("closed/a.md", "closed/b.md")
+    assert listing.reasons == ("unlistable",)
+
+
+class UnexaminableEntry:
+    """A directory entry whose `lstat` is refused, as when it vanishes or its folder cannot be
+    searched between the folder being read and the entry being looked at."""
+
+    def __init__(self, entry: os.DirEntry[str]) -> None:
+        self.name = entry.name
+        self.path = entry.path
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), self.path)
+
+
+class ScanWithRefusedEntries:
+    """The entries of one folder, those called `refused` swapped for unexaminable ones, in the
+    shape `os.scandir` has for the walk: a context manager that can be iterated."""
+
+    def __init__(self, entries: list[os.DirEntry[str]], refused: frozenset[str]) -> None:
+        self._entries = entries
+        self._refused = refused
+
+    def __enter__(self) -> "ScanWithRefusedEntries":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    def __iter__(self) -> Iterator[object]:
+        for entry in self._entries:
+            yield UnexaminableEntry(entry) if entry.name in self._refused else entry
+
+
+def test_an_entry_whose_lstat_fails_is_recorded_whatever_the_user_and_the_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same refusal as above, injected at the operating system, so that it runs for root and
+    on file systems that ignore modes too. The entry is a name to report, never a member, and the
+    rest of the folder and of the tree is still listed."""
+    root = write_tree(
+        tmp_path / "skill",
+        {"SKILL.md": b"x", "sub/broken.md": b"y", "sub/fine.md": b"z", "broken.md": b"w"},
+    )
+    real_scandir = os.scandir
+
+    def scandir(path: str) -> ScanWithRefusedEntries:
+        with real_scandir(path) as scan:
+            return ScanWithRefusedEntries(list(scan), frozenset({"broken.md"}))
+
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    listing = list_tree(root)
+    assert [member.rel for member in listing.members] == ["SKILL.md", "sub/fine.md"]
+    assert listing.unlistable == ("broken.md", "sub/broken.md")
+    assert listing.reasons == ("unlistable",)
+    assert listing.symlinks == ()
+    assert listing.special == ()
 
 
 # --- caps -----------------------------------------------------------------------------------------
