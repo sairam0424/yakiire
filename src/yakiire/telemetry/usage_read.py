@@ -85,9 +85,16 @@ def with_safe_skill(row: dict[str, object]) -> dict[str, object]:
     return row if safe == skill else {**row, "skill": safe}
 
 
-def _date(ms: int) -> str:
-    """The UTC date of a time in epoch milliseconds (a window can reach back before 1970)."""
-    return format_utc_ms(max(ms, 0))[:10]
+LAST_MS = 253_402_300_799_999  # 9999-12-31T23:59:59.999Z, the last time a datetime can show
+
+
+def date_of(ms: int) -> str:
+    """The UTC date of a time in epoch milliseconds, kept between 1970 and the year 9999.
+
+    A window can reach back before 1970 (a huge `--days`), and a file can claim a modification
+    time far in the future; neither may stop a note from being printed.
+    """
+    return format_utc_ms(min(max(ms, 0), LAST_MS))[:10]
 
 
 def _missing_history(directory: Path, given: bool) -> str:
@@ -103,6 +110,14 @@ def _missing_history(directory: Path, given: bool) -> str:
     )
 
 
+def _below(path: str, directory: Path) -> str:
+    """`path` relative to the sessions folder, so a note does not print the home directory."""
+    try:
+        return str(Path(path).relative_to(directory))
+    except ValueError:
+        return path
+
+
 def _transcript_notes(
     result: transcripts.TranscriptRead, directory: Path, since_ms: int
 ) -> list[str]:
@@ -115,7 +130,7 @@ def _transcript_notes(
     if result.problem_paths:
         total = result.unreadable_files + result.unreadable_directories
         more = total - len(result.problem_paths)
-        listed = "; ".join(printable(path) for path in result.problem_paths)
+        listed = "; ".join(printable(_below(path, directory)) for path in result.problem_paths)
         notes.append(
             f"could not open or list: {listed}" + (f" and {more} more" if more > 0 else "")
         )
@@ -142,8 +157,8 @@ def _transcript_notes(
         notes.append("no session file was written in this window, so this says nothing about use")
     if oldest is not None and oldest > since_ms + DAY_MS:
         notes.append(
-            f"the oldest session file was last written {_date(oldest)}, after this window starts "
-            f"({_date(since_ms)}): earlier use may not be recorded (Claude Code deletes old "
+            f"the oldest session file was last written {date_of(oldest)}, after this window starts "
+            f"({date_of(since_ms)}): earlier use may not be recorded (Claude Code deletes old "
             "sessions)"
         )
     return notes
@@ -186,7 +201,7 @@ def load_transcripts(
             "unreadable_directories": result.unreadable_directories,
             "symlinks_skipped": result.symlinks_skipped,
             "special_skipped": result.special_skipped,
-            "oldest_session_file": None if oldest is None else _date(oldest),
+            "oldest_session_file": None if oldest is None else date_of(oldest),
         },
         tuple(_transcript_notes(result, directory, since_ms)),
     )

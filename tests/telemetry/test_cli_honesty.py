@@ -155,11 +155,13 @@ def test_top_reads_the_projects_folder_of_a_config_dir(tmp_path: Path) -> None:
 
 def test_top_prefers_an_explicit_projects_dir_over_the_config_dir(tmp_path: Path) -> None:
     config, _ = _setup(tmp_path)
-    other = _history(tmp_path / "other")
-    write_transcript(other / "p", "x.jsonl", _stamped([assistant_skill("zeta", "z", 1)]))
-    assert "alpha" in invoke("top", "--config-dir", str(config)).stdout
-    chosen = invoke("top", "--config-dir", str(config), "--projects-dir", str(other))
-    assert "alpha" in chosen.stdout
+    other = tmp_path / "other"
+    rows = [assistant_skill("zeta", "z", 1), skill_result("z", 2)]
+    write_transcript(other / "p", "x.jsonl", _stamped(rows))
+    from_config = invoke("top", "--config-dir", str(config)).stdout
+    assert "alpha" in from_config and "zeta" not in from_config
+    chosen = invoke("top", "--config-dir", str(config), "--projects-dir", str(other)).stdout
+    assert "zeta" in chosen and "alpha" not in chosen
 
 
 def test_top_refuses_a_config_dir_for_the_spool(tmp_path: Path) -> None:
@@ -242,6 +244,8 @@ def test_a_file_that_could_not_be_opened_is_named_with_hostile_characters_escape
         locked.chmod(0o600)
     assert "1 transcript file(s) could not be opened" in output
     assert "project-b" in output and "\x1b" not in output and "\\x1b" in output
+    named = next(line for line in output.splitlines() if "could not open or list" in line)
+    assert str(config) not in named  # relative to the sessions folder: no home directory
 
 
 # --- how far back the history goes ----------------------------------------------------------------
@@ -285,10 +289,10 @@ def test_unused_says_which_settings_file_and_how_many_plugins_it_read(tmp_path: 
     output = _unused(config).output.replace("\n", " ")
     assert f"{config}/settings.json" in output
     assert "switched off: 1" in output
-    assert "plugins registered: 2 (1 disabled)" in output
+    assert "plugins read: 2 (1 disabled)" in output
     payload = _json(_unused(config, "--json"))
     assert payload["switched_off_skills"] == ["switched"]
-    assert (payload["plugins_registered"], payload["plugins_disabled"]) == (2, 1)
+    assert (payload["plugins_read"], payload["plugins_disabled"]) == (2, 1)
 
 
 def test_unused_says_when_there_is_no_settings_file(tmp_path: Path) -> None:
@@ -370,3 +374,40 @@ def test_when_every_file_is_unreadable_the_empty_window_note_is_not_said(tmp_pat
         locked.chmod(0o600)
     assert "1 transcript file(s) could not be opened" in output
     assert "no session file" not in output and "nothing can be counted" not in output
+
+
+# --- edges found in review -------------------------------------------------------------
+
+
+def test_a_registry_entry_that_cannot_be_used_is_not_counted_as_a_plugin_read(
+    tmp_path: Path,
+) -> None:
+    config, _ = _setup(tmp_path)
+    registry = config / "plugins" / "installed_plugins.json"
+    loaded = json.loads(registry.read_text())
+    loaded["plugins"]["broken@m"] = [{"version": "1"}]  # no installPath
+    registry.write_text(json.dumps(loaded))
+    assert "plugins read: 2 (1 disabled)" in _unused(config).output
+    payload = _json(_unused(config, "--json"))
+    assert payload["plugins_read"] == 2 and payload["unreadable"] == 1
+
+
+def test_a_settings_file_that_cannot_be_parsed_is_not_reported_as_read(tmp_path: Path) -> None:
+    config, _ = _setup(tmp_path)
+    (config / "settings.json").write_text("{this is not json")
+    output = _unused(config).output.replace("\n", " ")
+    assert "settings.json could not be read" in output
+    assert "read from" not in output and "could not be read" in output
+
+
+@pytest.mark.parametrize("ms", [253_402_300_800_000, 10**18, 10**30])
+def test_a_far_future_file_time_does_not_break_the_date(ms: int) -> None:
+    from yakiire.telemetry import usage_read
+
+    assert usage_read.date_of(ms) == "9999-12-31"
+
+
+def test_a_negative_time_reads_as_the_epoch() -> None:
+    from yakiire.telemetry import usage_read
+
+    assert usage_read.date_of(-5_000) == "1970-01-01"
