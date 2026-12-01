@@ -462,3 +462,11 @@ def test_a_plugin_key_that_cannot_be_a_name_is_refused(tmp_path: Path) -> None:
 
 def test_an_empty_claude_config_dir_falls_back_to_the_default() -> None:
     assert inventory.default_config_dir({"CLAUDE_CONFIG_DIR": ""}) == Path.home() / ".claude"
+
+
+def test_listed_names_stop_at_twelve_and_say_there_are_more() -> None:
+    from yakiire.telemetry import inventory_report
+
+    twelve = [f"s{n:02d}" for n in range(12)]
+    assert inventory_report.listed(twelve) == ", ".join(twelve)
+    assert inventory_report.listed([*twelve, "s12"]) == ", ".join(twelve) + " ..."

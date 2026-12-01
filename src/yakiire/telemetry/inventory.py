@@ -155,7 +155,7 @@ def _skills_in(directory: Path, origin: str, prefix: str) -> tuple[list[Skill], 
             is_skill = False
         if not is_skill:
             continue
-        if privacy.is_valid_name(entry.name):
+        if ":" not in entry.name and privacy.is_valid_name(prefix + entry.name):
             found.append(Skill(prefix + entry.name, origin))
         else:
             unusable += 1  # a folder name that cannot be a skill name can never be matched

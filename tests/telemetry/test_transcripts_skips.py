@@ -125,3 +125,8 @@ def test_a_symlinked_session_file_does_not_set_the_oldest_session(tmp_path: Path
     projects.mkdir()
     (projects / "link.jsonl").symlink_to(real)
     assert transcripts.read_transcripts(projects).oldest_session_ms is None
+
+
+def test_a_path_longer_than_the_system_allows_reads_as_an_empty_history() -> None:
+    result = transcripts.read_transcripts(Path("/tmp/" + "x" * 5000))
+    assert result.rows == () and result.files_read == 0 and result.oldest_session_ms is None

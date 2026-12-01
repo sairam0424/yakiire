@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from yakiire.core.clock import parse_utc
-from yakiire.telemetry import inventory, privacy
+from yakiire.telemetry import fileio, inventory, privacy
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 LOOKAHEAD_ROWS = 3  # measured: 200 of 204 expansions are the next row, 2 more two rows on
@@ -206,7 +206,7 @@ def _candidate_files(root: Path, since_ms: int | None) -> _Listing:
     Every regular session file sets the oldest modification time, read or not: a file older than
     the window is not opened, but it still shows how far back the history goes.
     """
-    if not root.is_dir():
+    if not fileio.is_directory(root):
         return _Listing([], 0, 0)
     found: list[str] = []
     problems: list[str] = []

@@ -5,7 +5,9 @@ behaviour. Every test points CLAUDE_CONFIG_DIR and HOME at nothing, so none can 
 ~/.claude, and every `--all` test names its config directory.
 """
 
+import inspect
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -651,3 +653,234 @@ def test_the_help_lists_the_new_options_and_keeps_the_old_words() -> None:
         assert word in shown, word
     assert "[default: transcripts]" in shown and "20, or every row with --all" in shown
     assert "always 1" not in shown and "experimental" not in shown
+
+
+# --- E: what the review and the testers found --------------------------------------------------
+
+LONG_PATH = "/tmp/" + "x" * 5000
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["unused", "--config-dir", LONG_PATH],
+        ["top", "--projects-dir", LONG_PATH],
+        ["top", "--config-dir", LONG_PATH],
+        ["top", "--all", "--config-dir", LONG_PATH],
+        ["top", "--source", "spool", "--home", LONG_PATH],
+        ["unused", "--source", "spool", "--home", LONG_PATH],
+    ],
+)
+def test_a_path_longer_than_the_system_allows_is_a_usage_error_not_a_traceback(
+    args: list[str],
+) -> None:
+    result = invoke(*args)
+    assert result.exit_code == 2, result.output
+    assert not isinstance(result.exception, OSError)
+    assert result.stdout == ""
+
+
+def test_the_config_directory_message_says_where_the_path_came_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "missing"
+    given = invoke("top", "--all", "--config-dir", str(missing))
+    assert "the path you gave with --config-dir" in flat(given.output)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(missing))
+    from_env = invoke("top", "--all")
+    assert "$CLAUDE_CONFIG_DIR" in from_env.output and "unset it or pass --config-dir" in flat(
+        from_env.output
+    )
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    by_default = invoke("top", "--all")
+    assert (
+        "pass --config-dir" in by_default.output and "$CLAUDE_CONFIG_DIR" not in by_default.output
+    )
+
+
+def test_the_config_directory_message_escapes_control_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "bad\x07\rFAKE"))
+    result = invoke("top", "--all")
+    assert result.exit_code == 2
+    assert "\x07" not in result.stderr and "\r" not in result.stderr
+    assert "bad\\x07\\rFAKE" in result.stderr
+
+
+def test_a_plain_top_with_a_missing_config_directory_says_so_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "missing"))
+    result = invoke("top")
+    assert result.exit_code == 2
+    assert "No Claude config directory" in result.output and "first session" not in result.output
+
+
+def test_all_says_what_a_zero_row_means_on_stderr_only(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    result = top_all(config, "--days", "1")
+    assert "2 row(s) have all zeros" in result.stderr
+    assert "last 1 day" in result.stderr and "not the same as never used" in result.stderr
+    assert "zeros" not in result.stdout
+    assert "zeros" not in top_all(config, "--json").stderr
+    busy = make_config(tmp_path / "busy", user_skills=["alpha"])
+    history(busy / "projects", chosen={"alpha": 1})
+    assert "all zeros" not in top_all(busy).stderr
+
+
+def test_a_colon_in_a_skill_folder_or_a_plugin_name_cannot_pass_for_a_plugin_skill(
+    tmp_path: Path,
+) -> None:
+    config = make_config(
+        tmp_path / "cfg",
+        user_skills=["alpha", "team-tools:review", "invalid:0123456789ab"],
+        plugins={"a:b@m": {"skills": ["c"], "enabled": True}},
+    )
+    history(config / "projects", chosen={"alpha": 1})
+    payload = json.loads(top_all(config, "--json").stdout)
+    assert [row["skill"] for row in payload["skills"]] == ["alpha"]
+    assert payload["unreadable"] == 3
+
+
+def test_a_real_plugin_skill_is_not_shadowed_by_a_folder_with_a_colon(tmp_path: Path) -> None:
+    config = make_config(
+        tmp_path / "cfg",
+        user_skills=["team-tools:review"],
+        plugins={"team-tools@m": {"skills": ["review"], "enabled": True}},
+    )
+    history(config / "projects", typed_counts={"team-tools:review": 1})
+    rows = skills(top_all(config, "--json"))
+    assert [(row["skill"], row["origin"]) for row in rows] == [("team-tools:review", "team-tools")]
+
+
+def test_the_help_text_of_top_wraps_cleanly_at_eighty_columns() -> None:
+    from yakiire.telemetry import cli
+
+    docstring = inspect.getdoc(cli.top) or ""  # the same text on every Python version
+    legend = docstring.splitlines()[1:]  # the first line is a sentence the help re-wraps
+    assert max(len(line) for line in legend) <= 76
+    assert "bare name" in flat(invoke("top", "--help").output)
+
+
+# --- F: gaps the independent mutation testing found -----------------------------------------------
+
+
+def test_limit_applies_after_sorting_by_the_chosen_column(tmp_path: Path) -> None:
+    projects = ranking_history(tmp_path / "projects")
+    base = ("top", "--projects-dir", str(projects))
+    assert order(invoke(*base, "--by", "user", "--limit", "1")) == ["gamma"]
+    assert order(invoke(*base, "--by", "agent", "--limit", "2")) == ["alpha", "beta"]
+    assert order(invoke(*base, "--limit", "1")) == ["alpha"]
+
+
+def test_all_finds_the_config_directory_from_the_environment_and_from_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = catalog(tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    from_env = invoke("top", "--all")
+    assert from_env.stdout.splitlines()[0].endswith(" from")
+    assert [row[0] for row in table(from_env.stdout)[1:]] == [
+        "alpha",
+        "loop",
+        "beta",
+        "gamma",
+        "live:one",
+    ]
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    home = tmp_path / "home"
+    make_config(home / ".claude", user_skills=["solo"])
+    (home / ".claude" / "projects").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    from_home = invoke("top", "--all")
+    assert [row[0] for row in table(from_home.stdout)[1:] if len(row) == 7] == ["solo"]
+
+
+def _spool_with_trouble(home: Path) -> None:
+    invoke("init", "--home", str(home))
+    folder = home / "telemetry" / "spool"
+    rows = [
+        {**_spool_row("alpha"), "is_eval": True},
+        _spool_row("bad name"),
+        _spool_row("beta"),
+    ]
+    text = "".join(json.dumps(row) + "\n" for row in rows) + '{"event": "skill.user_typed" broken\n'
+    (folder / "20261126.jsonl").write_text(text)
+
+
+def test_all_keeps_the_honesty_notes_and_counters_of_plain_top(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha", "beta"])
+    home = tmp_path / "state"
+    _spool_with_trouble(home)
+    args = ["top", "--all", "--source", "spool", "--home", str(home), "--config-dir", str(config)]
+    stderr = invoke(*args).stderr
+    assert "eval-tagged event(s) were left out" in stderr
+    assert "line(s) could not be read" in stderr and "were not valid names" in stderr
+    payload = json.loads(invoke(*args, "--json").stdout)
+    assert payload["eval_excluded"] == 1 and payload["invalid_name_skills"] == 1
+    assert payload["unreadable_lines"] == 1
+
+
+def test_all_says_when_no_session_file_was_written_in_the_window(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    old = history(config / "projects", chosen={"alpha": 1}) / "project" / "s.jsonl"
+    long_ago = time.time() - 40 * 86_400
+    os.utime(old, (long_ago, long_ago))
+    assert "no session file was written in this window" in top_all(config, "--days", "7").stderr
+
+
+def test_all_lists_a_name_that_was_only_attempted_and_is_not_available(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "cfg", user_skills=["alpha"])
+    history(config / "projects", attempted=("ghost",))
+    result = top_all(config)
+    assert "ghost" in result.stdout
+    assert "not among the available skills" in result.stderr and "ghost" in result.stderr
+
+
+def test_the_default_rows_keep_their_exact_spacing(tmp_path: Path) -> None:
+    projects = sample_history(tmp_path / "projects")
+    lines = invoke("top", "--projects-dir", str(projects)).stdout.splitlines()
+    assert lines[1:] == [
+        "alpha-report                          6      5     1         0      1",
+        "release-notes                         6      0     6         0      1",
+        "team-tools:review                     3      3     0         0      1",
+        "loop                                  2      0     2         0      1",
+        "beta-notes                            0      0     0         1      0",
+    ]
+
+
+def test_all_rows_add_exactly_one_space_and_the_origin(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    lines = top_all(config).stdout.splitlines()
+    assert lines[1] == "alpha                                 1      1     0         0      1 yours"
+    assert lines[2] == "loop                                  1      0     1         0      1 -"
+    assert lines[5] == "live:one                              0      0     0         0      0 live"
+
+
+def test_the_notes_say_which_settings_file_was_read_and_json_prints_no_notes(
+    tmp_path: Path,
+) -> None:
+    config = catalog(tmp_path)
+    assert f"read from {config}/settings.json" in top_all(config).stderr
+    assert "note:" not in top_all(config, "--json").stderr
+
+
+def test_a_config_directory_name_with_control_characters_is_escaped_in_the_notes(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path / "bad\x1b[31mcfg", user_skills=["alpha"])
+    history(config / "projects", chosen={"alpha": 1})
+    for args in (["top", "--all"], ["unused"]):
+        result = invoke(*args, "--config-dir", str(config))
+        assert result.exit_code == 0, result.output
+        assert "\x1b" not in result.stderr
+        note = next(line for line in result.stderr.splitlines() if "switched off:" in line)
+        assert "bad\\x1b[31mcfg" in note  # the note itself, not only the scanning line
+
+
+def test_all_names_an_unreadable_settings_file_in_a_note(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    (config / "settings.json").write_text("{not json")
+    stderr = top_all(config).stderr
+    assert "settings.json could not be read: nothing is treated as switched off" in stderr

@@ -12,7 +12,7 @@ import typer
 from yakiire.core.clock import format_utc_ms
 from yakiire.core.config import home_dir
 from yakiire.core.terminal import printable
-from yakiire.telemetry import derive, privacy, transcripts
+from yakiire.telemetry import derive, fileio, privacy, transcripts
 
 DAY_MS = 86_400_000
 USAGE_SOURCES = ("spool", "transcripts")
@@ -47,7 +47,7 @@ def collection_started(
 
 def load_spool(root: Path, since_ms: int) -> Loaded:
     spool_dir = root / "telemetry" / "spool"
-    if not spool_dir.is_dir():
+    if not fileio.is_directory(spool_dir):
         typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir, since_ms=since_ms)
@@ -99,6 +99,12 @@ def date_of(ms: int) -> str:
 
 def _missing_history(directory: Path, given: bool) -> str:
     shown = printable(str(directory))
+    config = directory.parent
+    if not given and not fileio.is_directory(config):
+        return (
+            f"No Claude config directory at {printable(str(config))}: set CLAUDE_CONFIG_DIR, or "
+            "pass --config-dir or --projects-dir (Claude Code keeps it in ~/.claude)."
+        )
     if given:
         return (
             f"No transcripts directory at {shown}: the path you gave with --projects-dir "
@@ -183,7 +189,7 @@ def load_transcripts(
             err=True,
         )
         raise typer.Exit(2) from None
-    if not directory.is_dir():
+    if not fileio.is_directory(directory):
         typer.echo(_missing_history(directory, projects_dir is not None), err=True)
         raise typer.Exit(2)
     typer.echo(
