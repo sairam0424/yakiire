@@ -3,8 +3,8 @@
 Each digest below is the first 12 hex characters of the sha256 of one pattern string. They were
 obtained by executing the spec's own code block (plan, REGEX DIGESTS), not by reading the source
 of the module under test, so a transcription slip, a lost escape or a changed quantifier changes
-a digest and fails here. The pattern strings are split over several source lines (ruff's column
-limit and no noqa); the split is invisible to the digests because adjacent literals concatenate.
+a digest and fails here. The pattern strings are split over several source lines to respect
+ruff's column limit; the split is invisible to the digests because adjacent literals concatenate.
 """
 
 import hashlib
