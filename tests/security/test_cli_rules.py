@@ -201,6 +201,17 @@ def test_the_look_alike_of_an_id_letter_is_not_folded_to_a_rule() -> None:
     assert result.exit_code == 2
 
 
+@pytest.mark.parametrize(
+    "option", ["--record", "--output", "--skillspector", "--baseline", "--tier"]
+)
+def test_no_command_of_the_scan_group_offers_a_writing_or_policy_option(option: str) -> None:
+    """Decision D7 and O13: `scan` only reads, and has no baseline or tier in this wave."""
+    for args in (["scan", "rules", option, "x"], ["scan", "explain", "SCAN-NET-001", option, "x"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 2, args
+        assert result.stdout == ""
+
+
 def test_scan_explain_without_a_rule_is_a_usage_error() -> None:
     assert runner.invoke(app, ["scan", "explain"]).exit_code == 2
 
