@@ -4,6 +4,7 @@ Each loader returns the rows plus what the reader must be told about how they we
 stderr, counters in `--json`). Nothing here writes anything.
 """
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,7 +49,8 @@ def collection_started(
 def load_spool(root: Path, since_ms: int) -> Loaded:
     spool_dir = root / "telemetry" / "spool"
     if not fileio.is_directory(spool_dir):
-        typer.echo(f"No spool at {spool_dir}: run `yakiire telemetry init`.", err=True)
+        shown = printable(str(spool_dir))
+        typer.echo(f"No spool at {shown}: run `yakiire telemetry init`.", err=True)
         raise typer.Exit(2)
     spooled = derive.read_spool(spool_dir, since_ms=since_ms)
     earlier_data = bool(spooled.skipped_old_files or spooled.unreadable_files or spooled.capped)
@@ -101,10 +103,17 @@ def _missing_history(directory: Path, given: bool) -> str:
     shown = printable(str(directory))
     config = directory.parent
     if not given and not fileio.is_directory(config):
-        return (
-            f"No Claude config directory at {printable(str(config))}: set CLAUDE_CONFIG_DIR, or "
-            "pass --config-dir or --projects-dir (Claude Code keeps it in ~/.claude)."
-        )
+        shown_config = printable(str(config))
+        if os.environ.get("CLAUDE_CONFIG_DIR"):
+            how = (
+                "$CLAUDE_CONFIG_DIR points there: unset it, or pass --config-dir or --projects-dir."
+            )
+        else:
+            how = (
+                "set CLAUDE_CONFIG_DIR, or pass --config-dir or --projects-dir "
+                "(Claude Code keeps it in ~/.claude)."
+            )
+        return f"No Claude config directory at {shown_config}: {how}"
     if given:
         return (
             f"No transcripts directory at {shown}: the path you gave with --projects-dir "
