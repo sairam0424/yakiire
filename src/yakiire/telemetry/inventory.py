@@ -195,7 +195,7 @@ def _plugin_skills(config_dir: Path) -> tuple[list[tuple[str, list[Skill]]], int
         merged: dict[str, Skill] = {}
         present = flagged = 0
         for install in installs:
-            present += _is_directory(install)
+            present += fileio.is_directory(install)
             found, bad = _skills_in(Path(install) / "skills", plugin, plugin + ":")
             flagged += bad
             for skill in found:
@@ -205,10 +205,3 @@ def _plugin_skills(config_dir: Path) -> tuple[list[tuple[str, list[Skill]]], int
             unreadable += 1  # every recorded install directory is gone
         result.append((key, list(merged.values())))
     return result, unreadable
-
-
-def _is_directory(path: str) -> bool:
-    try:
-        return os.path.isdir(path)
-    except ValueError:  # a NUL byte in the path
-        return False

@@ -411,7 +411,7 @@ def test_all_lists_every_available_skill_with_zero_counts(tmp_path: Path) -> Non
     config = catalog(tmp_path)
     result = top_all(config)
     assert result.exit_code == 0, result.output
-    rows = table(result.stdout)
+    rows = [row for row in table(result.stdout) if len(row) == 7]
     assert rows[0] == [*HEADER.split(), "from"]
     assert [row[0] for row in rows[1:]] == ["alpha", "loop", "beta", "gamma", "live:one"]
     assert all(len(row) == 7 for row in rows[1:])
@@ -477,7 +477,7 @@ def test_all_text_has_a_from_column_and_its_notes_on_stderr(tmp_path: Path) -> N
     assert "note:" not in result.stdout
     assert "switched off: 1" in result.stderr
     assert "are not among the available skills" in result.stderr and "loop" in result.stderr
-    first_six = [row[:6] for row in table(result.stdout)[1:]]
+    first_six = [row[:6] for row in table(result.stdout)[1:] if len(row) == 7]
     plain = table(invoke("top", "--projects-dir", str(config / "projects")).stdout)[1:]
     assert [row for row in first_six if row[0] in {p[0] for p in plain}] == plain
 
@@ -717,12 +717,11 @@ def test_a_plain_top_with_a_missing_config_directory_says_so_first(
     assert "No Claude config directory" in result.output and "first session" not in result.output
 
 
-def test_all_says_what_a_zero_row_means_on_stderr_only(tmp_path: Path) -> None:
+def test_all_says_what_a_zero_row_means_on_stderr_and_in_the_table(tmp_path: Path) -> None:
     config = catalog(tmp_path)
     result = top_all(config, "--days", "1")
-    assert "2 row(s) have all zeros" in result.stderr
-    assert "last 1 day" in result.stderr and "not the same as never used" in result.stderr
-    assert "zeros" not in result.stdout
+    assert "2 of 5 row(s) have all zeros" in result.stderr
+    assert "last 1 day, which is not the same as never used" in result.stderr
     assert "zeros" not in top_all(config, "--json").stderr
     busy = make_config(tmp_path / "busy", user_skills=["alpha"])
     history(busy / "projects", chosen={"alpha": 1})
@@ -781,7 +780,7 @@ def test_all_finds_the_config_directory_from_the_environment_and_from_home(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     from_env = invoke("top", "--all")
     assert from_env.stdout.splitlines()[0].endswith(" from")
-    assert [row[0] for row in table(from_env.stdout)[1:]] == [
+    assert [row[0] for row in table(from_env.stdout)[1:] if len(row) == 7] == [
         "alpha",
         "loop",
         "beta",
@@ -884,3 +883,57 @@ def test_all_names_an_unreadable_settings_file_in_a_note(tmp_path: Path) -> None
     (config / "settings.json").write_text("{not json")
     stderr = top_all(config).stderr
     assert "settings.json could not be read: nothing is treated as switched off" in stderr
+
+
+def test_all_ends_the_table_with_a_line_saying_a_zero_is_not_never(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    lines = top_all(config, "--days", "1").stdout.splitlines()
+    assert lines[-1] == (
+        "(rows with all zeros: not used under that name in the last 1 day; "
+        "not proof a skill is never used)"
+    )
+    assert "last 28 days" in top_all(config).stdout.splitlines()[-1]
+
+
+def test_the_zero_line_is_absent_when_no_shown_row_is_all_zero(tmp_path: Path) -> None:
+    config = catalog(tmp_path)
+    assert "all zeros" not in top_all(config, "--limit", "2").stdout  # alpha and loop only
+    assert "all zeros" not in top_all(config, "--json").stdout
+    busy = make_config(tmp_path / "busy", user_skills=["alpha"])
+    history(busy / "projects", chosen={"alpha": 1})
+    assert "all zeros" not in top_all(busy).stdout
+
+
+def test_a_plain_top_names_the_environment_variable_when_it_is_the_one_that_is_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "missing"))
+    assert "$CLAUDE_CONFIG_DIR points there" in invoke("top").output
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert "set CLAUDE_CONFIG_DIR" in invoke("top").output
+
+
+def test_the_spool_message_escapes_a_state_directory_name(tmp_path: Path) -> None:
+    result = invoke("top", "--source", "spool", "--home", str(tmp_path / "bad\x1b]0;PWNED\x07dir"))
+    assert result.exit_code == 2
+    assert "\x1b" not in result.stderr and "\x07" not in result.stderr
+    assert "bad\\x1b]0;PWNED\\x07dir" in result.stderr
+
+
+@pytest.mark.parametrize("where", ["skills-dir", "plugin-skill"])
+def test_a_colon_in_a_project_or_plugin_skill_folder_is_not_listed(
+    tmp_path: Path, where: str
+) -> None:
+    config = make_config(
+        tmp_path / "cfg",
+        user_skills=["alpha"],
+        plugins={"p@m": {"skills": ["ok", "bad:name"], "enabled": True}},
+    )
+    history(config / "projects", chosen={"alpha": 1})
+    project = tmp_path / "project-skills"
+    skill_folder(project, "fine")
+    skill_folder(project, "team:review")
+    extra = ["--skills-dir", str(project)] if where == "skills-dir" else []
+    names = [row["skill"] for row in skills(top_all(config, *extra, "--json"))]
+    assert "team:review" not in names and "p:bad:name" not in names
+    assert "p:ok" in names and ("fine" in names) == (where == "skills-dir")

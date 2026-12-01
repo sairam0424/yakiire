@@ -553,6 +553,11 @@ def top(
                 "files need none: run `yakiire telemetry top` without --source spool",
                 err=True,
             )
+    if origins is not None and any(not (item.usage or item.attempts) for item in report):
+        typer.echo(
+            f"(rows with all zeros: not used under that name in the last {_days(days)}; "
+            "not proof a skill is never used)"
+        )
     if len(report) < len(rows):
         typer.echo(f"(showing {len(report)} of {len(rows)}: --limit N shows more)", err=True)
     for note in loaded.notes:
@@ -572,8 +577,8 @@ def top(
         zero_rows = sum(1 for item in rows if not (item.usage or item.attempts))
         if zero_rows:
             typer.echo(
-                f"note: {zero_rows} row(s) have all zeros: not used under that name in the last "
-                f"{_days(days)}, which is not the same as never used",
+                f"note: {zero_rows} of {len(rows)} row(s) have all zeros: not used under that "
+                f"name in the last {_days(days)}, which is not the same as never used",
                 err=True,
             )
         inventory_report.notes(found, config)
