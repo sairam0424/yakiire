@@ -27,8 +27,16 @@ from typing import Annotated, Any
 import typer
 
 from yakiire.core.config import home_dir
-from yakiire.core.terminal import printable
-from yakiire.telemetry import derive, fileio, hook, inventory, privacy, spool, usage_read
+from yakiire.telemetry import (
+    derive,
+    fileio,
+    hook,
+    inventory,
+    inventory_report,
+    privacy,
+    spool,
+    usage_read,
+)
 from yakiire.telemetry.usage_read import DAY_MS, Loaded, eval_note
 
 _with_safe_skill = usage_read.with_safe_skill  # the tests reach it by this name
@@ -604,14 +612,7 @@ def unused(
                     "available": len(found.available),
                     "used": len(names & seen),
                     "never_used": len(never),
-                    "switched_off": found.switched_off,
-                    "switched_off_skills": list(found.switched_off_skills),
-                    "plugins_read": found.plugins_read,
-                    "plugins_disabled": found.plugins_disabled,
-                    "disabled_plugin_skills": found.disabled_plugin_skills,
-                    "unreadable": found.unreadable,
-                    "settings_readable": found.settings_readable,
-                    "skills_dirs_without_skills": list(found.empty_project_dirs),
+                    **inventory_report.json_fields(found),
                     "not_in_available": outside,
                     "attempt_only": attempt_only,
                     "eval_excluded": left_out,
@@ -643,10 +644,6 @@ def _days(count: int) -> str:
     return f"{count} day" if count == 1 else f"{count} days"
 
 
-def _listed(names: list[str]) -> str:
-    return ", ".join(names[:12]) + (" ..." if len(names) > 12 else "")
-
-
 def _unused_notes(
     loaded: Loaded,
     found: inventory.Inventory,
@@ -657,11 +654,11 @@ def _unused_notes(
 ) -> None:
     for note in loaded.notes:
         typer.echo(f"note: {note}", err=True)
-    _inventory_notes(found, config)
+    inventory_report.notes(found, config)
     if attempt_only:
         typer.echo(
             f"note: {len(attempt_only)} skill(s) counted as used were only attempted (the model "
-            f"called them but no result came back): {_listed(attempt_only)}",
+            f"called them but no result came back): {inventory_report.listed(attempt_only)}",
             err=True,
         )
     eval_note(left_out)
@@ -669,65 +666,7 @@ def _unused_notes(
         typer.echo(
             f"note: {loaded.unreadable_lines} {loaded.unit} line(s) could not be read", err=True
         )
-    if not found.settings_readable:
-        typer.echo(
-            "note: settings.json could not be read: nothing is treated as switched off, so "
-            "every skill on disk counts as available",
-            err=True,
-        )
-    if found.unreadable:
-        typer.echo(
-            f"note: {found.unreadable} skill folder(s) or plugin(s) could not be read", err=True
-        )
-    for empty in found.empty_project_dirs:
-        typer.echo(
-            f"note: --skills-dir {empty}: no skill folders found (missing, not a directory, "
-            "or no <name>/SKILL.md inside)",
-            err=True,
-        )
-    if outside:
-        typer.echo(
-            f"note: {len(outside)} skill name(s) were used but are not among the available skills "
-            f"(built-in skills, plugin commands, or switched off): {_listed(outside)}",
-            err=True,
-        )
-
-
-def _inventory_notes(found: inventory.Inventory, config: Path) -> None:
-    """Which files the list of available skills came from, and what is known not to be read."""
-    shown = printable(str(config))
-    settings = config / "settings.json"
-    try:
-        has_settings = settings.is_file()
-    except OSError:  # a config directory that cannot be searched
-        has_settings = True
-    if not has_settings:
-        source = f"no settings.json in {shown}"
-    elif found.settings_readable:
-        source = f"read from {shown}/settings.json"
-    else:
-        source = "settings.json could not be read"
-    typer.echo(
-        f"note: switched off: {found.switched_off} ({source}); plugins read: "
-        f"{found.plugins_read} ({found.plugins_disabled} disabled)",
-        err=True,
-    )
-    if not (found.available or found.switched_off or found.disabled_plugin_skills):
-        typer.echo(
-            f"note: no skills found under {shown}: check --config-dir or CLAUDE_CONFIG_DIR",
-            err=True,
-        )
-    try:
-        local = Path.cwd() / ".claude" / "settings.local.json"
-        project_settings = local.is_file()
-    except OSError:  # the working directory was removed
-        project_settings = False
-    if project_settings:
-        typer.echo(
-            "note: .claude/settings.local.json in this folder is not read: skills you switched "
-            "off there still count as available",
-            err=True,
-        )
+    inventory_report.problem_notes(found, outside)
 
 
 def _as_dict(item: derive.SkillUsage) -> dict[str, object]:
