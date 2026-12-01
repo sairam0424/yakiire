@@ -46,6 +46,7 @@ AGENT = "claude-code"
 SCHEMA = 1
 PARALLEL_MIN_FILES = 256  # below this a process pool costs more than it saves
 MAX_WORKERS = 8
+MAX_NAMED_PATHS = 3  # paths named in a note about files that could not be opened or listed
 
 _CHUNK_BYTES = 1 << 20
 _SKILL_MARKER = b'"Skill"'
@@ -69,6 +70,13 @@ class TranscriptRead:
     unreadable_lines: int
     unreadable_files: int
     unreadable_directories: int
+    # What was left out without being read: links and pipes that look like session files, the
+    # first few paths that could not be opened or listed, and when the oldest session file was
+    # last written (None: there is none). All of these change what "never used" can mean.
+    symlinks_skipped: int = 0
+    special_skipped: int = 0
+    problem_paths: tuple[str, ...] = ()
+    oldest_session_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +84,10 @@ class _Listing:
     paths: list[str]
     unreadable_files: int
     unreadable_directories: int
+    symlinks: int = 0
+    special: int = 0
+    problem_paths: tuple[str, ...] = ()
+    oldest_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,9 +136,11 @@ def read_transcripts(
     seen: set[tuple[str, str]] = set()
     files_read = unreadable_lines = 0
     unreadable_files = listing.unreadable_files
-    for outcome in outcomes:
+    named = list(listing.problem_paths)
+    for path, outcome in zip(listing.paths, outcomes, strict=True):
         if outcome is None:
             unreadable_files += 1
+            named.append(path)
             continue
         found, unreadable = outcome
         files_read += 1
@@ -139,7 +153,15 @@ def read_transcripts(
                 seen.add(key)
                 rows.append(row)
     return TranscriptRead(
-        tuple(rows), files_read, unreadable_lines, unreadable_files, listing.unreadable_directories
+        tuple(rows),
+        files_read,
+        unreadable_lines,
+        unreadable_files,
+        listing.unreadable_directories,
+        listing.symlinks,
+        listing.special,
+        tuple(named[:MAX_NAMED_PATHS]),
+        listing.oldest_ms,
     )
 
 
@@ -179,17 +201,32 @@ def _scan_outcome(path: str, since_ms: int | None) -> "_Outcome":
 
 
 def _candidate_files(root: Path, since_ms: int | None) -> _Listing:
-    """The `.jsonl` files to read, with what could not even be listed. A missing root is empty."""
+    """The `.jsonl` files to read, with what was left out. A missing root is empty.
+
+    Every regular session file sets the oldest modification time, read or not: a file older than
+    the window is not opened, but it still shows how far back the history goes.
+    """
     if not root.is_dir():
         return _Listing([], 0, 0)
     found: list[str] = []
-    unlistable: list[OSError] = []
-    unstatable = 0
-    for directory, subdirs, names in os.walk(root, followlinks=False, onerror=unlistable.append):
+    problems: list[str] = []
+    unlistable = unstatable = symlinks = special = 0
+    oldest: int | None = None
+
+    def cannot_list(error: OSError) -> None:
+        nonlocal unlistable
+        unlistable += 1
+        problems.append(str(error.filename) if error.filename else str(root))
+
+    for directory, subdirs, names in os.walk(root, followlinks=False, onerror=cannot_list):
         subdirs.sort()
+        symlinks += sum(1 for sub in subdirs if os.path.islink(os.path.join(directory, sub)))
         for name in sorted(names):
+            if not name.endswith(".jsonl"):
+                continue
             path = os.path.join(directory, name)
-            if not name.endswith(".jsonl") or os.path.islink(path):
+            if os.path.islink(path):
+                symlinks += 1
                 continue
             try:
                 info = os.stat(path)
@@ -197,12 +234,16 @@ def _candidate_files(root: Path, since_ms: int | None) -> _Listing:
                 continue  # removed between listing and stat: Claude Code cleans up old sessions
             except OSError:
                 unstatable += 1
+                problems.append(path)
                 continue
-            if stat.S_ISREG(info.st_mode) and (
-                since_ms is None or info.st_mtime * 1000 >= since_ms
-            ):
+            if not stat.S_ISREG(info.st_mode):
+                special += 1
+                continue
+            modified_ms = int(info.st_mtime * 1000)
+            oldest = modified_ms if oldest is None else min(oldest, modified_ms)
+            if since_ms is None or modified_ms >= since_ms:
                 found.append(path)
-    return _Listing(found, unstatable, len(unlistable))
+    return _Listing(found, unstatable, unlistable, symlinks, special, tuple(problems), oldest)
 
 
 def _open_regular(path: str) -> BinaryIO:
