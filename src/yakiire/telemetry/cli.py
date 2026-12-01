@@ -561,7 +561,7 @@ def top(
         if source == "spool":
             typer.echo(
                 "hint: this read the hook spool. No hooks installed? Claude Code's own session "
-                "files need none: run `yakiire telemetry top` without --source spool",
+                "files need none: run `yakiire top` without --source spool",
                 err=True,
             )
     if origins is not None and any(not (item.usage or item.attempts) for item in report):
