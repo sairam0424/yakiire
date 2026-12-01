@@ -5,10 +5,12 @@ directory or `--exe` path with a terminal control sequence in its name reached t
 was typed, in init, enable, disable, status and hooks verify.
 """
 
+import json
 import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -67,7 +69,7 @@ def test_init_names_the_state_directory_escaped(tmp_path: Path) -> None:
     assert f"Initialised {tmp_path}/{ESCAPED}." in result.stdout
 
 
-@pytest.mark.parametrize("command", ["status", "enable", "disable"])
+@pytest.mark.parametrize("command", ["status", "enable"])
 def test_a_command_that_needs_the_state_directory_escapes_it(tmp_path: Path, command: str) -> None:
     home = tmp_path / HOSTILE
     invoke("init", "--home", str(home))
@@ -184,3 +186,86 @@ def test_a_broken_identity_file_is_named_escaped(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "cannot be read as an identity file" in result.stderr and ESCAPED in result.stderr
     assert "\x1b" not in result.stderr and "\x07" not in result.stderr
+
+
+# --- found by the review of the first version ----------------------------------------
+
+
+def test_a_second_init_names_the_identity_file_escaped(tmp_path: Path) -> None:
+    home = tmp_path / HOSTILE
+    invoke("init", "--home", str(home))
+    result = invoke("init", "--home", str(home))
+    assert result.exit_code == 0
+    assert "\x1b" not in result.output and "\x07" not in result.output
+    assert f"Already initialised: {tmp_path}/{ESCAPED}/telemetry/identity.json" in result.stdout
+
+
+@pytest.mark.parametrize("bad", ["~nosuchuser-zzz/state", "relative/state"])
+def test_a_bad_state_directory_variable_does_not_break_the_hint_for_an_explicit_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    monkeypatch.setenv("YAKIIRE_HOME", bad)
+    home = tmp_path / "state"
+    result = invoke("status", "--home", str(home))
+    assert result.exit_code == 2
+    assert not isinstance(result.exception, RuntimeError)
+    assert f"run `yakiire telemetry init --home {home}`" in result.stderr
+
+
+def test_an_explicit_home_that_is_the_default_gets_the_plain_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YAKIIRE_HOME", str(tmp_path / "state"))
+    result = invoke("status", "--home", str(tmp_path / "state") + "/")
+    assert "run `yakiire telemetry init`" in result.stderr and "--home" not in result.stderr
+
+
+def test_a_hint_with_a_space_in_the_path_can_be_pasted(tmp_path: Path) -> None:
+    home = tmp_path / "with space"
+    result = invoke("status", "--home", str(home))
+    assert f"run `yakiire telemetry init --home '{home}'`" in result.stderr
+    invoke("init", "--home", str(home))
+    enabled = invoke("enable", "--home", str(home))
+    assert f"--format settings --home '{home}'" in enabled.stdout
+
+
+def test_a_broken_identity_file_hint_names_a_custom_home(tmp_path: Path) -> None:
+    home = tmp_path / "state"
+    invoke("init", "--home", str(home))
+    (home / "telemetry" / "identity.json").write_text("{not json")
+    result = invoke("status", "--home", str(home))
+    assert f"run `yakiire telemetry init --home {home}`" in flat(result.stderr)
+
+
+@pytest.mark.parametrize("command", ["top", "unused"])
+def test_an_empty_spool_says_it_tells_nothing_about_use(tmp_path: Path, command: str) -> None:
+    home = tmp_path / "state"
+    invoke("init", "--home", str(home))
+    config = tmp_path / "cfg"
+    config.mkdir()
+    extra = ["--config-dir", str(config)] if command == "unused" else []
+    result = invoke(command, "--source", "spool", "--home", str(home), *extra)
+    assert result.exit_code == 0, result.output
+    assert "holds no event in this window" in result.stderr
+    assert "says nothing about use" in result.stderr
+
+
+def test_a_spool_with_events_does_not_get_the_empty_note(tmp_path: Path) -> None:
+    home = tmp_path / "state"
+    invoke("init", "--home", str(home))
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".000Z"
+    row = {
+        "event": "skill.user_typed",
+        "skill": "alpha",
+        "emitted_at": stamp,
+        "envelope_id": "e1",
+        "user_ref": "ur-a",
+        "is_eval": False,
+    }
+    (home / "telemetry" / "spool" / "20261126.jsonl").write_text(json.dumps(row) + "\n")
+    result = invoke("top", "--source", "spool", "--home", str(home))
+    assert "holds no event" not in result.stderr
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())

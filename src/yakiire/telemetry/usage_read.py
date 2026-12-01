@@ -5,6 +5,7 @@ stderr, counters in `--json`). Nothing here writes anything.
 """
 
 import os
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import typer
 
 from yakiire.core.clock import format_utc_ms
 from yakiire.core.config import home_dir
+from yakiire.core.errors import ConfigError
 from yakiire.core.terminal import printable
 from yakiire.telemetry import derive, fileio, privacy, transcripts
 
@@ -46,10 +48,22 @@ def collection_started(
     )
 
 
+def paste_safe(path: Path) -> str:
+    """`path` for a command the reader may paste: quoted for the shell when it is plain text, and
+    shown escaped (so not pasteable, and not raw) when it holds control characters."""
+    text = str(path)
+    shown = printable(text)
+    return shlex.quote(text) if shown == text else shown
+
+
 def home_flag(root: Path) -> str:
-    """` --home <root>` (escaped) for a command that must name a state directory, or nothing when
-    `root` is the one the commands use by default."""
-    return "" if root == home_dir() else f" --home {printable(str(root))}"
+    """` --home <root>` for a command that must name a state directory, or nothing when `root` is
+    the one the commands use by default (a bad $YAKIIRE_HOME means there is no default to match)."""
+    try:
+        default: Path | None = home_dir()
+    except (ConfigError, RuntimeError):
+        default = None
+    return "" if root == default else f" --home {paste_safe(root)}"
 
 
 def load_spool(root: Path, since_ms: int) -> Loaded:
@@ -62,6 +76,11 @@ def load_spool(root: Path, since_ms: int) -> Loaded:
     spooled = derive.read_spool(spool_dir, since_ms=since_ms)
     earlier_data = bool(spooled.skipped_old_files or spooled.unreadable_files or spooled.capped)
     notes = list(collection_started(spooled.first_event_ms, since_ms, earlier_data))
+    if not (spooled.rows or spooled.unreadable_files or spooled.capped):
+        notes.append(
+            "the spool holds no event in this window (is collection on?), so this says nothing "
+            "about use"
+        )
     if spooled.unreadable_files:
         notes.append(
             f"{spooled.unreadable_files} spool file(s) could not be read (a named pipe, a link, a "
