@@ -1,0 +1,255 @@
+"""The scanner's reader of a SKILL.md frontmatter block (S12 5.2 step 3).
+
+Not a YAML parser. It rests on the one shared splitter, `core.skillfmt.split`, so it reports the
+same lines as the linter, and on the shared `allowed-tools` tokeniser, and it does only what the
+scan needs: find the top-level keys (with their lines) and read three values, `name`,
+`description` and `allowed-tools`, in the spellings people write: a plain, quoted or block scalar,
+a comma or space separated list, a flow list `[a, b]` or a block list of `- item` lines (also when
+the dashes sit at column zero, which YAML allows). Anything that is not a string reads as None.
+
+A top-level key is a line that starts at column 0 with a word of letters, digits, `_` and `-`
+(optionally in quotes), then a colon followed by a blank or the end of the line. The block is
+`ok` when the splitter found an opening and a closing line; a block that is only too long is
+still read, so padding it past the linter's size limit cannot hide a key. When the block is
+broken, Claude loads no fields, so nothing is read and the PERM rules have nothing to say.
+
+Known gaps, because this is not YAML: a frontmatter written as one flow mapping (`{a: 1}`) and a
+key spelled with an escape (`"ho\\u006fks"`) show no key here. The linter, which parses real YAML,
+sees both. Standard library only (the three base leaves of `core.skillfmt` at most).
+"""
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Final
+
+from yakiire.core.skillfmt.allowed_tools import split_allowed_tools
+from yakiire.core.skillfmt.split import FM_FIRST_LINE, Status, split_frontmatter
+
+_READABLE: Final = frozenset({"ok", "too_large"})
+_NULLS: Final = frozenset({"~", "null", "Null", "NULL"})
+
+_KEY_RE: Final = re.compile(
+    r"""(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))[ \t]*:(?=[ \t]|$)"""
+)
+_BLOCK_HEADER_RE: Final = re.compile(r"[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#.*)?")
+_COMMENT_RE: Final = re.compile(r"(?:^|[ \t])#")
+_MAPPING_RE: Final = re.compile(r"[^#].*?:(?:[ \t]|$)")
+_ESCAPED_RE: Final = re.compile(r'\\(["\\])')
+_LIST_ITEM_RE: Final = re.compile(r"-(?:[ \t]|$)")
+
+_DOUBLE: Final = '"'
+_SINGLE: Final = "'"
+_FOLDED: Final = ">"
+_FLOW_OPEN: Final = "["
+_FLOW_CLOSE: Final = "]"
+_BLANKS: Final = " \t"
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Frontmatter:
+    """What the scan reads of a frontmatter block.
+
+    `keys` maps each top-level key to the line of its first occurrence (1-based, the lines of the
+    file); `status` is the splitter's verdict on the block; `body_first_line` is where the body
+    starts (None for a broken block).
+    """
+
+    ok: bool
+    keys: Mapping[str, int]
+    name: str | None
+    description: str | None
+    allowed_tools: tuple[str, ...]
+    body_first_line: int | None
+    status: Status
+
+
+def read_frontmatter(text: str) -> Frontmatter:
+    """Read the frontmatter of the SKILL.md `text`. Never raises, whatever the text holds."""
+    split = split_frontmatter(text)
+    if split.status not in _READABLE:
+        return Frontmatter(False, MappingProxyType({}), None, None, (), None, split.status)
+    lines = split.fm_text.split("\n")[:-1]  # each line of the block ends in a newline
+    found = _find_keys(lines)
+    return Frontmatter(
+        ok=True,
+        keys=MappingProxyType({key: FM_FIRST_LINE + index for key, (index, _) in found.items()}),
+        name=_read_scalar(lines, found, "name"),
+        description=_read_scalar(lines, found, "description"),
+        allowed_tools=_read_tools(lines, found),
+        body_first_line=split.body_first_line,
+        status=split.status,
+    )
+
+
+def _find_keys(lines: Sequence[str]) -> dict[str, tuple[int, int]]:
+    """Each top-level key to (index of its first line in `lines`, where its value starts)."""
+    found: dict[str, tuple[int, int]] = {}
+    for index, line in enumerate(lines):
+        match = _KEY_RE.match(line)
+        if match is not None:
+            key = match.group(1) or match.group(2) or match.group(3)
+            found.setdefault(key, (index, match.end()))
+    return found
+
+
+def _value_of(
+    lines: Sequence[str], found: Mapping[str, tuple[int, int]], key: str
+) -> tuple[str, list[str]] | None:
+    """The text after `key:` on its line and the lines below that belong to its value."""
+    position = found.get(key)
+    if position is None:
+        return None
+    index, end = position
+    inline = lines[index][end:]
+    empty = _strip_comment(inline.strip()) == ""
+    return inline, _continuation(lines, index, allow_list_items=empty)
+
+
+def _continuation(lines: Sequence[str], index: int, *, allow_list_items: bool) -> list[str]:
+    """The lines under the key on line `index`: indented or blank ones, and (for a key with no
+    inline value) dashes at column 0. A comment at column 0 is skipped; anything else ends it."""
+    belonging: list[str] = []
+    for line in lines[index + 1 :]:
+        if not line.strip() or line[0] in _BLANKS:
+            belonging.append(line)
+        elif line.startswith("#"):
+            continue
+        elif allow_list_items and _LIST_ITEM_RE.match(line):
+            belonging.append(line)
+        else:
+            break
+    return belonging
+
+
+# --- scalars --------------------------------------------------------------------------------------
+
+
+def _read_scalar(
+    lines: Sequence[str], found: Mapping[str, tuple[int, int]], key: str
+) -> str | None:
+    value = _value_of(lines, found, key)
+    return None if value is None else _scalar(*value)
+
+
+def _scalar(inline: str, continuation: Sequence[str]) -> str | None:
+    """The string value, or None for a null, a mapping, a list or an empty value."""
+    text = inline.strip()
+    if _BLOCK_HEADER_RE.fullmatch(text):
+        return _block_scalar(text, continuation)
+    if text.startswith((_DOUBLE, _SINGLE)):
+        return _quoted(text, continuation)
+    text = _strip_comment(text)
+    if not text:
+        return _below(continuation)
+    if text.startswith(("[", "{")):
+        return None
+    joined = " ".join([text, *_stripped(continuation)])
+    return None if joined in _NULLS else joined
+
+
+def _strip_comment(text: str) -> str:
+    match = _COMMENT_RE.search(text)
+    return text if match is None else text[: match.start()].strip()
+
+
+def _stripped(lines: Sequence[str]) -> list[str]:
+    """The non-blank lines, trimmed, without the ones that are only a comment."""
+    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+def _below(continuation: Sequence[str]) -> str | None:
+    """A value that starts on the next lines: a plain scalar, or None for a mapping or list."""
+    lines = _stripped(continuation)
+    if not lines or _LIST_ITEM_RE.match(lines[0]) or _MAPPING_RE.match(lines[0]):
+        return None
+    return " ".join(lines)
+
+
+def _block_scalar(header: str, continuation: Sequence[str]) -> str:
+    """A `|` or `>` scalar: the lines below, with their common indent removed, joined by line
+    feeds (`|`) or spaces (`>`) and trimmed."""
+    indent = min(
+        (len(line) - len(line.lstrip(_BLANKS)) for line in continuation if line.strip()), default=0
+    )
+    dedented = [line[indent:].rstrip() for line in continuation]
+    if header.startswith(_FOLDED):
+        return " ".join(line for line in dedented if line).strip()
+    return "\n".join(dedented).strip()
+
+
+def _quoted(text: str, continuation: Sequence[str]) -> str | None:
+    """A single- or double-quoted scalar, which may go on over the lines below."""
+    quote = text[0]
+    joined = " ".join([text[1:], *_stripped(continuation)])
+    end = _closing_quote(joined, quote)
+    if end is None:
+        return None
+    content = joined[:end]
+    if quote == _SINGLE:
+        return content.replace("''", "'")
+    return _ESCAPED_RE.sub(r"\1", content)
+
+
+def _closing_quote(text: str, quote: str) -> int | None:
+    """The index of the quote that closes `text` (which starts after the opening one)."""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        skips_next = (quote == _DOUBLE and char == "\\") or (
+            quote == _SINGLE and char == quote and text[index + 1 : index + 2] == _SINGLE
+        )
+        if skips_next:  # a backslash escape, or a doubled single quote
+            index += 2
+        elif char == quote:
+            return index
+        else:
+            index += 1
+    return None
+
+
+# --- allowed-tools --------------------------------------------------------------------------------
+
+
+def _read_tools(lines: Sequence[str], found: Mapping[str, tuple[int, int]]) -> tuple[str, ...]:
+    """The tokens of `allowed-tools`, in whatever spelling it is written."""
+    value = _value_of(lines, found, "allowed-tools")
+    if value is None:
+        return ()
+    inline, continuation = value
+    text = inline.strip()
+    if text.startswith(_FLOW_OPEN):
+        return _flow_list(text, continuation)
+    if not _strip_comment(text) and any(_LIST_ITEM_RE.match(line.strip()) for line in continuation):
+        return split_allowed_tools(_list_items(continuation))
+    scalar = _scalar(inline, continuation)
+    return () if scalar is None else split_allowed_tools(scalar)
+
+
+def _flow_list(text: str, continuation: Sequence[str]) -> tuple[str, ...]:
+    """`[a, "b"]`, which may go on over the lines below; an unclosed list is read to its end."""
+    joined = " ".join([text, *_stripped(continuation)])
+    inner = joined[1 : joined.rfind(_FLOW_CLOSE)] if _FLOW_CLOSE in joined else joined[1:]
+    return tuple(token for raw in split_allowed_tools(inner) if (token := _unquote(raw)))
+
+
+def _unquote(token: str) -> str:
+    if len(token) >= 2 and token[0] in (_DOUBLE, _SINGLE) and token[-1] == token[0]:
+        return token[1:-1]
+    return token
+
+
+def _list_items(continuation: Sequence[str]) -> list[str]:
+    """The string items of a block list. An item that is itself a mapping is not a tool."""
+    items: list[str] = []
+    for raw in _stripped(continuation):
+        if not _LIST_ITEM_RE.match(raw):
+            continue
+        entry = raw[1:].strip()
+        if _MAPPING_RE.match(entry):
+            continue
+        item = _scalar(entry, [])
+        if item:
+            items.append(item)
+    return items
