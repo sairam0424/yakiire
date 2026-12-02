@@ -188,7 +188,7 @@ class _Walk:
             self._add_skill(folder)
         if folder.is_root or (not is_skill and not folder.via_link):
             self._look_for_plugin(folder, entries)
-        if is_skill or (folder.via_link and not folder.is_skills):
+        if is_skill:
             return []
         return self._children(folder, entries)
 
