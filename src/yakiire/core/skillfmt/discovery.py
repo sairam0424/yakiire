@@ -1,13 +1,19 @@
 """Which folders under a path are skills, and which are plugin roots (S01 5.2 step 1).
 
-A path is one skill when it holds a child named `SKILL.md` in any capitalisation (the names the
-folder lists are compared, never an existence check, which on a case-insensitive disk would say yes
-for `skill.md`). Otherwise the walk goes down the tree, skipping `.git`, `node_modules`, `.venv`
-and `__pycache__`, never going into a skill it found, and never following a folder link it meets on
+A path is one skill when it holds a child named `SKILL.md` in any capitalisation: the names the
+folder lists are compared casefolded (never an existence check, which on a case-insensitive disk
+would say yes for `skill.md`), so `SKILL.md`, `skill.md`, `Skill.md` and `SKILL.MD` all make a
+skill. Otherwise the walk goes down the tree, skipping `.git`, `node_modules`, `.venv` and
+`__pycache__`, never going into a skill it found, and never following a folder link it meets on
 the way. Every folder named `skills` (the path itself if it is named so) gives its children whose
 names do not start with a dot and that hold a skill file, sorted by name, the first `entry_cap` of
 them (500): more is partial coverage with a note. A plugin root is a folder that holds
 `.claude-plugin/plugin.json`, at the path itself or anywhere in the walk.
+
+The casefolded match is deliberately wider than the module line of the plan ("exactly SKILL.md or
+skill.md"): the plan's own engine note (names are compared casefolded) and the case-folding test
+IC-26 overrule that line. A skill whose file is spelled wrong is still found and linted, and the
+layout rule SK-LAY-001 then reports every spelling other than `SKILL.md`.
 
 Links are followed in exactly two places, and each only once: a child of a `skills` folder, and a
 `skills` folder that is itself a link (`.claude/skills -> ../.agents/skills`). Neither is walked
