@@ -20,9 +20,10 @@ The tree holds at most `TREE_ENTRY_CAP` entries (the folder-hash limit, 10,000, 
 and links all count). Past that it stops, keeps the first entries in walk order (a folder's entries
 in name order, then its first sub-folder) and says `truncated`: the rules that need the whole
 folder are skipped and the coverage is partial. A folder is never listed beyond what the cap still
-allows plus one entry, so one with millions of entries costs no more than the cap; in such a folder
-which entries are kept is whatever the file system listed first. Final lists are sorted by the bytes
-of the path, the order the folder hash uses.
+allows plus one entry (a skipped `.git` folder is not counted in that pull, so it can never hide
+that the folder is too big), so one with millions of entries costs no more than the cap; in such a
+folder which entries are kept is whatever the file system listed first. Final lists are sorted by
+the bytes of the path, the order the folder hash uses.
 
 `read_text` is how a rule reads an optional file: through `core.safeio` (no link followed at the
 last component, the size checked on the open descriptor before a byte is read), strict UTF-8, no
@@ -238,8 +239,6 @@ def _visit(found: _Found, prefix: str, directory: str, real_root: str) -> list[t
     for entry in _entries(directory, found.cap - found.count):
         info = _lstat(entry)
         mode = info.st_mode
-        if stat.S_ISDIR(mode) and entry.name == SKIPPED_FOLDER:
-            continue
         if not found.take():
             break
         rel = f"{prefix}{entry.name}"
@@ -257,12 +256,22 @@ def _visit(found: _Found, prefix: str, directory: str, real_root: str) -> list[t
 
 def _entries(directory: str, room: int) -> list[os.DirEntry[str]]:
     """The entries of a folder in name order, at most `room` and one more: that one more says the
-    folder is too big, and a folder with millions of entries is never listed in full."""
+    folder is too big, and a folder with millions of entries is never listed in full.
+
+    A `.git` folder is left out before the pull is counted, so it never uses up the slot of the
+    entry that says the folder is too big.
+    """
     try:
         with os.scandir(directory) as scanner:
-            return sorted(islice(scanner, room + 1), key=lambda entry: entry.name)
+            walked = (entry for entry in scanner if not _is_skipped(entry))
+            return sorted(islice(walked, room + 1), key=lambda entry: entry.name)
     except OSError as error:
         raise io_failure(directory, error) from error
+
+
+def _is_skipped(entry: os.DirEntry[str]) -> bool:
+    """Whether the entry is a folder named exactly `.git` (a file or a link of that name is not)."""
+    return entry.name == SKIPPED_FOLDER and entry.is_dir(follow_symlinks=False)
 
 
 def _lstat(entry: os.DirEntry[str]) -> os.stat_result:
