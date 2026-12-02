@@ -495,6 +495,17 @@ def test_read_text_refuses_a_path_that_is_not_below_the_folder(tmp_path: Path, r
         read_text(_skill(tmp_path), rel)
 
 
+@pytest.mark.parametrize("rel", ["a\x00b", "\x00", "scripts/run\x00.sh", "ok.txt\x00"])
+def test_read_text_refuses_a_path_with_a_nul_byte_before_it_opens_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    skill = _skill(tmp_path, {"ok.txt": b"fine"})
+    opened = count_opens(monkeypatch)
+    with pytest.raises(ValueError, match="not a path inside"):
+        read_text(skill, rel)
+    assert opened == []
+
+
 def test_read_text_of_a_file_that_is_not_there_is_a_read_error(tmp_path: Path) -> None:
     with pytest.raises(SkillIOError, match="gone.txt"):
         read_text(_skill(tmp_path), "gone.txt")
