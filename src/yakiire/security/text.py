@@ -104,8 +104,6 @@ def split_lines(text: str) -> tuple[str, ...]:
     A final line end ends the last line instead of starting an empty one, and an empty text has no
     lines, so the count is the `skill_md_lines` of S12 5.5.
     """
-    if not text:
-        return ()
     lines = normalise_newlines(text).split(_LINE_FEED)
     return tuple(lines[:-1] if lines[-1] == "" else lines)
 
@@ -148,7 +146,7 @@ def iter_windows(
 
     Raises ValueError for a window that cannot advance (`overlap` negative or not below `size`).
     """
-    if size < 1 or not 0 <= overlap < size:
+    if not 0 <= overlap < size:  # also refuses a size below 1: no overlap is below it
         raise ValueError(f"window size {size} and overlap {overlap} cannot cover a line")
     return _windows(len(line), size, overlap)
 
@@ -219,8 +217,7 @@ _EMOJI_RANGES: Final = (
     (0x2190, 0x21FF),
     (0x2300, 0x23FF),
     (0x24C2, 0x24C2),
-    (0x25A0, 0x25FF),
-    (0x2600, 0x27BF),
+    (0x25A0, 0x27BF),
     (0x2934, 0x2935),
     (0x2B00, 0x2BFF),
     (0x3030, 0x3030),
