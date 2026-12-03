@@ -124,10 +124,13 @@ def classify(
 
 
 def _extension(rel: str) -> str:
-    """The case-folded extension of the last path component, from its last dot (`.sh` has one)."""
-    name = rel.rsplit("/", 1)[-1]
-    dot = name.rfind(".")
-    return name[dot:].casefold() if dot >= 0 else ""
+    """The case-folded text from the last dot of `rel` (`.sh` has one), or none.
+
+    A dot in a folder name gives a text with a slash in it, which no table lists, so only the dot
+    of the file's own name can ever match one.
+    """
+    dot = rel.rfind(".")
+    return rel[dot:].casefold() if dot >= 0 else ""
 
 
 def _is_executable_component(rel: str, head: bytes, mode_executable: bool) -> bool:

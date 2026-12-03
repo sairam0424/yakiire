@@ -294,6 +294,23 @@ def test_the_extension_is_what_follows_the_last_dot(rel: str, surface: str) -> N
     assert run(rel, b"x\n").surface == surface
 
 
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "scripts.py/helper",
+        "run.sh/README.md",
+        "conf.json/notes",
+        "v1.2/readme",
+        "x.pyc/run",
+        "a.b/c",
+    ],
+)
+def test_a_dot_in_a_folder_name_is_no_extension_of_the_file_in_it(rel: str) -> None:
+    """Only the file's own name has an extension: a file without one stays a plain instruction
+    whatever the folders above it are called."""
+    assert run(rel, b"x\n") == FileClass("text", "instruction", False, None)
+
+
 @pytest.mark.parametrize("rel", ["tool.\u017fh", "tool.mj\u017f", "RUN.PY", "run.Py"])
 def test_a_name_is_compared_by_case_folding_not_by_lower_casing(rel: str) -> None:
     """A case-insensitive file system folds the long s (U+017F) to `s`, so `tool.\u017fh` loads as
@@ -823,6 +840,17 @@ def test_the_name_of_an_unlistable_folder_keeps_every_character_it_ends_in(
     listing = list_tree(root)
     assert listing.unlistable == ("cache~", "sub/old~~")
     assert [member.rel for member in listing.members] == ["sub/ok.md"]
+
+
+@pytest.mark.parametrize("last", ["X", "x", "0", ".", "-", "_", " ", "é"])
+def test_an_unlistable_folder_is_named_whatever_its_name_ends_in(
+    last: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"dir{last}"
+    root = write_tree(tmp_path / "skill", {f"{name}/inner.md": b"x", "ok.md": b"y"})
+    scandir = refusing_scandir(lambda path: os.path.basename(path) == name, lambda e: e.name)
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    assert list_tree(root).unlistable == (name,)
 
 
 def test_a_root_error_that_has_no_system_message_is_shown_as_the_error_itself(
