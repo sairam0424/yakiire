@@ -710,3 +710,20 @@ def test_a_flow_list_ends_at_its_last_closing_bracket_so_a_bracket_inside_a_toke
 def test_a_single_quote_after_a_closing_double_quote_is_no_escape() -> None:
     """The doubled-quote escape belongs to single-quoted values only."""
     assert read_frontmatter(fm('name: "a"\'b"')).name == "a"
+
+
+# --- what a line starts with decides nothing about where a value ends --------------------------
+
+FIRST_CHARACTERS: Final = "XaZ09_.:[{\"'|>*&!%@`~^$"
+
+
+@pytest.mark.parametrize("char", list(FIRST_CHARACTERS))
+def test_a_value_ends_at_a_line_at_column_zero_whatever_its_first_character(char: str) -> None:
+    result = read_frontmatter(fm("name: first", f"{char}stray", "description: d"))
+    assert (result.name, result.description) == ("first", "d")
+
+
+@pytest.mark.parametrize("char", list(FIRST_CHARACTERS))
+def test_a_block_scalar_keeps_the_first_character_of_each_of_its_lines(char: str) -> None:
+    result = read_frontmatter(fm("description: |", f"  {char}one", f"  {char}two"))
+    assert result.description == f"{char}one\n{char}two"
