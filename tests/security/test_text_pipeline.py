@@ -654,6 +654,30 @@ def test_no_other_ascii_character_is_a_keycap_base_either(char: str) -> None:
     assert hidden_code_points(f"{char}{VS16}{KEYCAP}") == [0xFE0F]
 
 
+ASCII_PRINTABLE: Final = [chr(code) for code in range(0x20, 0x7F)]
+LOOK_ALIKES_OF_DIGITS: Final = ["１", "²", "٣", "①"]  # full width, super, Arabic
+
+
+@pytest.mark.parametrize(
+    "char",
+    [char for char in ASCII_PRINTABLE if char not in KEYCAP_BASES] + LOOK_ALIKES_OF_DIGITS,
+)
+def test_only_the_twelve_keycap_bases_may_carry_the_emoji_selector(char: str) -> None:
+    assert hidden_code_points(f"{char}{VS16}{KEYCAP}") == [0xFE0F]
+
+
+VISIBLE_CHARACTERS: Final = [*ASCII_PRINTABLE, "é", "ß", "Ω", "中", "あ"]
+
+
+@pytest.mark.parametrize("char", VISIBLE_CHARACTERS)
+def test_an_ordinary_character_next_to_a_non_ascii_one_is_never_reported_as_hidden(
+    char: str,
+) -> None:
+    """A line with a non-ASCII character is the one that is searched for hidden characters, so
+    every printable ASCII character is tried in such a line, not only in an ASCII one."""
+    assert hidden_code_points(f"é{char}é") == []
+
+
 @settings(max_examples=100, deadline=None)
 @given(st.text(max_size=200))
 def test_the_two_forms_agree(line: str) -> None:
@@ -698,6 +722,19 @@ def test_a_blob_inside_a_blob_is_decoded_too_and_the_third_level_is_not() -> Non
     assert decode_blobs(level2) == (level1, plain)
     assert decode_blobs(level3) == (level2, level1)
     assert plain not in decode_blobs(level3)
+
+
+def test_the_depth_counts_one_level_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a limit of three, the third level is decoded and the fourth is not: each level adds
+    one to the count, whatever the limit is."""
+    monkeypatch.setattr(text_module, "MAX_BLOB_DEPTH", 3)
+    plain = (SENTENCE * 5)[:300]
+    level1 = b64(plain)
+    level2 = b64(level1)
+    level3 = b64(level2)
+    level4 = b64(level3)
+    assert decode_blobs(level4) == (level3, level2, level1)
+    assert plain not in decode_blobs(level4)
 
 
 def test_blobs_inside_the_decoded_text_are_each_decoded() -> None:
