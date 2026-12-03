@@ -14,9 +14,18 @@ Four answers (`FileClass.kind`):
   incomplete). `token` says which.
 
 The decision is made from the first `HEAD_BYTES` bytes, so a file is judged without being read in
-full; the caller passes an empty head for a file it did not read (a size over the limit is judged
-by the size alone). Names are compared case-insensitively, because a case-insensitive filesystem
-loads `RUN.PY` as `run.py`. `classify` never raises. Standard library only.
+full. Names are compared case-insensitively, because a case-insensitive filesystem loads `RUN.PY`
+as `run.py`. `classify` never raises. Standard library only.
+
+Size and assets, a point the plan leaves open: it says a file over the limit (8 MiB) is
+`file_too_large` without being read, and it does not say what an allowed asset over the limit is.
+Decision: an allowed asset (png, jpeg, gif, webp, pdf) is judged by its magic head alone, whatever
+its size, and stays `asset_ok` above the limit (it is never read, so its size costs the scan
+nothing); the size rule is the rule for the files that would be read as text (text, code,
+configuration, unknown). A known-bad name or magic is judged before the size too. So the caller
+reads the head of every file, also one over the limit, and never reads more of an asset than that
+head; for an over-limit file whose head it did not read (an empty head) the size alone decides and
+the file is `file_too_large`.
 """
 
 import codecs
