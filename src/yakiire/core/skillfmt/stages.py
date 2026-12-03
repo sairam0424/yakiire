@@ -154,12 +154,10 @@ def _stage2_from(parsed: ParsedSkill) -> Stage2Report | None:
 
 
 def _skill_file_of(tree: SkillTree) -> str | None:
-    """The file of the folder that holds the skill: `SKILL.md`, else its first other spelling."""
-    names = sorted(
-        file.rel
-        for file in tree.files
-        if "/" not in file.rel and file.rel.casefold() == _SKILL_FILE_FOLDED
-    )
+    """The file of the folder that holds the skill: `SKILL.md`, else its first other spelling.
+
+    A path below the folder never matches, because the name it is folded to has no slash."""
+    names = sorted(file.rel for file in tree.files if file.rel.casefold() == _SKILL_FILE_FOLDED)
     if _SKILL_FILE in names:
         return _SKILL_FILE
     return names[0] if names else None
