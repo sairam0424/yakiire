@@ -37,7 +37,7 @@ VALUE_CLASSES = [
 @pytest.mark.parametrize("cls", VALUE_CLASSES, ids=lambda cls: cls.__name__)
 def test_a_value_class_is_declared_frozen_and_slotted(cls: Any) -> None:
     assert dataclasses.is_dataclass(cls)
-    assert cls.__dataclass_params__.frozen is True
+    assert vars(cls)["__dataclass_params__"].frozen is True
     assert "__slots__" in vars(cls)
 
 
