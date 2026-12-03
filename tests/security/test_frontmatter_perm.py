@@ -9,7 +9,7 @@ rules have nothing to say. A block that is merely long is still read, so padding
 
 import dataclasses
 from collections.abc import MutableMapping
-from typing import cast
+from typing import Final, cast
 
 import pytest
 from hypothesis import given, settings
@@ -230,6 +230,14 @@ def test_known_gap_a_key_spelled_with_a_yaml_escape_is_not_recognised() -> None:
     assert "hooks" not in result.keys
 
 
+def test_known_gap_a_key_in_the_explicit_form_is_not_recognised() -> None:
+    """YAML's `? key` line followed by `: value` makes `hooks` a key (a real parser loads
+    `{'hooks': {}}`); the reader sees no word and a colon on one line, so it finds no key."""
+    result = read_frontmatter(fm("? hooks", ": {}"))
+    assert result.ok is True
+    assert dict(result.keys) == {}
+
+
 def test_keys_are_case_sensitive_like_yaml() -> None:
     result = read_frontmatter(fm("Allowed-Tools: Bash", "Hooks: {}"))
     assert dict(result.keys) == {"Allowed-Tools": 2, "Hooks": 3}
@@ -420,3 +428,285 @@ def test_reading_never_raises_and_keeps_the_lines_inside_the_block(text: str) ->
         return
     assert split.fm_last_line is not None
     assert all(FIRST_LINE <= number <= split.fm_last_line for number in result.keys.values())
+
+
+# --- generated blocks, which really are blocks ----------------------------------------------------
+# The test above draws arbitrary text, which almost never opens with `---`, so it almost never
+# reaches a readable block. The ones below build the block around what they draw.
+
+HOSTILE_FRAGMENTS: Final = [
+    "---",
+    "--- ",
+    "...",
+    "name: second",
+    "hooks:",
+    "  a: b",
+    "\t",
+    "# c: d",
+    '"',
+    "'",
+    "|",
+    ">-",
+    "[",
+    "{",
+    "-",
+    "- a: b",
+    "? hooks",
+    "\ufeff",
+    "\x00",
+    "\r",
+    "\x85",
+    "allowed-tools: [Bash,",
+    'description: "never closed',
+    "name: 'it''s",
+    "k: [[[[",
+]
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.lists(st.one_of(st.sampled_from(HOSTILE_FRAGMENTS), st.text(max_size=40)), max_size=12))
+def test_a_block_with_hostile_lines_is_read_without_raising_and_inside_its_lines(
+    lines: list[str],
+) -> None:
+    text = fm("name: demo", *lines)
+    result = read_frontmatter(text)
+    split = split_frontmatter(text)
+    assert result.ok is True  # the opening line and a closing line are always there
+    assert split.fm_last_line is not None
+    assert result.body_first_line == split.body_first_line
+    assert result.keys["name"] == FIRST_LINE  # the drawn block always starts with a key
+    assert all(FIRST_LINE <= number <= split.fm_last_line for number in result.keys.values())
+    assert isinstance(result.allowed_tools, tuple)
+
+
+KEY_NAMES: Final = [
+    "name",
+    "description",
+    "allowed-tools",
+    "hooks",
+    "disable_model_invocation",
+    "a1-b_2",
+]
+QUOTES: Final = ["", '"', "'"]
+BLANKS_BEFORE_COLON: Final = ["", " ", "   ", "\t"]
+VALUES: Final = ["", "text", "[a, b]", "{}", "|", ">-", "# c", "'x'", '"y"']
+LINES_UNDER_A_KEY: Final = [
+    "  hooks: not a key here",
+    "    name: nor this",
+    "  - item",
+    "  # comment: no",
+    "  more text",
+    "",
+    "   ",
+]
+LINES_BETWEEN_KEYS: Final = ["", "# note: not a key", "#", "# hooks:"]
+
+type Entry = tuple[str, str, str, str, list[str], list[str]]
+
+
+def entry_lines(entry: Entry) -> list[str]:
+    key, quote, blanks, value, under, between = entry
+    first = f"{quote}{key}{quote}{blanks}:" + (f" {value}" if value else "")
+    return [first, *under, *between]
+
+
+GENERATED_ENTRIES: Final = st.lists(
+    st.tuples(
+        st.sampled_from(KEY_NAMES),
+        st.sampled_from(QUOTES),
+        st.sampled_from(BLANKS_BEFORE_COLON),
+        st.sampled_from(VALUES),
+        st.lists(st.sampled_from(LINES_UNDER_A_KEY), max_size=3),
+        st.lists(st.sampled_from(LINES_BETWEEN_KEYS), max_size=2),
+    ),
+    min_size=1,
+    max_size=8,
+)
+
+
+def block_of(entries: list[Entry]) -> tuple[list[str], dict[str, int]]:
+    """The lines of the block, and the line of the file each key is first used on (known from how
+    the block was built, without reading the text)."""
+    lines: list[str] = []
+    expected: dict[str, int] = {}
+    for entry in entries:
+        expected.setdefault(entry[0], FIRST_LINE + len(lines))
+        lines.extend(entry_lines(entry))
+    return lines, expected
+
+
+@settings(max_examples=200, deadline=None)
+@given(GENERATED_ENTRIES)
+def test_every_key_of_a_generated_block_is_found_on_the_line_of_its_first_use(
+    entries: list[Entry],
+) -> None:
+    lines, expected = block_of(entries)
+    result = read_frontmatter(fm(*lines))
+    assert result.ok is True
+    assert dict(result.keys) == expected
+    assert len(result.keys) >= 1
+
+
+# --- spellings of values --------------------------------------------------------------------------
+
+
+def test_a_value_goes_on_over_a_line_that_starts_with_a_tab() -> None:
+    """YAML refuses a tab as indent, so Claude would load nothing from such a block; the reader
+    errs towards reading more of a value rather than less."""
+    assert read_frontmatter(fm("name: first", "\tsecond")).name == "first second"
+    assert read_frontmatter(fm("allowed-tools:", "\t- Bash", "\t- Read")).allowed_tools == (
+        "Bash",
+        "Read",
+    )
+
+
+@pytest.mark.parametrize("spelling", ["~", "null", "Null", "NULL"])
+def test_each_yaml_spelling_of_null_is_no_value(spelling: str) -> None:
+    result = read_frontmatter(fm(f"name: {spelling}", f"description: {spelling}"))
+    assert (result.name, result.description) == (None, None)
+
+
+@pytest.mark.parametrize("spelling", ["nULL", "NuLL", "None", "nil", "~~", "nulls"])
+def test_any_other_word_is_a_string(spelling: str) -> None:
+    result = read_frontmatter(fm(f"name: {spelling}"))
+    assert result.name == spelling
+
+
+def test_an_empty_quoted_token_of_a_flow_list_is_no_tool() -> None:
+    assert read_frontmatter(fm("allowed-tools: [\"\", 'Bash', '']")).allowed_tools == ("Bash",)
+    assert read_frontmatter(fm('allowed-tools: [""]')).allowed_tools == ()
+
+
+def test_a_comment_after_the_key_does_not_hide_a_list_whose_dashes_sit_at_column_zero() -> None:
+    result = read_frontmatter(fm("allowed-tools: # the tools", "- Bash", "- Read"))
+    assert result.allowed_tools == ("Bash", "Read")
+    assert read_frontmatter(fm("allowed-tools: Bash", "- Read")).allowed_tools == ("Bash",)
+
+
+def test_a_block_scalar_keeps_the_indent_of_its_deeper_lines() -> None:
+    """The common indent is the smallest one: a line that is indented further keeps the rest."""
+    result = read_frontmatter(fm("description: |", "  first", "    nested", "  last"))
+    assert result.description == "first\n  nested\nlast"
+
+
+def test_a_backslash_escape_in_a_double_quoted_value_gives_the_character() -> None:
+    assert read_frontmatter(fm('name: "back\\\\slash"')).name == "back\\slash"
+    assert read_frontmatter(fm('name: "say \\"hi\\""')).name == 'say "hi"'
+    assert read_frontmatter(fm("name: 'back\\\\slash'")).name == "back\\\\slash"
+
+
+def test_blanks_in_front_of_a_comment_are_not_part_of_the_value() -> None:
+    assert read_frontmatter(fm("name: demo   # a comment")).name == "demo"
+    assert read_frontmatter(fm("allowed-tools: Bash \t # why")).allowed_tools == ("Bash",)
+
+
+def test_an_empty_item_of_a_block_list_is_skipped_whatever_its_indent() -> None:
+    assert read_frontmatter(fm("allowed-tools:", "-", "- Bash")).allowed_tools == ("Bash",)
+    assert read_frontmatter(fm("allowed-tools:", "  -", "  - Bash")).allowed_tools == ("Bash",)
+    assert read_frontmatter(fm("allowed-tools:", "  - ", "  - Bash")).allowed_tools == ("Bash",)
+
+
+def test_a_flow_list_that_is_never_closed_is_read_to_its_end() -> None:
+    """YAML refuses it, so Claude loads no fields; the reader still reports every tool it names."""
+    assert read_frontmatter(fm("allowed-tools: [Bash, Read")).allowed_tools == ("Bash", "Read")
+    assert read_frontmatter(fm("allowed-tools: [Bash,", "  Read")).allowed_tools == ("Bash", "Read")
+
+
+def test_the_result_is_a_slotted_value_that_compares_by_identity() -> None:
+    result = read_frontmatter(F01)
+    assert not hasattr(result, "__dict__")
+    assert result != read_frontmatter(F01)
+    assert result == result
+
+
+def test_a_tilde_is_no_blank_in_front_of_a_line() -> None:
+    """`~` is YAML's null, and only a space or a tab indents: a line that starts with a tilde does
+    not go on with the value above it, and it is part of a block scalar's text."""
+    assert read_frontmatter(fm("name: demo", "~ not a continuation")).name == "demo"
+    assert read_frontmatter(fm("description: |", "  ~a", "  ~b")).description == "~a\n~b"
+
+
+# --- the spellings that the reader joins, quotes and skips ----------------------------------------
+
+FOLDED_HEADERS: Final = [">", ">-", ">+", ">2", ">-2", ">2-"]
+LITERAL_HEADERS: Final = ["|", "|-", "|+", "|2", "|-2", "|2+"]
+
+
+@pytest.mark.parametrize("header", FOLDED_HEADERS)
+def test_a_folded_block_scalar_joins_its_lines_with_spaces_whatever_its_header(header: str) -> None:
+    assert read_frontmatter(fm(f"description: {header}", "  one", "  two")).description == "one two"
+
+
+@pytest.mark.parametrize("header", LITERAL_HEADERS)
+def test_a_literal_block_scalar_keeps_its_line_ends_whatever_its_header(header: str) -> None:
+    result = read_frontmatter(fm(f"description: {header}", "  one", "  two"))
+    assert result.description == "one\ntwo"
+
+
+def test_a_dash_line_under_a_key_that_has_a_value_is_part_of_that_value() -> None:
+    """Only a key with nothing after the colon can be followed by a block list."""
+    tools = read_frontmatter(fm("allowed-tools: Bash", "  - Read")).allowed_tools
+    assert "Bash" in tools
+    assert "Read" in tools
+
+
+FLOW_TOKENS: Final[list[tuple[str, tuple[str, ...]]]] = [
+    ('allowed-tools: ["]', ('"',)),
+    ("allowed-tools: [aBasha]", ("aBasha",)),
+    ("allowed-tools: [\"Bash']", ("\"Bash'",)),
+    ("allowed-tools: ['Bash\"]", ("'Bash\"",)),
+    ('allowed-tools: ["Bash]', ('"Bash',)),
+    ("allowed-tools: [\"Bash\", 'Read']", ("Bash", "Read")),
+]
+
+
+@pytest.mark.parametrize(("line", "expected"), FLOW_TOKENS)
+def test_a_flow_token_loses_its_quotes_only_when_the_same_quote_opens_and_closes_it(
+    line: str, expected: tuple[str, ...]
+) -> None:
+    assert read_frontmatter(fm(line)).allowed_tools == expected
+
+
+def test_a_block_list_item_that_is_a_mapping_is_skipped_and_the_list_goes_on() -> None:
+    result = read_frontmatter(fm("allowed-tools:", "  - matcher: Bash", "  - Read"))
+    assert result.allowed_tools == ("Read",)
+    assert read_frontmatter(fm("allowed-tools:", "  - ~", "  - Bash")).allowed_tools == ("Bash",)
+
+
+def test_blank_lines_inside_a_value_are_not_part_of_it() -> None:
+    assert read_frontmatter(fm("name: first", "", "  second", "", "  third")).name == (
+        "first second third"
+    )
+    assert read_frontmatter(fm("name:", "", "  first", "  ", "  second")).name == "first second"
+
+
+def test_the_lines_of_a_value_that_starts_below_its_key_are_joined_by_one_space() -> None:
+    assert read_frontmatter(fm("name:", "  first", "  second")).name == "first second"
+
+
+def test_a_value_below_its_key_that_opens_with_a_dash_or_a_mapping_is_no_string() -> None:
+    assert read_frontmatter(fm("name:", "  - item", "  second")).name is None
+    assert read_frontmatter(fm("name:", "  key: value", "  second")).name is None
+
+
+def test_a_backslash_escapes_nothing_in_a_single_quoted_value() -> None:
+    assert read_frontmatter(fm("name: 'ends with a backslash\\'")).name == "ends with a backslash\\"
+
+
+def test_a_doubled_double_quote_is_no_escape_so_the_value_ends_at_the_first() -> None:
+    assert read_frontmatter(fm('name: "a""b"')).name == "a"
+
+
+def test_a_word_at_column_zero_under_a_key_with_no_value_is_not_its_value() -> None:
+    assert read_frontmatter(fm("allowed-tools:", "Bash")).allowed_tools == ()
+    assert read_frontmatter(fm("name:", "stray")).name is None
+
+
+def test_a_flow_list_ends_at_its_last_closing_bracket_so_a_bracket_inside_a_token_is_kept() -> None:
+    result = read_frontmatter(fm("allowed-tools: [Bash(x[0]), Read]"))
+    assert result.allowed_tools == ("Bash(x[0])", "Read")
+
+
+def test_a_single_quote_after_a_closing_double_quote_is_no_escape() -> None:
+    """The doubled-quote escape belongs to single-quoted values only."""
+    assert read_frontmatter(fm('name: "a"\'b"')).name == "a"
