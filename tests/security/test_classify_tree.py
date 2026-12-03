@@ -13,9 +13,10 @@ import dataclasses
 import errno
 import hashlib
 import os
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Callable, Iterable, Iterator, MutableMapping
 from pathlib import Path
-from typing import Final, cast
+from types import MappingProxyType
+from typing import Any, Final, cast
 
 import pytest
 
@@ -87,6 +88,61 @@ def test_the_tar_marker_counts_only_at_offset_257() -> None:
     assert run("a.txt", b"a" * 257 + b"ustar").token == "tar"
 
 
+# The magic numbers of S12 5.2 step 2, written out again from the spec so that a change to the table
+# in `classify` has to change this list too (KNOWN_BAD_HEADS above carries bytes after each magic).
+SPEC_KNOWN_BAD_MAGIC: list[tuple[str, bytes]] = [
+    ("elf", b"\x7fELF"),
+    ("macho", b"\xfe\xed\xfa\xce"),
+    ("macho", b"\xfe\xed\xfa\xcf"),
+    ("macho", b"\xcf\xfa\xed\xfe"),
+    ("macho", b"\xce\xfa\xed\xfe"),
+    ("macho", b"\xca\xfe\xba\xbe"),
+    ("pe", b"MZ"),
+    ("zip", b"PK\x03\x04"),
+    ("gzip", b"\x1f\x8b"),
+    ("bzip2", b"BZh"),
+    ("xz", b"\xfd7zXZ\x00"),
+    ("7z", b"7z\xbc\xaf\x27\x1c"),
+]
+SPEC_ASSET_MAGIC: list[bytes] = [b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"%PDF-"]
+FLIP: Final = 0x40  # moves a byte to a value that is none of the magic numbers' last bytes
+TAR_AT: Final = 257
+
+
+def last_byte_changed(magic: bytes) -> bytes:
+    return magic[:-1] + bytes([magic[-1] ^ FLIP])
+
+
+@pytest.mark.parametrize(("token", "magic"), SPEC_KNOWN_BAD_MAGIC)
+def test_a_head_that_is_only_the_known_bad_magic_is_known_bad(token: str, magic: bytes) -> None:
+    assert run("assets/blob.bin", magic) == FileClass("asset_bad", "asset", False, token)
+
+
+def test_a_head_that_is_only_the_tar_marker_at_its_offset_is_known_bad() -> None:
+    assert run("assets/blob.bin", b"a" * TAR_AT + b"ustar") == FileClass(
+        "asset_bad", "asset", False, "tar"
+    )
+
+
+@pytest.mark.parametrize(("token", "magic"), SPEC_KNOWN_BAD_MAGIC)
+def test_a_head_one_byte_short_of_a_known_bad_magic_is_not_known_bad(
+    token: str, magic: bytes
+) -> None:
+    """The last byte changed, or missing: a longer table entry cannot be cut short unnoticed."""
+    for head in (last_byte_changed(magic), last_byte_changed(magic) + b"rest", magic[:-1]):
+        assert run("assets/blob.bin", head).kind != "asset_bad", (token, head)
+
+
+def test_a_tar_marker_that_is_off_by_one_in_place_or_in_spelling_is_not_known_bad() -> None:
+    for head in (
+        b"a" * (TAR_AT + 1) + b"ustar",
+        b"a" * TAR_AT + b"ustas",
+        b"a" * TAR_AT + b"usta",
+        b"a" * TAR_AT + b"Ustar",
+    ):
+        assert run("assets/blob.bin", head).kind == "text", head
+
+
 def test_a_magic_number_inside_a_text_file_is_not_a_magic_number() -> None:
     assert run("notes.md", b"see PK\x03\x04 and \x7fELF here\n").kind == "text"
 
@@ -140,6 +196,30 @@ def test_an_image_or_a_pdf_is_an_allowed_asset(head: bytes) -> None:
 def test_a_riff_file_that_is_not_webp_is_not_an_allowed_asset() -> None:
     assert run("a.bin", b"RIFFabcdWAVEfmt ").kind == "text"
     assert run("a.bin", b"RIFF\x24\x00\x00\x00AVI LIST").token == "contains_nul"
+
+
+@pytest.mark.parametrize("magic", SPEC_ASSET_MAGIC)
+def test_a_head_that_is_only_an_allowed_asset_magic_is_an_asset(magic: bytes) -> None:
+    assert run("assets/logo.bin", magic) == FileClass("asset_ok", "asset", False, None)
+
+
+@pytest.mark.parametrize("magic", SPEC_ASSET_MAGIC)
+def test_a_head_one_byte_short_of_an_asset_magic_is_not_an_asset(magic: bytes) -> None:
+    for head in (last_byte_changed(magic), last_byte_changed(magic) + b"rest", magic[:-1]):
+        assert run("assets/logo.bin", head).kind != "asset_ok", head
+
+
+def test_a_webp_marker_must_sit_at_offset_8_of_a_riff_head() -> None:
+    assert run("a.bin", b"RIFFabcdWEBP").kind == "asset_ok"
+    for head in (
+        b"RIFFabcWEBP",  # the marker one byte early
+        b"RIFFabcdeWEBP",  # and one byte late
+        b"RIFFabcdWEBQ",
+        b"RIFFabcdWEB",
+        b"RIFXabcdWEBP",
+        b"RIFabcdeWEBP",
+    ):
+        assert run("a.bin", head).kind == "text", head
 
 
 def test_a_large_image_is_still_an_asset_when_its_head_was_read() -> None:
@@ -199,6 +279,29 @@ def test_a_code_extension_makes_the_file_an_executable_component(rel: str) -> No
 
 
 @pytest.mark.parametrize(
+    ("rel", "surface"),
+    [
+        ("scripts/run.test.py", "code"),
+        ("a.b.c.sh", "code"),
+        (".hidden.py", "code"),
+        ("my.config.json", "config"),
+        ("v1.2.yaml", "config"),
+        ("run.py.md", "instruction"),
+        ("a.json.txt", "instruction"),
+    ],
+)
+def test_the_extension_is_what_follows_the_last_dot(rel: str, surface: str) -> None:
+    assert run(rel, b"x\n").surface == surface
+
+
+@pytest.mark.parametrize("rel", ["tool.\u017fh", "tool.mj\u017f", "RUN.PY", "run.Py"])
+def test_a_name_is_compared_by_case_folding_not_by_lower_casing(rel: str) -> None:
+    """A case-insensitive file system folds the long s (U+017F) to `s`, so `tool.\u017fh` loads as
+    `tool.sh`; `str.lower` leaves that letter alone and `casefold` does not."""
+    assert run(rel, b"x\n") == FileClass("text", "code", True, None)
+
+
+@pytest.mark.parametrize(
     "rel", ["SKILL.md", "notes.txt", "Makefile", "script", "a.py.txt", "py", "a.", "x/sh"]
 )
 def test_other_extensions_are_instructions(rel: str) -> None:
@@ -220,6 +323,14 @@ def test_an_execute_bit_makes_any_text_file_code() -> None:
 def test_a_shebang_makes_any_text_file_code() -> None:
     assert run("notes.md", b"#!/bin/sh\necho hi\n") == FileClass("text", "code", True, None)
     assert run("notes.md", b" #!/bin/sh\n").executable is False
+
+
+def test_a_file_that_starts_with_a_hash_but_not_a_shebang_is_not_a_script() -> None:
+    """A Markdown heading opens with `#`: only the two bytes `#!` make a file an executable."""
+    assert run("SKILL.md", b"# Title\n") == FileClass("text", "instruction", False, None)
+    assert run("notes.md", b"#/bin/sh\n").executable is False
+    assert run("notes.md", b"#").executable is False
+    assert run("notes.md", b"#!").executable is True
 
 
 def test_an_empty_file_is_text() -> None:
@@ -275,6 +386,42 @@ def test_the_size_limit_is_the_caller_s() -> None:
 def test_an_unscannable_script_is_still_an_executable_component() -> None:
     result = run("scripts/big.sh", b"", size=MAX_FILE + 1)
     assert (result.kind, result.executable) == ("unscannable", True)
+
+
+# The plan says a file over the limit is `file_too_large` without being read and does not say what
+# an allowed asset over the limit is. Settled in the docstring of `classify`: the size rule is the
+# rule of the files that would be read as text; an asset is judged by its head alone.
+
+HUGE: Final = 10 * MAX_FILE
+
+
+@pytest.mark.parametrize("head", ASSET_HEADS)
+@pytest.mark.parametrize("size", [MAX_FILE + 1, HUGE])
+def test_an_allowed_asset_stays_an_asset_whatever_its_size(head: bytes, size: int) -> None:
+    assert run("assets/big.bin", head, size=size) == FileClass("asset_ok", "asset", False, None)
+
+
+@pytest.mark.parametrize(("token", "head"), KNOWN_BAD_HEADS)
+def test_a_known_bad_binary_is_judged_by_its_magic_whatever_its_size(
+    token: str, head: bytes
+) -> None:
+    assert run("assets/big.bin", head, size=HUGE) == FileClass("asset_bad", "asset", False, token)
+
+
+@pytest.mark.parametrize(
+    "rel", ["big.md", "scripts/big.py", "big.json", "big.bin", "Makefile", "assets/big.png"]
+)
+def test_a_text_head_over_the_limit_is_too_large_for_every_kind_of_file(rel: str) -> None:
+    result = run(rel, b"plain text\n", size=HUGE)
+    assert (result.kind, result.token) == ("unscannable", "file_too_large")
+
+
+@pytest.mark.parametrize("rel", ["assets/big.png", "docs/big.pdf", "big.bin"])
+def test_an_unread_head_over_the_limit_is_too_large_whatever_the_name(rel: str) -> None:
+    """An empty head says the file was not read, so there is no magic to judge it by."""
+    assert run(rel, b"", size=MAX_FILE + 1) == FileClass(
+        "unscannable", "asset", False, "file_too_large"
+    )
 
 
 def test_a_file_class_is_frozen() -> None:
@@ -395,6 +542,83 @@ def test_members_are_sorted_by_the_bytes_of_their_names(tmp_path: Path) -> None:
     assert rels == ["B.md", "Z/a", "a.md", "dir-x", "dir/z", "é.md"]
 
 
+class NamedEntry:
+    """The directory entry `real` under another name: a folder that holds a name which is not
+    valid UTF-8 (a Linux file system accepts one; this one may not), as `os.scandir` shows it."""
+
+    def __init__(self, real: os.DirEntry[str], name: str) -> None:
+        self._real = real
+        self.name = name
+        self.path = os.path.join(os.path.dirname(real.path), name)
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        return self._real.stat(follow_symlinks=follow_symlinks)
+
+
+class ScanOf:
+    """Entries in the shape `os.scandir` has for the walk: a context manager to iterate over."""
+
+    def __init__(self, entries: Iterable[NamedEntry]) -> None:
+        self._entries = entries
+
+    def __enter__(self) -> "ScanOf":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    def __iter__(self) -> Iterator[NamedEntry]:
+        return iter(self._entries)
+
+
+def test_names_that_are_not_valid_utf8_are_sorted_by_their_bytes_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A byte that is not UTF-8 is shown as a lone surrogate (U+DC80 for 0x80). As text it sorts
+    after `é` (U+00E9); as the byte it is (0x80, below the 0xC3 that starts `é`) it sorts before
+    it, and the folder hash sorts by the bytes."""
+    root = write_tree(tmp_path / "skill", {"one.md": b"1", "two.md": b"2", "three.md": b"3"})
+    real_scandir = os.scandir
+
+    def scandir(path: str) -> ScanOf:
+        with real_scandir(path) as scan:
+            real = {entry.name: entry for entry in scan}
+        names = {"one.md": "\udc80.md", "two.md": "z.md", "three.md": "é.md"}
+        return ScanOf([NamedEntry(real[old], new) for old, new in names.items()])
+
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    rels = [member.rel for member in list_tree(root).members]
+    assert rels == ["z.md", "\udc80.md", "é.md"]
+    assert rels != sorted(rels)
+
+
+def test_the_walk_stops_reading_a_folder_once_the_entry_cap_is_crossed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder with millions of entries is not read to the end when the cap has been crossed."""
+    root = write_tree(tmp_path / "skill", {"one.md": b"1"})
+    real_scandir = os.scandir
+    pulled: list[int] = []
+
+    def scandir(path: str) -> ScanOf:
+        with real_scandir(path) as scan:
+            real = next(iter(scan))
+
+        def entries() -> Iterator[NamedEntry]:
+            for number in range(1_000):
+                pulled.append(number)
+                yield NamedEntry(real, f"f{number}.md")
+
+        return ScanOf(entries())
+
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    monkeypatch.setattr(tree, "MAX_ENTRIES", 5)
+    listing = list_tree(root)
+    assert listing.reasons == ("tree_over_caps",)
+    assert len(listing.members) == 5
+    assert len(pulled) == 6  # the five that fit and the one that crossed the cap
+
+
 def test_an_empty_folder_lists_nothing(tmp_path: Path) -> None:
     root = tmp_path / "skill"
     root.mkdir()
@@ -423,6 +647,28 @@ def test_the_root_must_be_a_folder_that_can_be_listed(tmp_path: Path) -> None:
         list_tree(tmp_path / "plain")
     with pytest.raises(ScanInputError, match="no such"):
         list_tree(tmp_path / "missing")
+
+
+def test_the_root_errors_name_the_root_and_the_reason(tmp_path: Path) -> None:
+    (tmp_path / "plain").write_bytes(b"x")
+    with pytest.raises(ScanInputError) as not_a_folder:
+        list_tree(tmp_path / "plain")
+    assert str(not_a_folder.value) == f"{tmp_path / 'plain'}: not a directory"
+    with pytest.raises(ScanInputError) as missing:
+        list_tree(tmp_path / "missing")
+    assert str(missing.value) == f"{tmp_path / 'missing'}: no such file or folder"
+
+
+@pytest.mark.skipif(is_root_user(), reason="root can list a mode 000 folder")
+def test_an_unreadable_root_is_named_with_the_reason_the_system_gave(tmp_path: Path) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"x"})
+    root.chmod(0o000)
+    try:
+        with pytest.raises(ScanInputError) as raised:
+            list_tree(root)
+    finally:
+        root.chmod(0o755)
+    assert str(raised.value) == f"{root}: cannot be read ({os.strerror(errno.EACCES)})"
 
 
 def test_a_hostile_root_name_is_escaped_in_the_error(tmp_path: Path) -> None:
@@ -534,6 +780,66 @@ def test_an_entry_whose_lstat_fails_is_recorded_whatever_the_user_and_the_modes(
     assert listing.special == ()
 
 
+def refusing_scandir(
+    refuse: Callable[[str], bool], order: Callable[[os.DirEntry[str]], str]
+) -> Callable[[str], ScanWithRefusedEntries]:
+    """An `os.scandir` for the walk that refuses the folders `refuse` names (as a folder with no
+    read permission does) and lists the entries of the others sorted by `order`."""
+    real_scandir = os.scandir
+
+    def scandir(path: str) -> ScanWithRefusedEntries:
+        if refuse(path):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        with real_scandir(path) as scan:
+            entries = sorted(scan, key=order, reverse=True)
+        return ScanWithRefusedEntries(entries, frozenset())
+
+    return scandir
+
+
+def test_a_folder_that_cannot_be_listed_does_not_stop_the_walk_of_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The walk takes the folders it found last first: `a` is refused before `b` is entered."""
+    root = write_tree(tmp_path / "skill", {"a/inner.md": b"x", "b/inner.md": b"y"})
+    scandir = refusing_scandir(lambda path: path.endswith("/a"), lambda entry: entry.name)
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    listing = list_tree(root)
+    assert [member.rel for member in listing.members] == ["b/inner.md"]
+    assert listing.unlistable == ("a",)
+    assert listing.reasons == ("unlistable",)
+
+
+def test_the_name_of_an_unlistable_folder_keeps_every_character_it_ends_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_tree(
+        tmp_path / "skill", {"cache~/inner.md": b"x", "sub/old~~/inner.md": b"y", "sub/ok.md": b"z"}
+    )
+    scandir = refusing_scandir(
+        lambda path: os.path.basename(path).endswith("~"), lambda entry: entry.name
+    )
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    listing = list_tree(root)
+    assert listing.unlistable == ("cache~", "sub/old~~")
+    assert [member.rel for member in listing.members] == ["sub/ok.md"]
+
+
+def test_a_root_error_that_has_no_system_message_is_shown_as_the_error_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An `OSError` made of one argument has no `strerror`; the reason is then what it says."""
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"x"})
+
+    def scandir(path: str) -> ScanWithRefusedEntries:
+        raise OSError("the volume went away")
+
+    monkeypatch.setattr(tree, "os", fake_os(scandir=scandir))
+    with pytest.raises(ScanInputError) as raised:
+        list_tree(root)
+    assert str(raised.value) == f"{root}: cannot be read (the volume went away)"
+
+
 # --- caps -----------------------------------------------------------------------------------------
 
 
@@ -564,6 +870,16 @@ def test_the_entry_cap_counts_folders_links_and_files_alike(
     over = list_tree(root)
     assert over.reasons == ("tree_over_caps",)
     assert len(over.members) <= 2
+
+
+def test_the_listing_stops_at_the_first_file_over_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_tree(tmp_path / "skill", {f"f{number}.md": b"x" for number in range(6)})
+    monkeypatch.setattr(tree, "MAX_FILES", 3)
+    over = list_tree(root)
+    assert len(over.members) == 4  # the three that fit and the one that crossed the cap
+    assert over.reasons == ("tree_over_caps",)
 
 
 def test_the_entry_cap_is_two_hundred_thousand() -> None:
@@ -665,6 +981,16 @@ def test_the_unreadable_error_names_the_member_without_control_codes(tmp_path: P
     assert "\\x1b" in str(raised.value)
 
 
+def test_the_unreadable_error_message_is_the_member_the_reason_and_the_cause(
+    tmp_path: Path,
+) -> None:
+    root = write_tree(tmp_path / "skill", {"SKILL.md": b"hello"})
+    with pytest.raises(MemberUnreadable) as raised:
+        read_member(listed(root, "SKILL.md"), 4)
+    assert str(raised.value) == "SKILL.md: unreadable_member (too_large)"
+    assert raised.value.args == ("SKILL.md: unreadable_member (too_large)",)
+
+
 # --- the folder hash, asked for separately --------------------------------------------------------
 
 
@@ -732,3 +1058,31 @@ def test_the_tree_hash_model_is_frozen(tmp_path: Path) -> None:
         setattr(result, attribute, None)
     with pytest.raises(TypeError):
         cast(MutableMapping[str, str], result.digests)["new"] = "x"
+
+
+# --- the value types are frozen and slotted ------------------------------------------------------
+
+
+def a_hash() -> TreeHash:
+    return TreeHash(None, None, MappingProxyType({}))
+
+
+STYLE_CASES: list[tuple[str, object, bool]] = [
+    ("file_class", run("a.md", b"x"), True),
+    ("member", Member("a.md", "/a.md", 1, 1, False), True),
+    ("listing", Listing((), (), (), (), ()), True),
+    ("walk_item", tree._Item("file", "a.md", "/a.md", None), True),
+    ("tree_hash", a_hash(), False),
+]
+
+
+@pytest.mark.parametrize(("label", "value", "compares_by_value"), STYLE_CASES)
+def test_the_values_of_the_scanner_are_frozen_slotted_and_compare_as_declared(
+    label: str, value: object, compares_by_value: bool
+) -> None:
+    """A model that holds a mapping compares by identity (`eq=False`), the others by value."""
+    assert not hasattr(value, "__dict__"), label
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(value, dataclasses.fields(cast(Any, value))[0].name, None)
+    twin = dataclasses.replace(cast(Any, value))
+    assert (twin == value) is compares_by_value, label
