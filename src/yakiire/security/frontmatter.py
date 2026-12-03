@@ -112,13 +112,10 @@ def _continuation(lines: Sequence[str], index: int, *, allow_list_items: bool) -
     inline value) dashes at column 0. A comment at column 0 is skipped; anything else ends it."""
     belonging: list[str] = []
     for line in lines[index + 1 :]:
-        if not line.strip() or line[0] in _BLANKS:
+        is_item = allow_list_items and _LIST_ITEM_RE.match(line) is not None
+        if not line.strip() or line[0] in _BLANKS or is_item:
             belonging.append(line)
-        elif line.startswith("#"):
-            continue
-        elif allow_list_items and _LIST_ITEM_RE.match(line):
-            belonging.append(line)
-        else:
+        elif not line.startswith("#"):  # a comment at column 0 is stepped over
             break
     return belonging
 
@@ -246,7 +243,7 @@ def _list_items(continuation: Sequence[str]) -> list[str]:
     for raw in _stripped(continuation):
         if not _LIST_ITEM_RE.match(raw):
             continue
-        entry = raw[1:].strip()
+        entry = raw.removeprefix("-").strip()
         if _MAPPING_RE.match(entry):
             continue
         item = _scalar(entry, [])
