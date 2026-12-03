@@ -248,7 +248,7 @@ def _selector_is_exempt(line: str, index: int) -> bool:
 def _joiner_is_exempt(line: str, index: int) -> bool:
     """U+200D between two emoji (the first may carry U+FE0F) is how a sequence is written."""
     before = index - 1
-    if before >= 0 and line[before] == _VS16:
+    if line[before : before + 1] == _VS16:  # a slice, so that -1 does not wrap to the last one
         before -= 1
     if before < 0 or not _is_emoji(line[before]):
         return False
