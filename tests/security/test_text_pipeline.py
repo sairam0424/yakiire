@@ -8,6 +8,8 @@ as escapes so that the source shows what the test means.
 """
 
 import base64
+import dataclasses
+import inspect
 import time
 from collections.abc import Callable, Iterator
 from typing import Final
@@ -17,6 +19,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from yakiire.core.errors import YakiireError
+from yakiire.security import text as text_module
 from yakiire.security.errors import SecurityError
 from yakiire.security.models import LINE_WINDOW, MAX_DECODED_BYTES, WINDOW_OVERLAP
 from yakiire.security.rules import patterns
@@ -201,6 +204,11 @@ def test_the_windows_can_be_made_smaller_but_not_degenerate() -> None:
     for size, overlap in [(5, 5), (5, 6), (0, 0), (5, -1)]:
         with pytest.raises(ValueError, match="window"):
             iter_windows("abc", size=size, overlap=overlap)
+
+
+def test_the_smallest_window_is_one_character_with_no_overlap() -> None:
+    assert list(iter_windows("abc", size=1, overlap=0)) == [(0, 1), (1, 2), (2, 3)]
+    assert list(iter_windows("", size=1, overlap=0)) == [(0, 0)]
 
 
 @settings(max_examples=100, deadline=None)
@@ -638,6 +646,14 @@ def test_a_character_next_to_the_keycap_bases_may_not(char: str) -> None:
     assert hidden_code_points(f"{char}{VS16}{KEYCAP}") == [0xFE0F]
 
 
+OTHER_NOT_KEYCAP_BASES: Final = "~@A_a!%&"
+
+
+@pytest.mark.parametrize("char", list(OTHER_NOT_KEYCAP_BASES))
+def test_no_other_ascii_character_is_a_keycap_base_either(char: str) -> None:
+    assert hidden_code_points(f"{char}{VS16}{KEYCAP}") == [0xFE0F]
+
+
 @settings(max_examples=100, deadline=None)
 @given(st.text(max_size=200))
 def test_the_two_forms_agree(line: str) -> None:
@@ -710,6 +726,25 @@ def test_tabs_and_line_ends_count_as_printable() -> None:
     assert decode_blobs(b64(text)) == (text,)
 
 
+WHITE_SPACE: Final = {"tab": "\t", "line_feed": "\n", "carriage_return": "\r"}
+
+
+@pytest.mark.parametrize("space", list(WHITE_SPACE.values()), ids=list(WHITE_SPACE))
+def test_a_text_that_is_half_tabs_or_line_ends_is_still_text(space: str) -> None:
+    """Each of the three counts as printable on its own: a script with a blank line after every
+    line is half white space, and it must not slip out of the decode pass for that."""
+    text = f"ab{space}{space}" * 60
+    assert decode_blobs(b64(text)) == (text,)
+
+
+@pytest.mark.parametrize("space", list(WHITE_SPACE.values()), ids=list(WHITE_SPACE))
+def test_the_eighty_percent_limit_counts_each_space_character_as_printable(space: str) -> None:
+    at_the_limit = "a" * 120 + space * 40 + "\x00" * 40  # 160 of 200 characters are printable
+    just_below = "a" * 119 + space * 40 + "\x00" * 41  # 159 of 200
+    assert decode_blobs(b64(at_the_limit)) == (at_the_limit,)
+    assert decode_blobs(b64(just_below)) == ()
+
+
 def test_the_decoded_size_is_capped_at_64_kib() -> None:
     assert MAX_DECODED_BYTES == 64 * 1024
     assert decode_blobs(b64(b"a" * MAX_DECODED_BYTES)) == ("a" * MAX_DECODED_BYTES,)
@@ -721,6 +756,15 @@ def test_only_the_standard_alphabet_is_decoded() -> None:
     assert decode_blobs("abc!" * 60) == ()
     assert decode_blobs("é" * 200) == ()
     assert decode_blobs("") == ()
+
+
+def test_a_character_outside_the_alphabet_spoils_the_blob_instead_of_being_skipped() -> None:
+    """A lenient base64 decoder drops what it does not know and decodes the rest, so a blob with
+    a whole quantum of `!`, line ends or URL-safe `-` in it would be read as if it were clean."""
+    clean = b64(SENTENCE * 3)
+    assert decode_blobs(clean) == (SENTENCE * 3,)
+    for stray in ("!", "\n", "-", "_", " "):
+        assert decode_blobs(clean[:100] + stray * 4 + clean[100:]) == (), repr(stray)
 
 
 def test_padding_and_a_partial_last_quantum() -> None:
@@ -818,6 +862,11 @@ def test_the_default_clock_is_the_monotonic_clock() -> None:
     deadline.check()
 
 
+def test_the_default_clock_is_time_monotonic_itself() -> None:
+    """The wall clock can jump back or forward; a budget must be measured on the monotonic one."""
+    assert inspect.signature(Deadline).parameters["clock"].default is time.monotonic
+
+
 def test_an_unlimited_budget_never_expires() -> None:
     clock: Callable[[], float] = FakeClock()
     assert Deadline(float("inf"), clock).expired() is False
@@ -847,3 +896,72 @@ def test_the_windows_of_a_long_line_and_a_short_one_come_in_order() -> None:
         for start, _ in iter_windows(line)
     ]
     assert spans == [(1, 0), (1, 19_488), (2, 0)]
+
+
+def test_a_decode_failure_is_a_frozen_slotted_value() -> None:
+    failure = DecodeFailure("not_utf8")
+    attribute = "reason"
+    assert not hasattr(failure, "__dict__")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(failure, attribute, "contains_nul")
+
+
+PUBLIC_NAMES: Final = [
+    "Deadline",
+    "DeadlineExpired",
+    "DecodeFailure",
+    "LineIndex",
+    "Window",
+    "decode_blobs",
+    "decode_tag_chars",
+    "decode_text",
+    "fence_command_spans",
+    "hidden_code_points",
+    "hidden_positions",
+    "html_comment_spans",
+    "iter_hidden",
+    "iter_windows",
+    "normalise_newlines",
+    "shadow_line",
+    "split_lines",
+]
+
+
+def test_the_module_exports_its_public_names_and_nothing_else() -> None:
+    assert sorted(text_module.__all__) == PUBLIC_NAMES
+    assert all(hasattr(text_module, name) for name in PUBLIC_NAMES)
+
+
+# --- the characters next to the invisible ones stay, and the errors say what was wrong ------------
+
+# Neighbours of the dropped set that NFKC leaves as they are: U+2029 sits before the bidi
+# embeddings, U+2061 after the word joiner, U+2065 before the isolates, U+206A after them, and
+# U+180D beside the Mongolian vowel separator.
+NEIGHBOURS_OF_THE_DROPPED: Final = ["\u2029", "\u2061", "\u2065", "\u206a", "\u180d"]
+
+
+@pytest.mark.parametrize("char", NEIGHBOURS_OF_THE_DROPPED, ids=lambda char: f"U+{ord(char):04X}")
+def test_the_shadow_keeps_the_characters_next_to_the_invisible_ones(char: str) -> None:
+    assert shadow_line(f"a{char}b") == f"a{char}b"
+
+
+def test_the_window_error_names_the_size_and_the_overlap() -> None:
+    with pytest.raises(ValueError) as raised:
+        iter_windows("abc", size=2, overlap=2)
+    assert str(raised.value) == "window size 2 and overlap 2 cannot cover a line"
+
+
+def test_the_offset_error_names_the_offset_and_the_length_of_the_text() -> None:
+    with pytest.raises(ValueError) as raised:
+        LineIndex("abc").locate(4)
+    assert str(raised.value) == "offset 4 is outside a text of 3 characters"
+
+
+def test_the_budget_error_shows_the_value_it_was_given() -> None:
+    with pytest.raises(ValueError) as raised:
+        Deadline(-1.5)
+    assert str(raised.value) == "the time budget must be positive, got -1.5"
+
+
+def test_the_expiry_says_that_the_scan_time_budget_ran_out() -> None:
+    assert str(DeadlineExpired()) == "the scan time budget ran out"
