@@ -94,6 +94,10 @@ def test_spec_a_pinned_install_a_requirements_file_or_a_mention_is_no_finding(te
         ("npx some-tool", 1),
         ("PIP INSTALL requests", 1),
         ("NPM Install left-pad", 1),
+        ("NPM I left-pad", 1),
+        ("PNPM ADD left-pad", 1),
+        ("YARN Add left-pad", 1),
+        ("NPX some-tool", 1),
         ("sudo npm install -g left-pad", 6),
     ],
 )
@@ -118,6 +122,8 @@ def test_an_installer_at_the_start_or_after_a_separator_is_read_and_found_at_its
         "pip.py install requests",
         "claude plugin install foo@bar",
         "npm-run-all install a",
+        "npx-cache some-tool",
+        "yarn-deduplicate add a",
     ],
 )
 def test_a_mention_that_is_not_the_start_of_a_command_is_no_finding(text: str) -> None:
