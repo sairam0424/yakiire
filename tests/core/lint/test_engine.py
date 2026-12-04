@@ -11,7 +11,7 @@ early and make it partial.
 import dataclasses
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,6 +32,7 @@ from tests.core.lint.helpers import (
     statuses,
     write_files,
 )
+from tests.core.redact_helpers import aws_access_key
 from yakiire.core.folderhash import skill_sha256
 from yakiire.core.lint import registry
 from yakiire.core.lint.engine import lint_skill
@@ -42,9 +43,11 @@ from yakiire.core.lint.models import (
     NotApplicable,
     PluginFacts,
     RuleSkipped,
+    SkillCheck,
     SkillFacts,
 )
 from yakiire.core.lint.registry import register_rule
+from yakiire.core.lint.runner import MAX_ERROR_CHARS, make_plan
 from yakiire.core.skillfmt.constants import LINT_TIME_BUDGET_S, MAX_FINDINGS_PER_SKILL
 from yakiire.core.skillfmt.errors import SkillIOError
 from yakiire.core.skillfmt.models import StageReport
@@ -135,6 +138,39 @@ def test_the_name_is_the_frontmatter_name_else_the_directory_name(text: str, exp
     assert lint_skill(skill, context()).name == expected
 
 
+def test_a_name_of_only_spaces_is_no_name_and_the_directory_name_stands_in() -> None:
+    skill = parsed("---\nname: '   '\ndescription: x\n---\nbody\n", dir_name="folder")
+    assert lint_skill(skill, context()).name == "folder"
+
+
+def _no_home() -> Path:
+    raise RuntimeError("Could not determine home directory.")
+
+
+def _relative_home() -> Path:
+    return Path("relative") / "home"
+
+
+def test_a_folder_under_the_home_folder_is_shown_with_a_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    root = write_files(home / "skills" / "demo", {"SKILL.md": GOOD_SKILL})
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    result = lint_skill(parse_skill(root), context(cwd=tmp_path / "work"))
+    assert result.path == "~/skills/demo"
+
+
+@pytest.mark.parametrize("home", [_no_home, _relative_home], ids=["none", "relative"])
+def test_a_folder_is_shown_in_full_when_the_home_folder_is_unknown_or_not_absolute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Callable[[], Path]
+) -> None:
+    root = write_files(tmp_path / "skills" / "demo", {"SKILL.md": GOOD_SKILL})
+    monkeypatch.setattr(Path, "home", staticmethod(home))
+    result = lint_skill(parse_skill(root), context(cwd=tmp_path / "work"))
+    assert result.path == root.as_posix()
+
+
 def test_a_skill_with_a_folder_has_its_folder_hash_its_tree_and_its_stage_three(
     tmp_path: Path,
 ) -> None:
@@ -179,6 +215,19 @@ def test_a_rule_gets_the_facts_of_the_skill_and_the_context_of_the_run() -> None
     assert isinstance(facts.stages, StageReport)
     assert isinstance(facts.budget, ReadBudget)
     assert facts.budget.exhausted is False
+
+
+def test_a_skill_parsed_from_text_has_an_empty_listing_that_is_not_cut_short() -> None:
+    seen: list[SkillTree] = []
+
+    def spy(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        seen.append(facts.tree)
+        return ()
+
+    lint_skill(parsed(), context(rule("SK-TST-001", check=spy)))
+    (tree,) = seen
+    assert (tree.files, tree.dirs, tree.symlinks, tree.special) == ((), (), (), ())
+    assert tree.truncated is False
 
 
 # --- which rules run --------------------------------------------------------------------------
@@ -264,6 +313,40 @@ def test_a_rule_runs_only_on_a_skill_that_has_what_it_needs(
     assert (result.internal_errors, result.partial) == ((), False)
 
 
+def _runs_for_a_rule_that_needs(need: str, text: str) -> bool:
+    calls: list[str] = []
+
+    def spy(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        calls.append("run")
+        return ()
+
+    result = lint_skill(parsed(text), context(rule("SK-TST-001", check=spy, needs=cast(Any, need))))
+    assert check_of(result, "SK-TST-001").status == ("pass" if calls else "skipped")
+    return bool(calls)
+
+
+def test_an_empty_frontmatter_is_still_the_input_a_rule_needs() -> None:
+    text = "---\n---\nbody\n"
+    assert parsed(text).frontmatter == {}
+    assert _runs_for_a_rule_that_needs("fm", text)
+
+
+def test_an_empty_body_is_still_the_input_a_rule_needs() -> None:
+    text = "---\nname: demo\ndescription: x\n---\n"
+    assert parsed(text).body == ""
+    assert _runs_for_a_rule_that_needs("body", text)
+
+
+@pytest.mark.parametrize("missing", ["body", "body_first_line"])
+def test_a_skill_with_half_a_body_has_no_ignore_comments_and_does_not_crash(missing: str) -> None:
+    changes: dict[str, Any] = {missing: None}
+    half = dataclasses.replace(parsed(SUPPRESSED_SKILL), **changes)
+    noisy = rule("SK-TST-002", "warn", "core", findings=[finding("SK-TST-002", line=8)])
+    result = lint_skill(half, context(noisy, tier="core"))
+    assert result.findings[0].suppressed is False
+    assert result.summary.gate == "fail"
+
+
 # --- rules that cannot run --------------------------------------------------------------------
 
 
@@ -325,6 +408,67 @@ def test_the_error_text_shows_control_characters_as_escapes() -> None:
     assert text == r"ValueError: a\x1b[31mb\nc"
 
 
+def _raising(message: str) -> SkillCheck:
+    def check(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        raise ValueError(message)
+
+    return check
+
+
+def _error_text(message: str, ctx: LintContext | None = None) -> str:
+    """The text the report keeps of a rule that raises `ValueError(message)`."""
+    chosen = ctx if ctx is not None else context(rule("SK-TST-001", check=_raising(message)))
+    return lint_skill(parsed(), chosen).internal_errors[0].exception
+
+
+def test_a_secret_in_the_message_of_a_rule_error_is_redacted() -> None:
+    key = aws_access_key()
+    text = _error_text(f"key {key} end")
+    assert text == "ValueError: key <redacted> end"
+    assert key not in text
+
+
+def test_a_secret_with_an_invisible_character_inside_is_redacted_before_the_text_is_escaped() -> (
+    None
+):
+    # Escaping first would turn the zero-width space into a visible `\u200b` that splits the key
+    # for the redactor, and the key would be reported.
+    key = aws_access_key()
+    text = _error_text(f"key {key[:6]}\u200b{key[6:]} end")
+    assert text == "ValueError: key <redacted> end"
+    assert key[:6] not in text
+
+
+def test_a_secret_that_would_cross_the_cut_is_redacted_before_the_text_is_cut() -> None:
+    # The key starts 8 characters before the cut: cutting first would leave `AKIA` and 4 more
+    # characters, too short for the redactor to know, in the report.
+    key = aws_access_key()
+    lead = "x" * (MAX_ERROR_CHARS - len("ValueError: ") - len(" ") - 8)
+    text = _error_text(f"{lead} {key}")
+    assert len(text) == MAX_ERROR_CHARS
+    assert text.startswith("ValueError: xxx")
+    assert key[:4] not in text
+
+
+def test_the_cut_counts_the_escapes_so_the_text_never_holds_more_than_the_limit() -> None:
+    text = _error_text("\n" * (MAX_ERROR_CHARS * 2))
+    assert len(text) == MAX_ERROR_CHARS
+    assert text.startswith(r"ValueError: \n\n")
+
+
+def test_the_redactor_of_the_context_gets_the_raw_text_and_its_answer_is_escaped() -> None:
+    seen: list[str] = []
+
+    def mask(text: str) -> str:
+        seen.append(text)
+        return text.replace("hunter2", "\x1b[0m<masked>")
+
+    plain = context(rule("SK-TST-001", check=_raising("pw hunter2\x07")))
+    text = _error_text("", dataclasses.replace(plain, redactor=mask))
+    assert seen == ["ValueError: pw hunter2\x07"]
+    assert text == r"ValueError: pw \x1b[0m<masked>\x07"
+
+
 def test_an_error_raised_after_some_findings_were_yielded_loses_them() -> None:
     def partial_then_boom(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
         yield finding("SK-TST-001")
@@ -361,6 +505,15 @@ def test_a_rule_that_returns_something_else_than_findings_is_an_internal_error()
     result = lint_skill(parsed(), context(rule("SK-TST-001", check=wrong)))
     assert check_of(result, "SK-TST-001").status == "skipped"
     assert result.internal_errors[0].exception.startswith("TypeError: ")
+
+
+def test_the_error_text_of_a_wrong_return_names_the_type_that_came_back() -> None:
+    def wrong(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        not_findings: list[object] = ["a string"]
+        return cast(Iterable[Finding], not_findings)
+
+    result = lint_skill(parsed(), context(rule("SK-TST-001", check=wrong)))
+    assert result.internal_errors[0].exception == "TypeError: a rule must return findings, got str"
 
 
 def test_a_rule_that_skips_itself_is_skipped_without_an_error() -> None:
@@ -431,6 +584,13 @@ def test_the_findings_are_sorted_by_file_line_column_and_rule_and_ties_keep_emis
         ("s/SKILL.md", 9, 1, "SK-TST-002", "synthetic"),
         ("s/references/x.md", 1, 1, "SK-TST-001", "synthetic"),
     ]
+
+
+def test_findings_of_one_line_come_in_column_order_before_rule_order() -> None:
+    late_column = rule("SK-TST-001", findings=[finding("SK-TST-001", line=4, col=9)])
+    early_column = rule("SK-TST-002", findings=[finding("SK-TST-002", line=4, col=2)])
+    result = lint_skill(parsed(), context(late_column, early_column))
+    assert [item.rule_id for item in result.findings] == ["SK-TST-002", "SK-TST-001"]
 
 
 def test_a_finding_blocks_from_the_tier_of_its_rule() -> None:
@@ -532,6 +692,15 @@ def test_exactly_the_cap_is_complete() -> None:
     assert (result.partial, result.notes) == (False, ())
 
 
+def test_the_note_of_a_cut_skill_names_its_path_and_the_cap() -> None:
+    flood = [finding("SK-TST-001") for _ in range(MAX_FINDINGS_PER_SKILL + 1)]
+    ctx = context(rule("SK-TST-001", findings=flood))
+    result = lint_skill(parsed(), ctx, display="skills/demo")
+    assert result.notes == (
+        f"skills/demo: more than {MAX_FINDINGS_PER_SKILL:,} findings; the rest are not listed",
+    )
+
+
 def test_the_cap_counts_the_findings_of_all_the_rules_of_the_skill() -> None:
     first_share = MAX_FINDINGS_PER_SKILL * 6 // 10
     second_share = MAX_FINDINGS_PER_SKILL - first_share
@@ -573,6 +742,30 @@ def test_the_run_deadline_is_checked_between_rules(spent_ms: int, second: str) -
     assert statuses(result) == {"SK-TST-001": "pass", "SK-TST-002": second}
     assert result.partial is (second == "skipped")
     assert any("time budget" in note for note in result.notes) is (second == "skipped")
+
+
+def test_the_note_of_a_skill_that_ran_out_of_time_names_its_path_and_the_budget() -> None:
+    clock = StepClock()
+
+    def slow(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        clock.advance(LINT_TIME_BUDGET_S * 1000)
+        return ()
+
+    ctx = context(rule("SK-TST-001", check=slow), rule("SK-TST-002"), clock=clock)
+    result = lint_skill(parsed(), ctx, display="skills/demo")
+    assert result.notes == (
+        f"skills/demo: the time budget of {LINT_TIME_BUDGET_S} s ended; rules were skipped",
+    )
+
+
+def test_a_skill_given_the_plan_of_a_run_is_held_to_the_deadline_of_that_run() -> None:
+    clock = StepClock()
+    ctx = context(rule("SK-TST-001"), rule("SK-TST-002"), clock=clock)
+    plan = make_plan(ctx)
+    clock.advance(LINT_TIME_BUDGET_S * 1000)
+    result = lint_skill(parsed(), ctx, plan=plan)
+    assert statuses(result) == {"SK-TST-001": "skipped", "SK-TST-002": "skipped"}
+    assert result.partial is True
 
 
 def test_the_clock_of_the_run_starts_with_the_run() -> None:

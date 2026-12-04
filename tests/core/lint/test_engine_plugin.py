@@ -19,6 +19,7 @@ import pytest
 
 from tests.core.lint.helpers import (
     GOOD_SKILL,
+    StepClock,
     both_rule,
     check_of,
     context,
@@ -31,10 +32,13 @@ from tests.core.lint.helpers import (
 from yakiire.core.folderhash import skill_sha256
 from yakiire.core.lint.engine import lint_plugin
 from yakiire.core.lint.models import Finding, LintContext, PluginFacts, SkillFacts
+from yakiire.core.lint.runner import make_plan
 from yakiire.core.mcpsurfaces import MAX_MANIFEST_BYTES
+from yakiire.core.skillfmt.constants import LINT_TIME_BUDGET_S
 from yakiire.core.skillfmt.models import PluginRef
 
 MANIFEST = ".claude-plugin/plugin.json"
+NESTING_DEPTH = 20_000  # far past the recursion limit of the JSON reader, yet under the size cap
 
 
 def _plugin(
@@ -202,6 +206,25 @@ def test_a_manifest_that_is_not_usable_is_none_with_a_reason(
 ) -> None:
     facts = _facts_of(_plugin(tmp_path, manifest))
     assert (facts.manifest, facts.manifest_error) == (None, reason)
+
+
+def test_a_plugin_given_the_plan_of_a_run_is_held_to_the_deadline_of_that_run(
+    tmp_path: Path,
+) -> None:
+    clock = StepClock()
+    ctx = context(plugin_rule("SK-TST-001"), clock=clock)
+    plan = make_plan(ctx)
+    clock.advance(LINT_TIME_BUDGET_S * 1000)
+    result = lint_plugin(_plugin(tmp_path, "{}"), ctx, plan=plan)
+    assert statuses(result) == {"SK-TST-001": "skipped"}
+    assert result.partial is True
+
+
+def test_a_manifest_nested_deeper_than_the_parser_can_go_is_not_json(tmp_path: Path) -> None:
+    deep = '{"a":' * NESTING_DEPTH + "1" + "}" * NESTING_DEPTH
+    assert len(deep) < MAX_MANIFEST_BYTES
+    facts = _facts_of(_plugin(tmp_path, deep))
+    assert (facts.manifest, facts.manifest_error) == (None, "not_json")
 
 
 def test_a_manifest_over_the_cap_is_too_large_and_exactly_the_cap_is_read(tmp_path: Path) -> None:
