@@ -292,6 +292,13 @@ def test_text_that_only_looks_like_a_definition_names_nothing() -> None:
     assert _rows("not [ref]: docs/a.md\n") == []
 
 
+def test_a_target_that_goes_on_past_where_the_path_pattern_stops_is_the_whole_reference() -> None:
+    assert _written("[a](references/a+b.md)") == ["references/a+b.md"]
+    assert _written("[a](references/a,b.md)") == ["references/a,b.md"]
+    assert _written("[a](<references/a b.md>)") == ["references/a b.md"]
+    assert _written("[a](assets/x%20y.png)") == ["assets/x y.png"]
+
+
 # --- the folder of the file that holds the text -----------------------------------------------
 
 
@@ -303,6 +310,14 @@ def test_a_link_is_taken_from_the_folder_of_its_file_and_a_path_from_the_skill_f
         ("../../d.md", "../d.md", True),
         ("references/e.md", "references/e.md", False),
     ]
+
+
+def test_a_link_that_reads_as_a_skill_path_is_read_both_ways_when_the_ways_differ() -> None:
+    assert _rows("[b](references/b.md)\n", base="references") == [
+        (1, 5, "references/b.md", "references/b.md", False),
+        (1, 5, "references/b.md", "references/references/b.md", False),
+    ]
+    assert _rows("[b](references/b.md)\n") == [(1, 5, "references/b.md", "references/b.md", False)]
 
 
 def test_a_variable_path_in_a_link_is_taken_from_the_skill_folder() -> None:

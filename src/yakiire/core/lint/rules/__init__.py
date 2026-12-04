@@ -2,17 +2,26 @@
 
 `ALL_RULES` is the assembly the registry starts from, in id order. Each family of checks is a module
 that builds its rules from the catalog (`RULES`), so that a check never restates what a rule is, and
-this package gathers them: layout, frontmatter and its value types, hooks, names, descriptions and
-the body now, the reference, workflow, portability and security families in later steps. What holds
-at every step is that a rule carries the catalog's own `RuleSpec`, that no id appears twice and that
-a rule has the class its scope names. The helpers the families share are in `rules.common` and
-`rules.fields`. No module here imports the YAML or the Markdown library when it is imported.
+this package gathers them: layout, frontmatter and its value types, hooks, names, descriptions, the
+body and the references now, the workflow, portability and security families in later steps. What
+holds at every step is that a rule carries the catalog's own `RuleSpec`, that no id appears twice
+and that a rule has the class its scope names. The helpers the families share are in `rules.common`
+and `rules.fields`. No module here imports the YAML or the Markdown library when it is imported.
 """
 
 from typing import Final
 
 from yakiire.core.lint.models import AnyRule
-from yakiire.core.lint.rules import body, description, fm_types, frontmatter, hooks, layout, name
+from yakiire.core.lint.rules import (
+    body,
+    description,
+    fm_types,
+    frontmatter,
+    hooks,
+    layout,
+    name,
+    refs,
+)
 
 ALL_RULES: Final[tuple[AnyRule, ...]] = tuple(
     sorted(
@@ -24,6 +33,7 @@ ALL_RULES: Final[tuple[AnyRule, ...]] = tuple(
             *name.RULES,
             *description.RULES,
             *body.RULES,
+            *refs.RULES,
         ),
         key=lambda item: item.spec.id,
     )

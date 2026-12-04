@@ -16,9 +16,11 @@ is not found by it, and a path in it is still found by the first way.
 
 A path the first way finds that goes on as a percent escape (`scripts/a%20b.py`) is the start of a
 percent-encoded link target, and the link finds it whole, so the first way leaves it alone. When
-both ways find the same place the link wins, because it knows where the path ends. Each reference
-has its real line and column, and has been normalised (see `rules.paths`) from the folder of the
-file that holds the text.
+both ways find the same place and the link target is longer, the link wins, because it knows where
+the path ends. A path of a file below `references/` that holds the same text as a link is two
+readings of one text (the link from the folder of its file, the path from the skill folder) and
+both are kept when they lead to different files. Each reference has its real line and column, and
+has been normalised (see `rules.paths`).
 """
 
 import re
@@ -29,7 +31,7 @@ from urllib.parse import unquote
 
 from yakiire.core.lint.rules.common import BodyLine, body_lines, fence_line_ranges
 from yakiire.core.lint.rules.paths import Resolved, resolve
-from yakiire.core.lint.suppress import _code_spans
+from yakiire.core.lint.rules.spans import code_spans
 from yakiire.core.skillfmt.constants import PATH_REF_RE
 
 _BACKTICK: Final = "`"
@@ -77,12 +79,27 @@ def references(text: str, first_line: int, *, base: str = "") -> Iterator[Refere
 
 def _of_line(line: BodyLine, base: str, *, in_fence: bool) -> list[Reference]:
     found = list(_paths(line))
-    if not in_fence:
-        found.extend(_links(line, base))
-    if len(found) < 2:
+    if in_fence:
         return found
-    by_column = {item.col: item for item in found}  # a link, which comes later, wins its place
-    return [by_column[col] for col in sorted(by_column)]
+    links = list(_links(line, base))
+    if not links:
+        return found
+    ends = {item.col: item.written for item in links}
+    kept = [item for item in found if not _is_cut_short(item, ends.get(item.col))]
+    places: dict[tuple[int, str], Reference] = {}
+    for item in (*kept, *links):
+        places.setdefault((item.col, item.resolved.rel), item)
+    return sorted(places.values(), key=lambda item: item.col)
+
+
+def _is_cut_short(path: Reference, link_written: str | None) -> bool:
+    """Whether `path` is only the start of the link target that begins at the same place: the path
+    pattern stops at a space, a plus or a comma, and the link knows where its target ends."""
+    return (
+        link_written is not None
+        and link_written != path.written
+        and link_written.startswith(path.written)
+    )
 
 
 # --- the two ways ----------------------------------------------------------------------------
@@ -98,7 +115,7 @@ def _paths(line: BodyLine) -> Iterator[Reference]:
 
 def _links(line: BodyLine, base: str) -> Iterator[Reference]:
     text = line.text
-    spans = _code_spans(text) if _BACKTICK in text else []
+    spans = code_spans(text) if _BACKTICK in text else []
     for match in _LINK_RE.finditer(text):
         if _is_link(text, match.start(), spans):
             yield from _reference(line, match, base)
