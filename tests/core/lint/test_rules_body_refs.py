@@ -17,13 +17,15 @@ import pytest
 
 from tests.core.lint.helpers import (
     check_of,
+    context,
     copy_skill,
+    facts_of,
     lint_folder,
     lint_text,
     shape,
     skill_text,
 )
-from yakiire.core.lint.models import SkillResult
+from yakiire.core.lint.models import RuleSkipped, SkillCheck, SkillResult
 from yakiire.core.lint.rules.body import RULES, body_001, body_002, body_003, body_004
 from yakiire.core.skillfmt.constants import (
     MAX_BODY_TOKENS,
@@ -286,3 +288,17 @@ def test_the_fixtures_listing_is_well_under_the_target(tmp_path: Path) -> None:
     result = lint_folder(copy_skill(tmp_path), "SK-BODY", tier="always-on")
     assert result.findings == ()
     assert [item.status for item in result.outcomes if item.status != "n/a"] == ["pass"] * 4
+
+
+# --- a rule called on a skill that lacks its input skips itself -------------------------------
+
+
+@pytest.mark.parametrize("check", [body_002, body_003])
+def test_a_body_rule_called_on_a_skill_with_no_body_is_skipped(check: SkillCheck) -> None:
+    with pytest.raises(RuleSkipped):
+        list(check(facts_of("---\nname: demo\n"), context(select=("SK-BODY",))))
+
+
+def test_the_listing_rule_called_on_a_skill_with_no_listing_is_skipped() -> None:
+    with pytest.raises(RuleSkipped):
+        list(body_004(facts_of("no frontmatter\n"), context(select=("SK-BODY",))))

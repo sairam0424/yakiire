@@ -258,6 +258,16 @@ def test_a_matcher_that_is_not_text_adds_nothing() -> None:
     assert _findings({"PreToolUse": [_group(_handler(), matcher=["x" * 100_000])]}) == []
 
 
+def test_handlers_with_no_matcher_add_no_characters_however_many_there_are() -> None:
+    many = _handlers(HOOK_MAX_MATCHER_CHARS + 1)
+    assert _reasons({"Stop": [{"hooks": many}]}) == ["too_many_handlers"]
+
+
+def test_handlers_whose_matcher_is_not_text_add_no_characters_however_many_there_are() -> None:
+    many = _handlers(HOOK_MAX_MATCHER_CHARS + 1)
+    assert _reasons({"Stop": [{"matcher": 5, "hooks": many}]}) == ["too_many_handlers"]
+
+
 # --- the findings together --------------------------------------------------------------------
 
 
@@ -307,6 +317,8 @@ def test_hooks_that_is_not_a_mapping_fails_with_what_was_found(value: str, found
         {"Stop": ["text"]},
         {"Stop": [{"matcher": "x", "hooks": "text"}]},
         {"Stop": [{"matcher": "x", "hooks": {"if": "a"}}]},
+        {"Stop": [{"matcher": "x", "hooks": None}]},
+        {"Stop": [{"matcher": "x", "hooks": 5}]},
         {"Stop": [{"matcher": "x", "hooks": ["text", 5, None]}]},
         {"Stop": None},
         {},

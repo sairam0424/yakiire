@@ -626,3 +626,10 @@ def test_oracle_2_on_copies_of_the_fixture_named_with_64_and_65_characters(tmp_p
     too_long = copy_skill(tmp_path, "b" * 65)
     assert lint_folder(fits, "SK-NAME").findings == ()
     assert verdicts(lint_folder(too_long, "SK-NAME")) == [("SK-NAME-002", "error", "too_long")]
+
+
+def test_a_trigger_phrase_may_run_from_the_description_into_when_to_use() -> None:
+    result = _desc("Parses invoices. Use", "SK-DESC-004", extra='when_to_use: "when asked."')
+    assert result.findings == ()
+    split = _desc("Parses invoices. Use", "SK-DESC-004", extra='when_to_use: "asked."')
+    assert [item.data["reason"] for item in split.findings] == ["no_trigger"]
