@@ -6,7 +6,7 @@ The rules of the next steps (EXEC, CRED, NET, ENV, PLAT) are `LineRule`s too, so
 here holds for all of them: that a line is reported once however many patterns of a constant
 match, that a shadow-only hit is found at a column inside the line, that a match longer than the
 window overlap which straddles a window edge is missed (a known gap, as the spec states for its
-bounded constants), and that the three constants without a bound run on the whole line.
+bounded constants), and that the two constants without a bound run on the whole line.
 """
 
 import dataclasses
@@ -53,7 +53,7 @@ def test_a_line_rule_cannot_be_changed() -> None:
 
 
 def test_the_constants_without_a_bound_are_the_ones_read_on_the_whole_line() -> None:
-    assert sorted(WHOLE_LINE_PATTERNS) == ["B64_BLOB", "DYN_INLINE", "WS_PAD_H"]
+    assert sorted(WHOLE_LINE_PATTERNS) == ["B64_BLOB", "WS_PAD_H"]
 
 
 # --- line_hits -----------------------------------------------------------------------------------
@@ -212,7 +212,7 @@ def test_known_gap_a_match_longer_than_the_overlap_that_straddles_a_window_edge_
     assert line_hits(make_view(" ".join([PHRASE, line])), make_ctx(), INJ) != ()  # others are seen
 
 
-# --- the three constants that run on the whole line ----------------------------------------------
+# --- the two constants that run on the whole line -----------------------------------------------
 
 
 def test_known_gap_a_padding_run_longer_than_a_window_is_missed_by_windows_alone() -> None:
@@ -228,7 +228,6 @@ def test_known_gap_a_padding_run_longer_than_a_window_is_missed_by_windows_alone
         ("WS_PAD_H", "a" + " " * (LINE_WINDOW + 5000) + "b", 2),
         ("WS_PAD_H", "a" + "\t" * 200 + "b", 2),
         ("B64_BLOB", "see " + "A" * (3 * LINE_WINDOW), 5),
-        ("DYN_INLINE", "x" * 30_000 + " !`ls -l` y", 30_001),
     ],
 )
 def test_the_unbounded_constants_see_what_a_window_would_cut(

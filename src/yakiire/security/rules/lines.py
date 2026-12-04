@@ -14,12 +14,11 @@ next window does is missed (a known gap, which the bounds of the spec's constant
 reach for all but runs of whitespace). The scan of a line stops at the first window whose hit
 starts before the next window does, because nothing later can start earlier.
 
-Three constants have no bound on what they match (`WS_PAD_H`, `B64_BLOB` and `DYN_INLINE`: a run
-of blanks, a run of base64 characters, a command in backticks), so a window would cut a run of
-more than about 19,000 characters into pieces that no longer match. They run on the whole line
-instead; each is linear (a possessive quantifier or a plain character class), so the cost is the
-length of the line. The deadline is asked before each regex call: once per line, and once per
-window of a long line.
+Two constants have no bound on what they match (`WS_PAD_H` and `B64_BLOB`: a run of blanks and a
+run of base64 characters), so a window would cut a run of more than about 19,000 characters into
+pieces that no longer match. They run on the whole line instead; each is linear (a possessive
+quantifier or a plain character class), so the cost is the length of the line. The deadline is
+asked before each regex call: once per line, and once per window of a long line.
 
 Standard library only.
 """
@@ -40,7 +39,7 @@ from yakiire.security.rules.patterns import compiled
 from yakiire.security.rules.view import FileView, ScanContext, excerpt_at, make_finding
 from yakiire.security.text import iter_windows, shadow_line
 
-WHOLE_LINE_PATTERNS: Final = frozenset({"WS_PAD_H", "B64_BLOB", "DYN_INLINE"})
+WHOLE_LINE_PATTERNS: Final = frozenset({"WS_PAD_H", "B64_BLOB"})
 
 
 @dataclass(frozen=True, slots=True)
