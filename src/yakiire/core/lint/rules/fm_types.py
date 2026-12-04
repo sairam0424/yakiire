@@ -104,19 +104,17 @@ def _metadata(parsed: ParsedSkill, key: str, value: object) -> tuple[Finding, ..
     if not isinstance(value, Mapping):
         return (_wrong_type(parsed, key, _MAPPING, found_text(value)),)
     return tuple(
-        _entry_finding(parsed, entry, message)
+        _entry_finding(parsed, entry, _entry_message(entry, item))
         for entry, item in value.items()
-        if (message := _entry_problem(entry, item)) is not None
+        if not (isinstance(entry, str) and isinstance(item, str))
     )
 
 
-def _entry_problem(entry: object, item: object) -> str | None:
-    """What is wrong with one entry of `metadata` (a key or value that is not text), if anything."""
+def _entry_message(entry: object, item: object) -> str:
+    """What is wrong with one entry of `metadata`: a key that is not text, else its value."""
     if not isinstance(entry, str):
         return f"metadata key {shown(str(entry))} is not text"
-    if not isinstance(item, str):
-        return f'metadata value of "{shown(entry)}" is {kind_of(item)}, not text'
-    return None
+    return f'metadata value of "{shown(entry)}" is {kind_of(item)}, not text'
 
 
 def _entry_finding(parsed: ParsedSkill, entry: object, message: str) -> Finding:
