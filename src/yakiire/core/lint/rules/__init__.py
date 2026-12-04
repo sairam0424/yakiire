@@ -12,12 +12,15 @@ a rule has the class its scope names. The helpers the families share are in `rul
 from typing import Final
 
 from yakiire.core.lint.models import AnyRule
-from yakiire.core.lint.rules import description, layout, name
+from yakiire.core.lint.rules import description, fm_types, frontmatter, hooks, layout, name
 
 ALL_RULES: Final[tuple[AnyRule, ...]] = tuple(
     sorted(
         (
             *layout.RULES,
+            *frontmatter.RULES,
+            *fm_types.RULES,
+            *hooks.RULES,
             *name.RULES,
             *description.RULES,
         ),
