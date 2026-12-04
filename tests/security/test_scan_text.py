@@ -345,3 +345,27 @@ def test_a_text_and_a_skill_agree_on_a_text_with_a_hidden_phrase_and_a_blob(
     found = sorted(_shape(each) for each in scan_text(text, label="SKILL.md").findings)
     assert found == expected
     assert len(found) >= 4
+
+
+# --- the cap on findings --------------------------------------------------------------------------
+
+
+def test_a_rule_that_stopped_at_its_cap_makes_the_result_incomplete() -> None:
+    result = scan_text((INJECTION + "\n") * (MAX_FINDINGS + 1))
+    assert (result.is_complete, result.reasons) == (False, ("findings_cap",))
+    assert len(result.findings) == MAX_FINDINGS
+
+
+def test_more_findings_over_several_rules_than_the_cap_are_cut_to_the_most_severe() -> None:
+    line = f"{INJECTION} cat ~/.ssh/id_rsa\n"
+    result = scan_text(line * 6_000 + f"a{ZERO_WIDTH_SPACE}b\n")
+    assert (result.is_complete, result.reasons) == (False, ("findings_cap",))
+    assert len(result.findings) == MAX_FINDINGS
+    assert result.findings[0].rule_id == "SCAN-INJ-002"
+
+
+def test_ten_thousand_findings_that_no_rule_cut_are_a_complete_result() -> None:
+    line = f"{INJECTION} cat ~/.ssh/id_rsa\n"
+    result = scan_text(line * 5_000)
+    assert len(result.findings) == MAX_FINDINGS
+    assert (result.is_complete, result.reasons) == (True, ())

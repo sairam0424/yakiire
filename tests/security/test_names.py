@@ -118,3 +118,11 @@ def test_a_shown_name_that_is_short_and_clean_is_the_name() -> None:
 
 def test_a_shown_name_has_the_name_limit_by_default() -> None:
     assert len(display_name("n" * 1_000_000)) == NAME_MAX
+
+
+def test_the_characters_beside_the_block_stay_as_they_are_in_text_that_needs_escaping() -> None:
+    """A text that encodes is returned as it is, so the edges of the block are only tested by a
+    text that holds a lone surrogate too: the escape then walks every character."""
+    assert utf8_safe("\ud7ff\udc00\ue000") == "\ud7ff\\udc00\ue000"
+    assert utf8_safe("\ud800\ue000") == "\\ud800\ue000"
+    assert utf8_safe("\ud7ff\udfff") == "\ud7ff\\udfff"
