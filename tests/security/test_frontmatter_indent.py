@@ -230,6 +230,28 @@ def test_known_gap_a_line_of_node_properties_before_an_indented_mapping_hides_it
     }
 
 
+# --- what is white space in front of a line -------------------------------------------------------
+
+
+def test_a_comment_line_that_starts_with_a_tab_is_stepped_over_like_one_with_spaces() -> None:
+    result = read_frontmatter(fm("  name: first", "\t# comment", "    second"))
+    assert result.name == "first second"
+
+
+@pytest.mark.parametrize("white_space", ["\xa0", "\x0c", "\x85", chr(0x3000)])
+def test_only_a_space_or_a_tab_is_white_space_in_front_of_a_comment(white_space: str) -> None:
+    """Any other white space makes the line a stray line and not a comment, so it ends the value
+    (it is not stepped over, and the lines below it are not part of the value)."""
+    result = read_frontmatter(fm("  name: first", f"{white_space}# note", "    second"))
+    assert result.name == "first"
+
+
+def test_a_block_scalar_that_is_indented_with_tabs_is_dedented_like_one_with_spaces() -> None:
+    assert read_frontmatter(fm("description: |", "\tone", "\ttwo")).description == "one\ntwo"
+    tabbed = read_frontmatter(fm("  description: |", "\t\t\tone", "\t\t\ttwo"))
+    assert tabbed.description == "one\ntwo"
+
+
 # --- generated blocks -----------------------------------------------------------------------------
 
 
