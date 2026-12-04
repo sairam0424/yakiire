@@ -34,6 +34,7 @@ from yakiire.core.lint.gate import (
 )
 from yakiire.core.lint.models import (
     Finding,
+    InternalError,
     LintReport,
     RuleOutcome,
     RuleSpec,
@@ -399,6 +400,25 @@ def test_a_failed_gate_beats_partial_coverage() -> None:
         "bad", (_outcome(spec("SK-TST-001", "error"), finding("SK-TST-001", "error")),), "domain"
     )
     assert exit_code(_report(failing, coverage="partial"), "blocking") == 1
+
+
+def _with_internal_error(report: LintReport) -> LintReport:
+    """The same report with one rule that raised, and the coverage left as it was."""
+    error = InternalError("SK-TST-001", "SKILL.md", "RuntimeError: boom")
+    return dataclasses.replace(report, internal_errors=(error,))
+
+
+def test_an_internal_error_alone_exits_3_even_where_the_coverage_reads_complete() -> None:
+    report = _with_internal_error(_report(_clean(), coverage="complete"))
+    assert report.coverage == "complete"
+    assert exit_code(report, "blocking") == 3
+
+
+def test_a_failed_gate_beats_an_internal_error() -> None:
+    failing = _result(
+        "bad", (_outcome(spec("SK-TST-001", "error"), finding("SK-TST-001", "error")),), "domain"
+    )
+    assert exit_code(_with_internal_error(_report(failing)), "blocking") == 1
 
 
 def test_an_empty_report_exits_0() -> None:
