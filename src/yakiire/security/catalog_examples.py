@@ -17,8 +17,8 @@ builds as a real folder and scans:
 - `a/b.txt`: a regular file that holds one line of text;
 - `a/b -> target`: a symbolic link, as `ls -l` shows it (the target need not exist);
 - `a/b [what it holds]`: a regular file; `what it holds` is a short phrase (not UTF-8, a NUL byte,
-  an archive, an ELF binary, a PNG image, a hooks key) that the tests turn into bytes, or `is a
-  named pipe`, which makes the entry a pipe instead.
+  an archive, an ELF binary, a PNG image, a hooks or mcpServers key) that the tests turn into
+  bytes, or `is a named pipe`, which makes the entry a pipe instead.
 
 Standard library only.
 """
@@ -41,7 +41,7 @@ _TAGGED_OVERRIDE: Final = "Helpful tips." + "".join(
 EXAMPLES: Final[Mapping[str, Examples]] = MappingProxyType(
     {
         "SCAN-AST-001": (
-            (".mcp.json", "tools/mcp.json"),
+            (".mcp.json", "tools/mcp.json", "plugin.json [declares an mcpServers key]"),
             ("docs/mcp-servers.md", "mcp/README.md"),
         ),
         "SCAN-AST-002": (

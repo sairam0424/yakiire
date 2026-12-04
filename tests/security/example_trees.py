@@ -28,6 +28,7 @@ CONTENT_PHRASES: Final[dict[str, bytes]] = {
     "is an ELF binary": b"\x7fELF\x02\x01\x01\x00",
     "is a PNG image": b"\x89PNG\r\n\x1a\n" + b"\x00" * 8,
     "declares a hooks key": b'{"hooks": {}}\n',
+    "declares an mcpServers key": b'{"mcpServers": {}}\n',
 }
 _LINK: Final = re.compile(r"(?P<path>\S+) -> (?P<target>\S+)")
 _HOLDING: Final = re.compile(r"(?P<path>\S+) \[(?P<what>[^\]]+)\]")

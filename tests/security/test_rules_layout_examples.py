@@ -20,6 +20,22 @@ from yakiire.security.catalog_examples import EXAMPLES
 from yakiire.security.models import RawFinding
 
 TREE_RULES: Final = tuple(f"SCAN-AST-00{number}" for number in range(1, 7))
+# What the positive examples of each rule show, as the excerpts of their findings: every case the
+# detection sentence of the rule names that a folder entry can stand for.
+SHOWN_CASES: Final = {
+    "SCAN-AST-001": {"BAN-1 mcp-json", "BAN-2 mcp-json-nodot", "BAN-3 manifest-mcpservers"},
+    "SCAN-AST-002": {"pyc", "pycache", "zip", "elf"},
+    "SCAN-AST-003": {"symlink", "special file"},
+    "SCAN-AST-004": {"contains_nul", "not_utf8"},
+    "SCAN-AST-005": {
+        "hooks/hooks.json",
+        ".lsp.json",
+        "workflows/*.js",
+        "bin/",
+        "plugin.json: hooks",
+    },
+    "SCAN-AST-006": {".DS_Store", "Thumbs.db", "*~", "*.swp", ".git/"},
+}
 POSITIVES = [(rule, text) for rule in TREE_RULES for text in EXAMPLES.get(rule, ((), ()))[0]]
 NEGATIVES = [(rule, text) for rule in TREE_RULES for text in EXAMPLES.get(rule, ((), ()))[1]]
 
@@ -70,6 +86,16 @@ def test_the_positive_examples_of_a_rule_show_different_cases_of_it(
         cases.append(frozenset((each.note, each.excerpt) for each in found))
     assert all(cases)
     assert len(set(cases)) == len(cases), cases
+
+
+@pytest.mark.parametrize("rule_id", TREE_RULES)
+def test_the_positive_examples_of_a_rule_show_every_case_listed_for_it(
+    tmp_path: Path, rule_id: str
+) -> None:
+    shown = set()
+    for index, example in enumerate(EXAMPLES[rule_id][0]):
+        shown |= {each.excerpt for each in _scan(tmp_path / str(index), example)}
+    assert shown == SHOWN_CASES[rule_id]
 
 
 def test_every_content_phrase_of_an_example_is_one_the_builder_knows() -> None:
