@@ -7,10 +7,13 @@ static finding", not "safe".
 
 This is the public surface, standard library only: it compiles no regex and reads no file at
 import. The folder-hash names live in `yakiire.core.folderhash` and are re-exported here
-(decision D-S12-3). The scan entry points (`scan_skill`, `scan_plugin`, `scan_text`,
-`PluginScanner`) will join it with the scanner module, exported lazily so that importing the
-command line never loads the scanner.
+(decision D-S12-3). The scan entry points live in the scanner module and are exported lazily
+(PEP 562), so that importing the command line, or this package, never loads the scanner: asking
+for `scan_skill` or `scan_text` is what imports it. (`scan_plugin` and `PluginScanner` will join
+them with the plugin scan.)
 """
+
+from typing import TYPE_CHECKING, Final
 
 from yakiire.core.folderhash import (
     FolderHasher,
@@ -32,6 +35,9 @@ from yakiire.security.models import (
     TextScanResult,
 )
 
+if TYPE_CHECKING:  # the names the lazy lookup below gives, for the type checker
+    from yakiire.security.scanner import scan_skill, scan_text
+
 __all__ = [
     "RULESET_VERSION",
     "Finding",
@@ -48,6 +54,23 @@ __all__ = [
     "TextScanResult",
     "TreeManifest",
     "folder_hash",
+    "scan_skill",
+    "scan_text",
     "skill_sha256",
     "tree_manifest",
 ]
+
+_SCANNER_EXPORTS: Final = frozenset({"scan_skill", "scan_text"})
+
+
+def __getattr__(name: str) -> object:
+    """The scan functions, imported when first asked for (PEP 562)."""
+    if name in _SCANNER_EXPORTS:
+        from yakiire.security import scanner
+
+        return getattr(scanner, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_SCANNER_EXPORTS})
