@@ -23,12 +23,16 @@ The block is `ok` when the splitter found an opening and a closing line; a block
 long is still read, so padding it past the linter's size limit cannot hide a key. When the block
 is broken, Claude loads no fields, so nothing is read and the PERM rules have nothing to say.
 
-Known gaps, because this is not YAML: a frontmatter written as one flow mapping (`{a: 1}`), a key
-spelled with an escape (`"ho\\u006fks"`), a key in the explicit form (`? hooks` on one line and
-`: {}` on the next) and a line of node properties (`&anchor` or `!!map`) above a mapping that is
-indented show no key here, because the line with the properties is the first one with content and
-sets the column. The linter, which parses real YAML, sees all four. Each is pinned by a
-`test_known_gap_*` test. Standard library only (the three base leaves of `core.skillfmt` at most).
+Known gaps, because this is not YAML. Four show no key here: a frontmatter written as one flow
+mapping (`{a: 1}`), a key spelled with an escape (`"ho\\u006fks"`), a key in the explicit form
+(`? hooks` on one line and `: {}` on the next) and a line of node properties (`&anchor` or
+`!!map`) on a line of its own above a mapping that is indented, because that line is the first one
+with content and sets the column. Three more need the anchors of the whole block, which only a
+parser keeps: an alias for a value (`x: &a Bash` and `allowed-tools: *a` read the token `*a`, not
+`Bash`), an alias used as a key (`*h : {}`) and a merge key (`<<: *base` or `<<: {hooks: {}}`,
+whose keys come from another mapping and are not seen). The linter, which parses real YAML, sees
+all seven. Each is pinned by a `test_known_gap_*` test. Standard library only (the three base
+leaves of `core.skillfmt` at most).
 """
 
 import re

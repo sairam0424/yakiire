@@ -242,3 +242,50 @@ def test_a_name_or_a_description_that_starts_below_its_key_is_read_like_one_on_i
     value = loaded(block)[key]
     assert isinstance(value, str)
     assert value.strip() == expected
+
+
+# --- what needs the anchors of the whole block ----------------------------------------------------
+# An alias refers to a node that an anchor named elsewhere in the block, and a merge key copies the
+# keys of such a node, so reading them means keeping every anchor of the block: that is parsing
+# YAML, which the scanner does not load. The linter, which does, reports all of these.
+
+ALIASED_TOOL_BLOCKS: Final = [
+    "x: &a Bash\nallowed-tools: *a",
+    "x: &a [Bash]\nallowed-tools: *a",
+    "x:\n  - &a Bash\nallowed-tools:\n  - *a",
+    "x: &a Bash\nallowed-tools: [*a]",
+]
+
+
+@pytest.mark.parametrize("block", ALIASED_TOOL_BLOCKS)
+def test_known_gap_an_alias_for_allowed_tools_is_read_as_the_alias_and_not_as_what_it_names(
+    block: str,
+) -> None:
+    """The tools come out as the one token `*a`, which names no tool, so PERM-001 stays silent
+    here. A rule that must not miss such a skill can treat a token that starts with `*` as a tool
+    it could not read."""
+    assert "Bash" in tools_of(block)
+    assert read_frontmatter(skill(block)).allowed_tools == ("*a",)
+
+
+def test_known_gap_an_alias_used_as_a_key_is_no_key() -> None:
+    block = "name: &h hooks\n*h : {}"
+    assert set(loaded(block)) == {"name", "hooks"}
+    assert dict(read_frontmatter(skill(block)).keys) == {"name": FIRST_LINE}
+
+
+MERGE_BLOCKS: Final = [
+    "base: &b\n  hooks: {}\n<<: *b\nname: x",
+    "<<: {hooks: {}}\nname: x",
+    "name: x\n<<: [{hooks: {}}]",
+]
+
+
+@pytest.mark.parametrize("block", MERGE_BLOCKS)
+def test_known_gap_a_merge_key_hides_the_keys_it_merges(block: str) -> None:
+    """`<<` copies the keys of another mapping into the block, so `hooks` is a key of it for a
+    real parser; here `<<` is no key (it is no word) and the merged keys are not seen."""
+    assert "hooks" in loaded(block)
+    result = read_frontmatter(skill(block))
+    assert result.ok is True
+    assert "hooks" not in result.keys
