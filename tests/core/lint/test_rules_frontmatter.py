@@ -461,6 +461,8 @@ def test_the_unknown_key_rule_is_skipped_when_the_block_could_not_be_loaded() ->
 def test_compatibility_may_be_up_to_500_characters(length: int, expected: list[str]) -> None:
     result = lint_text(_fm_text(f"compatibility: {'c' * length}"), "SK-FM-007")
     assert [item.data["reason"] for item in result.findings] == expected
+    assert result.internal_errors == ()
+    assert check_of(result, "SK-FM-007").status == ("fail" if expected else "pass")
 
 
 def test_a_compatibility_of_501_characters_reports_its_length_and_the_limit() -> None:

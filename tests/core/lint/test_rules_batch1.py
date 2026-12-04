@@ -13,7 +13,7 @@ from types import ModuleType
 
 import pytest
 
-from tests.core.lint.helpers import lint_folder, lint_text, write_files
+from tests.core.lint.helpers import lint_folder, lint_text, skill_text, write_files
 from tests.support.paths import FIXTURES
 from yakiire.core.lint import rules as rules_package
 from yakiire.core.lint.catalog import BY_ID
@@ -168,3 +168,42 @@ def test_a_skill_that_is_not_text_does_not_raise_either(tmp_path: Path) -> None:
     root = write_files(tmp_path / "demo", {"SKILL.md": "x"})
     (root / "SKILL.md").write_bytes(b"\xff\xfe\x00---\n")
     assert lint_folder(root, *FAMILIES).internal_errors == ()
+
+
+EVERY_FIELD = """\
+name: demo
+description: Runs the demo checks. Use when the user asks for a demo.
+when_to_use: Use it when the demo is asked for.
+argument-hint: "[file]"
+arguments: [first, second]
+disable-model-invocation: false
+user-invocable: yes
+allowed-tools: Read Grep
+disallowed-tools: Bash
+model: opus
+effort: max
+context: fork
+agent: reviewer
+background: 0
+hooks:
+  PreToolUse:
+    - matcher: Bash
+      hooks:
+        - type: command
+          command: ./check.sh
+          if: "Bash(git *)"
+paths: src/**
+shell: powershell
+metadata:
+  author: ada
+license: MIT
+compatibility: Needs git and Python 3.12
+"""
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_skill_that_uses_all_twenty_fields_well_passes_every_rule(tier: Tier) -> None:
+    result = lint_text(skill_text(EVERY_FIELD.rstrip("\n")), *FAMILIES, tier=tier)
+    assert result.findings == ()
+    assert result.internal_errors == ()
+    assert [item.status for item in result.outcomes if item.status != "n/a"] == ["pass"] * 27

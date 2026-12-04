@@ -311,6 +311,13 @@ def facts_with_frontmatter(values: Mapping[str, object], *, dir_name: str = "dem
     return facts_for(skill)
 
 
+def _without_internal_errors(result: SkillResult) -> SkillResult:
+    """`result`, after a check that no rule failed to run: a rule of the registry that raises (or
+    returns what is not findings) is a bug of the rule, whatever the file holds."""
+    assert result.internal_errors == (), result.internal_errors
+    return result
+
+
 def lint_folder(
     root: Path,
     *select: str,
@@ -319,7 +326,7 @@ def lint_folder(
 ) -> SkillResult:
     """The result of the rules `select` names (ids, prefixes or tags of the registry) on `root`."""
     ctx = context(select=select, tier=tier, targets=targets)
-    return lint_skill(parse_skill(root), ctx, display="skill")
+    return _without_internal_errors(lint_skill(parse_skill(root), ctx, display="skill"))
 
 
 def lint_text(
@@ -331,7 +338,8 @@ def lint_text(
 ) -> SkillResult:
     """The result of the rules `select` names on the skill that `text` describes."""
     ctx = context(select=select, tier=tier, targets=targets)
-    return lint_skill(parse_text(text, dir_name=dir_name), ctx, display="skill")
+    skill = parse_text(text, dir_name=dir_name)
+    return _without_internal_errors(lint_skill(skill, ctx, display="skill"))
 
 
 def lint_description(
