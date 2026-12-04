@@ -133,37 +133,42 @@ def fm_007(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     values = parsed.frontmatter or {}
     if _COMPATIBILITY not in values:
         return ()
-    found = _compatibility_finding(parsed, values[_COMPATIBILITY])
-    return () if found is None else (found,)
+    return _compatibility_findings(parsed, values[_COMPATIBILITY])
 
 
-def _compatibility_finding(parsed: ParsedSkill, value: object) -> Finding | None:
+def _compatibility_findings(parsed: ParsedSkill, value: object) -> tuple[Finding, ...]:
     if not isinstance(value, str):
         found = found_text(value)
-        return _compatibility(
-            parsed,
-            f"{_COMPATIBILITY} must be text, found {found}",
-            "wrong_type",
-            "write the environment the skill needs as a short text",
-            {"found": found},
+        return (
+            _compatibility(
+                parsed,
+                f"{_COMPATIBILITY} must be text, found {found}",
+                "wrong_type",
+                "write the environment the skill needs as a short text",
+                {"found": found},
+            ),
         )
     if not value:
-        return _compatibility(
-            parsed,
-            f"{_COMPATIBILITY} is empty",
-            "empty",
-            "describe the environment the skill needs, or remove the key",
+        return (
+            _compatibility(
+                parsed,
+                f"{_COMPATIBILITY} is empty",
+                "empty",
+                "describe the environment the skill needs, or remove the key",
+            ),
         )
     if len(value) > MAX_COMPAT_CHARS:
-        return _compatibility(
-            parsed,
-            f"{_COMPATIBILITY} is {len(value):,} characters long; "
-            f"the limit is {MAX_COMPAT_CHARS:,}",
-            "too_long",
-            "shorten the text, or remove the key",
-            {"length": len(value), "limit": MAX_COMPAT_CHARS},
+        return (
+            _compatibility(
+                parsed,
+                f"{_COMPATIBILITY} is {len(value):,} characters long; "
+                f"the limit is {MAX_COMPAT_CHARS:,}",
+                "too_long",
+                "shorten the text, or remove the key",
+                {"length": len(value), "limit": MAX_COMPAT_CHARS},
+            ),
         )
-    return None
+    return ()
 
 
 def _compatibility(
