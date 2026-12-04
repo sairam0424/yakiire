@@ -1,8 +1,9 @@
 """SK-PORT-001 to SK-PORT-004 and SK-SCRIPT-001: what only holds on one machine (S01 5.4, oracle 9).
 
 PORT-001 gives one finding for each frontmatter key that a selected target does not accept (the
-`TARGET_FIELDS` of the target), naming the targets in the order of the run; it is a warning, and an
-error when the target that refuses the key is claude.ai, which refuses the upload. PORT-002 reads
+`TARGET_FIELDS` of the target), naming the targets that refuse it in the order of the run. Its
+severity is the highest of the selected targets (S01 5.6): a warning, and an error as soon as
+claude.ai, which refuses an upload with such a key, is one of the targets of the run. PORT-002 reads
 the whole decoded file, frontmatter included, line by line with real line numbers: a path of a user
 is a warning and a `~/` an info. PORT-003 reads the lines of fenced and indented code in the body
 (four spaces or a tab) and gives an info for a command of one operating system at the start of a
@@ -72,7 +73,7 @@ def port_001(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-PORT-001: every frontmatter key is accepted by every selected target."""
     parsed = facts.parsed
     return capped(
-        _refused_key(parsed, key, refusing)
+        _refused_key(parsed, key, refusing, ctx.targets)
         for key in (parsed.frontmatter or {})
         if (refusing := _refusing(key, ctx.targets))
     )
@@ -83,12 +84,14 @@ def _refusing(key: str, targets: Iterable[Target]) -> tuple[Target, ...]:
     return tuple(dict.fromkeys(target for target in targets if key not in TARGET_FIELDS[target]))
 
 
-def _refused_key(parsed: ParsedSkill, key: str, refusing: tuple[Target, ...]) -> Finding:
+def _refused_key(
+    parsed: ParsedSkill, key: str, refusing: tuple[Target, ...], targets: tuple[Target, ...]
+) -> Finding:
     return key_finding(
         parsed,
         key,
         "SK-PORT-001",
-        escalated("SK-PORT-001", "warn", refusing),
+        escalated("SK-PORT-001", "warn", targets),
         f'the key "{shown(key)}" is not accepted by {", ".join(refusing)}',
         "key_not_allowed",
         hint="remove the key, or move it under metadata",

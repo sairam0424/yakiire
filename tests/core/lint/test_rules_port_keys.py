@@ -120,10 +120,19 @@ def test_opencode_reads_disable_model_invocation() -> None:
     assert _lint("disable-model-invocation: true", "opencode").findings == ()
 
 
-def test_a_key_refused_only_by_a_target_that_does_not_fail_hard_is_a_warning() -> None:
-    result = _lint("license: MIT", "claude-ai", "gemini")
+def test_a_key_that_no_target_of_the_run_fails_hard_on_is_a_warning() -> None:
+    result = _lint("license: MIT", "claude-code", "gemini")
     (item,) = result.findings
     assert (item.severity, dict(item.data)["targets"]) == ("warn", ("gemini",))
+
+
+def test_the_severity_is_the_highest_of_the_selected_targets_even_for_a_key_claude_ai_reads() -> (
+    None
+):
+    result = _lint("license: MIT", "claude-ai", "gemini")
+    (item,) = result.findings
+    assert (item.severity, dict(item.data)["targets"]) == ("error", ("gemini",))
+    assert item.blocking is True
 
 
 def test_a_key_refused_by_claude_ai_among_other_targets_is_an_error() -> None:
