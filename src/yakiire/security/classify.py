@@ -8,8 +8,10 @@ Four answers (`FileClass.kind`):
 - `asset_ok`: an image or a PDF by its magic number. It is not inspected. An executable component
   is never an allowed asset: a `.sh` that starts like a PNG is a script with something wrong in it.
 - `asset_bad`: a known-bad binary or archive (ELF, Mach-O, PE, zip family, gzip, bzip2, xz, 7z,
-  tar, `.pyc`, anything under `__pycache__`). It counts as scanned (SCAN-AST-002) and is never
-  opened, decompressed or read further.
+  tar, `.pyc`, any path with a `__pycache__` component). The plan's rule is the component, so the
+  last one counts too: a file that is itself named `__pycache__` is reported like one below such a
+  folder and is not read as text. It counts as scanned (SCAN-AST-002) and is never opened,
+  decompressed or read further.
 - `unscannable`: too large, not UTF-8 text, or holding a NUL byte (SCAN-AST-004, the scan is then
   incomplete). `token` says which.
 
