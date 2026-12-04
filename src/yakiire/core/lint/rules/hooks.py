@@ -12,8 +12,7 @@ nothing.
 """
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
-from typing import Final
+from typing import Final, NamedTuple
 
 from yakiire.core.lint.models import Finding, LintContext, Rule, SkillFacts
 from yakiire.core.lint.rules.common import skill_rule
@@ -27,8 +26,7 @@ _IF: Final = "if"
 _MATCHER: Final = "matcher"
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class _Group:
+class _Group(NamedTuple):
     """One matcher group: its event, the characters of its matcher and its handlers."""
 
     event: object
