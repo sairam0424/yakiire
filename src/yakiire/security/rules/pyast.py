@@ -172,13 +172,12 @@ def _bind_import(aliases: Aliases, node: ast.Import) -> None:
 
 
 def _bind_import_from(aliases: Aliases, node: ast.ImportFrom) -> None:
-    """`from a import b as c` binds `c` to `a.b`. A relative import and a star import bind nothing
-    the walk can name."""
+    """`from a import b as c` binds `c` to `a.b`. A relative import binds nothing the walk can
+    name; a star import binds the name `*`, which no call can use."""
     if node.module is None or node.level > 0:
         return
     for alias in node.names:
-        if alias.name != "*":
-            aliases.setdefault(alias.asname or alias.name, set()).add(f"{node.module}.{alias.name}")
+        aliases.setdefault(alias.asname or alias.name, set()).add(f"{node.module}.{alias.name}")
 
 
 # --- the calls ------------------------------------------------------------------------------------
