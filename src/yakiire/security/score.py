@@ -9,14 +9,24 @@ prose that holds it one finding (F09).
 
 Points. A finding is worth `severity points x confidence`, times 1.3 when it is an executable
 component. The findings of one rule weigh 1, 1/2, 1/4 and then nothing, in the order of their
-file, line and note (the order of the spec; see the known gap in tests/security/test_score.py: it
-is not the order of their points, so adding a finding can lower the score). The sum is exact, in
-fractions: a confidence enters as the fraction its text reads as (0.59 is 59/100), because the
-nearest binary float is not, and a float sum puts a score one too low for some sums that are whole
-numbers. The score is the floor of the sum, at most 100, and at least 51 with a critical finding
-or 21 with a high one. `Finding.points` is the weighted contribution of the finding, shown to two
-decimals (half up, not to even), which is 0 for a suppressed finding and for the fourth and later
-finding of a rule.
+points, largest first, a tie going to the earlier file, line and note.
+
+Spec defect, decided by the lead of the build (the property wins over the sentence). Spec 6.2 says
+"for each rule_id: sort its findings by (file, line, note); weights 1.0, 0.5, 0.25, then 0.0" and
+also "adding a finding never lowers the score", and the two cannot both hold. EXEC-001 critical
+script 58.5 + CRED-001 medium note 7.0 in b.md + CRED-001 high script 22.75 in scripts/y.sh is
+76.875 (score 76); one more CRED-001 medium note in a.md sorts first, takes the weight 1 and pushes
+the script to the weight 1/4: 74.6875 (score 74). Weighing by points keeps the weights on the
+largest findings, so a finding that is added can only take a weight from a smaller one, and the
+sum, and with it the score, never falls. No number of the F table of the spec changes
+(tests/security/test_score_fixture_arithmetic.py holds them).
+
+The sum is exact, in fractions: a confidence enters as the fraction its text reads as (0.59 is
+59/100), because the nearest binary float is not, and a float sum puts a score one too low for
+some sums that are whole numbers. The score is the floor of the sum, at most 100, and at least 51
+with a critical finding or 21 with a high one. `Finding.points` is the weighted contribution of
+the finding, shown to two decimals (half up, not to even), which is 0 for a suppressed finding and
+for the fourth and later finding of a rule.
 
 A suppressed finding (its fingerprint is in the baseline) scores nothing and gives its weight to
 the next finding of its rule, and a critical finding is never suppressed, whatever the baseline
@@ -233,17 +243,25 @@ def _points_of(finding: RawFinding) -> Fraction:
 
 def _shares(findings: Sequence[RawFinding], suppressed: Sequence[bool]) -> list[Fraction]:
     """The weighted points of each finding, in the order of `findings`. The findings of a rule take
-    the weights in the order of their file, line and note; a suppressed one takes none."""
+    the weights in the order of their points, largest first, then of their file, line and note
+    (spec 6.2 sorts by file, line and note alone, which breaks its own property that adding a
+    finding never lowers the score: see the module docstring); a suppressed one takes none."""
     by_rule: dict[str, list[int]] = {}
     for index, finding in enumerate(findings):
         if not suppressed[index]:
             by_rule.setdefault(finding.rule_id, []).append(index)
+    worth = [_points_of(finding) for finding in findings]
     shares = [Fraction(0)] * len(findings)
     for indexes in by_rule.values():
-        indexes.sort(key=lambda i: (findings[i].file, findings[i].line, findings[i].note))
+        indexes.sort(key=lambda i: _weight_order(findings[i], worth[i]))
         for weight, index in zip(RULE_WEIGHTS, indexes, strict=False):
-            shares[index] = _points_of(findings[index]) * weight
+            shares[index] = worth[index] * weight
     return shares
+
+
+def _weight_order(finding: RawFinding, points: Fraction) -> tuple[Fraction, str, int, str]:
+    """Who takes the larger weight: the larger points, then the earlier file, line and note."""
+    return (-points, finding.file, finding.line, finding.note)
 
 
 def _score_of(raw_points: Fraction, live: Sequence[Severity]) -> int:

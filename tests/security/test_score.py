@@ -8,9 +8,10 @@ A float sum would put a score one too low for the pair of findings in
 `test_a_float_sum_would_floor_one_too_low`; that case is built so that only the exact arithmetic
 passes.
 
-One claim of the spec is not met by its formula and is pinned as a known gap at the end: the order
-that sets the weights is (file, line, note), not the size of the points, so adding a finding can
-lower the score (see `test_known_gap_the_score_is_not_monotone_when_points_differ_inside_a_rule`).
+The order that sets the weights inside a rule is the size of the points, largest first, then file,
+line and note (not the order of the spec, which is file, line and note: that order lets a finding
+that is added lower the score, and spec 6.2 says it never does). The property is checked on a
+general generator of findings in `test_adding_any_finding_never_lowers_the_score`.
 """
 
 import dataclasses
@@ -166,15 +167,56 @@ def test_the_note_decides_before_the_column_and_the_line_before_the_note() -> No
     assert [(f.line, f.points) for f in by_line.findings] == [(1, 10.0), (2, 5.0)]
 
 
-def test_the_first_weight_goes_to_the_first_file_even_when_its_finding_is_worth_less() -> None:
-    """The order is (file, line, note) as the spec says, not the order of the points."""
+def test_the_first_weight_goes_to_the_largest_points_even_when_it_is_in_a_later_file() -> None:
+    """The order is the size of the points, then (file, line, note): spec 6.2 says the score never
+    falls when a finding is added, and only this order keeps that."""
     prose = raw(CRED, Severity.MEDIUM, 0.7, file="a.md", surface="instruction", executable=False)
     script = raw(CRED, Severity.HIGH, 0.7, file="scripts/b.sh")
     result = _scored(script, prose)
-    assert result.raw_points == Fraction(147, 8)  # 7 + 22.75 / 2
+    assert result.raw_points == Fraction(105, 4)  # 22.75 + 7 / 2
     assert [(f.file, f.points) for f in result.findings] == [
-        ("scripts/b.sh", 11.38),  # 11.375 shown to two places, half up
-        ("a.md", 7.0),
+        ("scripts/b.sh", 22.75),
+        ("a.md", 3.5),
+    ]
+
+
+def test_the_points_that_set_the_order_count_the_executable_factor() -> None:
+    """A medium finding of a script (10 x 0.9 x 1.3 = 11.7) outweighs a high one of a note
+    (25 x 0.4 = 10), though the note's file comes first: the order is of the weighted points."""
+    note = raw(CRED, Severity.HIGH, 0.4, file="a.md", surface="instruction", executable=False)
+    script = raw(CRED, Severity.MEDIUM, 0.9, file="b.sh")
+    result = _scored(note, script)
+    assert result.raw_points == Fraction(167, 10)  # 11.7 + 10 / 2
+    assert [(f.file, f.points) for f in result.findings] == [("a.md", 5.0), ("b.sh", 11.7)]
+
+
+def test_a_finding_that_is_worth_nothing_comes_after_every_finding_that_is_worth_something() -> (
+    None
+):
+    """Three findings of no points do not take the weights from a finding that has some."""
+    nothing = [raw(NET, Severity.INFO, 1.0, file="a", line=line) for line in (1, 2, 3)]
+    result = _scored(*nothing, _medium(NET, 1.0, file="b"))
+    assert result.raw_points == 10
+    assert sorted((f.file, f.points) for f in result.findings) == [
+        ("a", 0.0),
+        ("a", 0.0),
+        ("a", 0.0),
+        ("b", 10.0),
+    ]
+
+
+def test_the_order_of_equal_points_is_file_then_line_then_note() -> None:
+    """Points that are exactly equal fall back to the order of the spec."""
+    first_file = _medium(NET, 0.5, file="a.md")
+    late_line = _medium(NET, 0.5, file="b.md", line=2)
+    early_line = _medium(NET, 0.5, file="b.md", line=1)
+    noted = dataclasses.replace(_medium(NET, 0.5, file="b.md", line=1), note="x")
+    result = _scored(late_line, noted, first_file, early_line)
+    assert [(f.file, f.line, f.note, f.points) for f in result.findings] == [
+        ("a.md", 1, "", 5.0),
+        ("b.md", 1, "", 2.5),
+        ("b.md", 1, "x", 1.25),
+        ("b.md", 2, "", 0.0),
     ]
 
 
@@ -301,14 +343,20 @@ def test_medium_findings_have_no_minimum() -> None:
 
 
 def test_a_finding_of_no_weight_still_counts_for_the_minimum() -> None:
-    """The fourth finding of a rule weighs 0, but a critical finding is a critical finding."""
-    infos = [raw(NET, Severity.INFO, 1.0, line=line) for line in (1, 2, 3)]
-    result = _scored(*infos, raw(NET, Severity.CRITICAL, 0.5, line=9, executable=False))
-    assert result.raw_points == 0
-    assert result.score == 51
-    assert result.max_issue_severity is Severity.CRITICAL
-    high = _scored(*infos, raw(NET, Severity.HIGH, 0.5, line=9, executable=False))
+    """The fourth finding of a rule weighs 0, but a critical finding is a critical finding.
+
+    The weights go by points, so a critical finding is fourth only when three others are worth
+    at least as much: three lows of 1 point each, and a critical or a high that is worth less."""
+    lows = [raw(NET, Severity.LOW, 0.2, line=line, executable=False) for line in (1, 2, 3)]
+    critical = _scored(*lows, raw(NET, Severity.CRITICAL, 0.01, line=9, executable=False))
+    assert critical.raw_points == Fraction(7, 4)  # 1 + 1 / 2 + 1 / 4, the critical one adds 0
+    assert [f.points for f in critical.findings] == [0.0, 1.0, 0.5, 0.25]
+    assert critical.score == 51
+    assert critical.max_issue_severity is Severity.CRITICAL
+    high = _scored(*lows, raw(NET, Severity.HIGH, 0.01, line=9, executable=False))
+    assert high.raw_points == Fraction(7, 4)
     assert high.score == 21
+    assert high.max_issue_severity is Severity.HIGH
 
 
 # --- the bands ---------------------------------------------------------------------------------
@@ -634,7 +682,7 @@ def test_everything_suppressed_leaves_the_score_at_zero_and_no_highest_severity(
     assert result.raw_points == 0
 
 
-# --- monotone: what holds, and the one gap that does not ---------------------------------------
+# --- monotone: adding a finding never lowers the score ------------------------------------------
 
 POOL_RULES = ("SCAN-EXEC-001", "SCAN-NET-001", "SCAN-CRED-001", "SCAN-DOC-001", "SCAN-INJ-001")
 CONFIDENCES = (0.4, 0.5, 0.7, 0.9, 1.0)
@@ -681,25 +729,30 @@ def test_the_score_is_between_0_and_100_and_the_raw_points_never_negative(
     assert result.score >= min(100, math.floor(result.raw_points))
 
 
-def test_known_gap_the_score_is_not_monotone_when_points_differ_inside_a_rule() -> None:
-    """Spec 6.2 says adding a finding never lowers the score; the formula of 5.4 does not keep it.
-
-    The weights 1, 1/2, 1/4 go to the findings of a rule in the order (file, line, note), so a
-    finding that comes first takes the whole weight and pushes a heavier one down. Here a script
-    reads `~/.ssh` (high, 22.75) and a note mentions it (medium, 7): 58.5 + 7 + 11.375 = 76.875,
-    score 76. A second note in a file that sorts first takes the weight 1 and pushes the script to
-    the weight 1/4: 58.5 + 7 + 3.5 + 5.6875 = 74.6875, score 74.
-
-    One line would restore the property: weigh the findings of a rule in the order of their
-    points, largest first (then by file, line and note). The plan fixes the order of the spec, so
-    this stays as written until the owner decides; the test then flips.
-    """
+def test_a_finding_added_beside_a_heavier_one_of_its_rule_does_not_lower_the_score() -> None:
+    """The case that broke the order of the spec (file, line, note). A script reads `~/.ssh` (high,
+    22.75) and a note mentions it (medium, 7). With the weights going by file, a second note in a
+    file that sorts first took the weight 1 and pushed the script down to 1/4: the score fell from
+    76 to 74. With the weights going by points the script keeps the weight 1 and the new note
+    takes 1/4: 58.5 + 22.75 + 3.5 = 84.75 becomes 58.5 + 22.75 + 3.5 + 1.75 = 86.5."""
     chain = raw(file="scripts/x.sh", line=2)
     script = raw(CRED, Severity.HIGH, 0.7, file="scripts/y.sh", line=1)
     note = raw(CRED, Severity.MEDIUM, 0.7, file="b.md", surface="instruction", executable=False)
     extra = raw(CRED, Severity.MEDIUM, 0.7, file="a.md", surface="instruction", executable=False)
     before = score_findings([chain, script, note])
     after = score_findings([chain, script, note, extra])
-    assert before.raw_points == Fraction(615, 8)  # 58.5 + 7 + 11.375
-    assert after.raw_points == Fraction(1195, 16)  # 58.5 + 7 + 3.5 + 5.6875
-    assert (before.score, after.score) == (76, 74)
+    assert (before.raw_points, after.raw_points) == (Fraction(339, 4), Fraction(173, 2))
+    assert (before.score, after.score) == (84, 86)
+
+
+@settings(max_examples=2000, deadline=None, derandomize=True)
+@given(existing=st.lists(_findings(), max_size=8), added=_findings())
+def test_adding_any_finding_never_lowers_the_score(
+    existing: list[RawFinding], added: RawFinding
+) -> None:
+    """Spec 6.2: a finding that is added, of any rule, file, line, severity, confidence and kind,
+    never lowers the exact sum or the score (the generator is not narrowed)."""
+    before = score_findings(existing)
+    after = score_findings([*existing, added])
+    assert after.raw_points >= before.raw_points
+    assert after.score >= before.score
