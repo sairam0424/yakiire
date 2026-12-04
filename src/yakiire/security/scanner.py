@@ -175,7 +175,7 @@ def scan_text(
     opts = ScanOptions(time_budget_s=time_budget_s, secret_check=secret_check, clock=clock)
     view = FileView.of(display_name(label), text, surface=surface, executable=surface == "code")
     outcome = scan_view(view, ScanContext.start(opts, "skill"), rules=TEXT_RULE_IDS)
-    found, capped = _capped(escalate_inj_002(outcome.findings))
+    found, capped = cap_findings(escalate_inj_002(outcome.findings))
     reasons = {*outcome.reasons, *([REASON_FINDINGS_CAP] if capped else [])}
     findings = tuple(_shown(each) for each in score_findings(found).findings)
     return TextScanResult(findings, not reasons, tuple(sorted(reasons)))
@@ -334,7 +334,7 @@ class _Collector:
             found = (*found, *doc_001(found, tuple(self.docs), self.tree.ctx))
         except DeadlineExpired:
             found = (*found, *self._stop(ROOT_FILE))
-        found, capped = _capped(found)
+        found, capped = cap_findings(found)
         if capped:
             self.reasons.add(REASON_FINDINGS_CAP)
         return found, self.reasons
@@ -365,15 +365,26 @@ class _Collector:
 
     def _stop(self, rel: str) -> tuple[RawFinding, ...]:
         """Say that the budget ran out at `rel`: the reason, and its one finding (only the first
-        time)."""
+        time). The finding belongs to an executable component when the file is one, also when
+        the budget ran out before the file was classified (its name and mode say so)."""
         self.reasons.add(REASON_TIME_BUDGET)
         if self.stopped:
             return ()
         self.stopped = True
-        verdict = self.classes.get(rel)
-        executable = verdict is not None and verdict.executable
-        gap = gap_finding(rel, REASON_TIME_BUDGET, self.tree.digest_of(rel), executable=executable)
+        gap = gap_finding(
+            rel, REASON_TIME_BUDGET, self.tree.digest_of(rel), executable=self._is_executable(rel)
+        )
         return (gap,)
+
+    def _is_executable(self, rel: str) -> bool:
+        verdict = self.classes.get(rel)
+        if verdict is not None:
+            return verdict.executable
+        member = next((each for each in self.tree.listing.members if each.rel == rel), None)
+        if member is None:  # the folder as a whole, not a file of it
+            return False
+        limit = self.tree.ctx.opts.max_file_bytes
+        return classify(rel, b"", member.size, member.executable, limit).executable
 
     # --- a text file -----------------------------------------------------------------------------
 
@@ -483,15 +494,18 @@ def _path_label(root: Path | str) -> str:
     """`root` as a report shows it: from the working folder, else with `~`, else in full."""
     try:
         cwd = Path.cwd()
-    except OSError:
-        cwd = Path(os.sep)
+    except OSError:  # the working folder is gone: only a path in full could be listed
+        return Path(os.path.normpath(root)).as_posix()
+    return display_path(root, cwd=cwd, home=_home())
+
+
+def _home() -> Path | None:
+    """The home folder, if there is one and it is a full path (`display_path` needs that)."""
     try:
-        home: Path | None = Path.home()
+        home = Path.home()
     except RuntimeError:
-        home = None
-    if home is not None and not home.is_absolute():
-        home = None
-    return display_path(root, cwd=cwd, home=home)
+        return None
+    return home if home.is_absolute() else None
 
 
 def _in_scan_order(members: Sequence[Member]) -> list[Member]:
@@ -499,7 +513,7 @@ def _in_scan_order(members: Sequence[Member]) -> list[Member]:
     return sorted(members, key=lambda member: member.rel.casefold() != _SKILL_FILE)
 
 
-def _capped(found: Sequence[RawFinding]) -> tuple[tuple[RawFinding, ...], bool]:
+def cap_findings(found: Sequence[RawFinding]) -> tuple[tuple[RawFinding, ...], bool]:
     """`found`, or its `MAX_FINDINGS` most severe findings (the same ones every time) and True."""
     if len(found) <= MAX_FINDINGS:
         return tuple(found), False
