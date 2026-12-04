@@ -7,6 +7,7 @@ override or an escape never reaches a terminal raw. Results are built by hand he
 is tested on its own; the report of a real scan is held against the spec in the fixture oracles.
 """
 
+import dataclasses
 import hashlib
 import json
 from collections.abc import Mapping
@@ -381,3 +382,15 @@ def test_the_text_json_escapes_what_a_terminal_must_not_see() -> None:
     line = text_json(TextScanResult((scored(file="a" + chr(0x202E) + "b"),), True, ()))
     assert line.isascii()
     assert "\\u202e" in line
+
+
+def test_a_number_that_is_not_a_number_is_refused_and_never_printed() -> None:
+    finding = dataclasses.replace(scored(), points=float("nan"))
+    with pytest.raises(ValueError, match="not JSON compliant"):
+        text_json(TextScanResult((finding,), True, ()))
+
+
+def test_the_delete_character_is_escaped_like_any_other_control() -> None:
+    line = text_json(TextScanResult((scored(file="a\x7fb"),), True, ()))
+    assert "\x7f" not in line
+    assert "a\\u007fb" in line

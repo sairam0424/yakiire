@@ -8,21 +8,17 @@ tree, started from one folder, print the same bytes.
 
 What is printed is one line per path: compact, keys sorted at every depth, and ASCII only. A name
 or an excerpt that holds a bidirectional override, a zero-width character, an escape or a line
-separator reaches the terminal as a `\\uXXXX` escape, never raw (JSON leaves only the delete
-character, U+007F, which is escaped here). The same object read back and put through canonical
-JSON gives the same digest, so a report can be checked from the line alone.
+separator reaches the terminal as a `\\uXXXX` escape, never raw (so does the delete character,
+U+007F). The same object read back and put through canonical JSON gives the same digest, so a
+report can be checked from the line alone.
 
 A plugin prints `{is_complete, plugin, recommendation, skills}` and a text scan prints
 `{findings, is_complete, reasons}`; the spec gives neither a schema string. Standard library only.
 """
 
 import json
-from typing import Final
 
 from yakiire.security.models import PluginScanResult, ScanResult, TextScanResult
-
-_DELETE: Final = "\x7f"
-_DELETE_ESCAPE: Final = "\\u007f"
 
 
 def to_report(result: ScanResult) -> dict[str, object]:
@@ -56,11 +52,11 @@ def text_json(result: TextScanResult) -> str:
 def _line(document: dict[str, object]) -> str:
     """`document` as one compact line, keys sorted, with nothing a terminal could act on.
 
-    `ensure_ascii` escapes every non-ASCII character and every control character below U+0020;
-    U+007F is ASCII and is the one that is left, so it is escaped here. In JSON text it can only
-    stand inside a string, so replacing it cannot change the structure.
+    `ensure_ascii` writes every character outside the printable ASCII range (U+0020 to U+007E)
+    as a `\\uXXXX` escape: controls, the delete character, bidirectional and zero-width
+    characters, lone surrogates and everything above. A NaN or an infinity is refused (it is not
+    JSON); the digest of a report would refuse it first.
     """
-    text = json.dumps(
+    return json.dumps(
         document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
     )
-    return text.replace(_DELETE, _DELETE_ESCAPE)

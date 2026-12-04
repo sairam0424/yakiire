@@ -327,7 +327,8 @@ class _Run:
             text = decode_tag_chars(line)
             if text:
                 self.ctx.deadline.check()
-                first = next(iter_hidden(line), (0, 0))[0]
+                # a tag character is always a hidden one, so there is a first
+                first, _ = next(iter_hidden(line))
                 self._decoded(text, number, first + 1)
 
     def _decoded(self, text: str, line: int, col: int) -> None:
