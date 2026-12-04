@@ -26,7 +26,8 @@ documented function; a payload a program uses is an assignment, an argument or a
 Findings are anchored where the view has the text: the tree counts bytes in a line and a lone
 carriage return as a line break, the view counts characters and breaks lines on the line feed
 only, so each position is mapped through the offset of the character. Per line the rule keeps one
-finding of each kind, at the first column. A file that gives no tree (a syntax error, a source
+finding of each kind, at the first column (the one kept is chosen before any finding is made,
+because a finding costs the length of its line). A file that gives no tree (a syntax error, a source
 that is too deep or too big for the parser, a lone surrogate) gives no finding and the reason in
 `PyScan.error`; so does a file over `max_ast_bytes`, which is not parsed (`ast.parse` cannot be
 interrupted and its memory grows with the source). The scan then reads the file with the regex form
@@ -39,6 +40,7 @@ Known gaps, pinned in tests/security/test_pyast.py: `getattr(os, 'system')(x)`, 
 
 import ast
 import warnings
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final
 
@@ -66,6 +68,7 @@ _EXEC_002: Final = "SCAN-EXEC-002"
 _EXEC_003: Final = "SCAN-EXEC-003"
 
 type Aliases = dict[str, set[str]]
+type Candidate = tuple[str, ast.expr]  # (note, the call or constant the finding is made from)
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,13 +190,36 @@ def _call_findings(
     view: FileView, positions: _Positions, aliases: Aliases, calls: list[ast.Call]
 ) -> list[RawFinding]:
     found: list[RawFinding] = []
-    for call in calls:
-        note = _risky_note(call, _qualified_names(call.func, aliases))
-        if note is None:
-            continue
+    for note, call in _earliest_per_row(_risky_calls(aliases, calls)):
         line, col = positions.locate(call)
         found.append(_finding(view, _EXEC_002, Severity.HIGH, 0.8, line, col, note))
     return found
+
+
+def _risky_calls(aliases: Aliases, calls: list[ast.Call]) -> Iterator[Candidate]:
+    """Each call that makes a finding, with its note."""
+    for call in calls:
+        note = _risky_note(call, _qualified_names(call.func, aliases))
+        if note is not None:
+            yield note, call
+
+
+def _earliest_per_row(candidates: Iterable[Candidate]) -> list[Candidate]:
+    """For each (row of the tree, note) the candidate that starts first in its row.
+
+    Only one finding of each kind is kept per line, and a finding costs the length of its line
+    (the digest hashes the line, the column is found by encoding the row), so the ones that would
+    be dropped are never made: a line of thousands of calls would otherwise cost the square of
+    its length. A line of the view may hold several rows of the tree (a lone carriage return), so
+    `_first_of_each_kind_per_line` still picks among the ones kept here.
+    """
+    first: dict[tuple[int, str], Candidate] = {}
+    for note, node in candidates:
+        key = (node.lineno, note)
+        held = first.get(key)
+        if held is None or node.col_offset < held[1].col_offset:
+            first[key] = (note, node)
+    return list(first.values())
 
 
 def _qualified_names(func: ast.expr, aliases: Aliases) -> tuple[str, ...]:
@@ -253,14 +279,20 @@ def _literal_findings(
     statements: set[int],
 ) -> list[RawFinding]:
     found: list[RawFinding] = []
+    for _, constant in _earliest_per_row(_long_literals(constants, statements)):
+        line, col = positions.locate(constant)
+        found.append(_finding(view, _EXEC_003, Severity.MEDIUM, 0.5, line, col, ""))
+    return found
+
+
+def _long_literals(constants: list[ast.Constant], statements: set[int]) -> Iterator[Candidate]:
+    """Each long string or bytes constant that is not a statement of its own, with no note."""
     for constant in constants:
         value = constant.value
         if id(constant) in statements:
             continue
         if isinstance(value, str | bytes) and len(value) >= LONG_LITERAL_CHARS:
-            line, col = positions.locate(constant)
-            found.append(_finding(view, _EXEC_003, Severity.MEDIUM, 0.5, line, col, ""))
-    return found
+            yield "", constant
 
 
 # --- findings -------------------------------------------------------------------------------------
