@@ -203,7 +203,7 @@ def _starting_below(inline: str, continuation: list[str]) -> tuple[str, list[str
         if not _strip_comment(text):
             continue  # blank, a comment or only properties: the value starts further down
         is_block = _LIST_ITEM_RE.match(text) or _MAPPING_RE.match(text)
-        if is_block or any(_LIST_ITEM_RE.match(line.strip()) for line in continuation):
+        if is_block or any(_LIST_ITEM_RE.match(other.strip()) for other in continuation):
             break
         return text, continuation[position + 1 :]
     return inline, continuation
