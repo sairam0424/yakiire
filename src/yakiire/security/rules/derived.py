@@ -149,13 +149,12 @@ def chain_001(findings: Iterable[RawFinding]) -> tuple[RawFinding, ...]:
     if not credentials or not send_files:
         return ()
     anchors: dict[str, RawFinding] = {}
-    for each in credentials:
+    for each in credentials:  # in file order, so the first of each file is its anchor
         if each.file in send_files:
             anchors.setdefault(each.file, each)
     if anchors:
         return tuple(
-            _chain(anchors[file], Severity.CRITICAL, 0.9, NOTE_SAME_FILE)
-            for file in sorted(anchors)
+            _chain(anchor, Severity.CRITICAL, 0.9, NOTE_SAME_FILE) for anchor in anchors.values()
         )
     return (_chain(credentials[0], Severity.HIGH, 0.8, NOTE_ACROSS_FILES),)
 

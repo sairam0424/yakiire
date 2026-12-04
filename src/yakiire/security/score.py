@@ -224,15 +224,10 @@ def _reported(finding: RawFinding, print_: str, is_suppressed: bool, share: Frac
     )
 
 
-def _report_order(finding: Finding) -> tuple[int, str, int, int, str, str]:
-    return (
-        _RANK[finding.severity],
-        finding.file,
-        finding.line,
-        finding.col,
-        finding.rule_id,
-        finding.note,
-    )
+def _report_order(finding: Finding) -> int:
+    """Critical first. The sort is stable, so the findings of one severity stay in the reading
+    order that `merge_findings` gave them: file, line, column, rule id and note."""
+    return _RANK[finding.severity]
 
 
 def _points_of(finding: RawFinding) -> Fraction:
