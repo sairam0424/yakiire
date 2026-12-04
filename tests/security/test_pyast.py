@@ -89,11 +89,12 @@ def test_a_clean_file_and_an_empty_one_are_parsed_and_give_nothing() -> None:
         assert result == PyScan((), True, None)
 
 
-def test_the_result_cannot_be_changed() -> None:
+def test_the_result_cannot_be_changed_and_carries_no_dictionary() -> None:
     result = scan("")
     attribute = "parsed"
     with pytest.raises(AttributeError):
         setattr(result, attribute, False)
+    assert not hasattr(result, "__dict__")
 
 
 # --- eval, exec, compile and __import__ -------------------------------------------------------
@@ -204,6 +205,16 @@ def test_a_name_bound_twice_is_read_as_every_module_it_may_stand_for() -> None:
     top-level ones, so a harmless rebinding inside a function must not win."""
     source = "import os as x\ndef f():\n    from json import dumps as x\nx.system(c)\n"
     assert spots(source) == [(4, 1, "os.system")]
+
+
+@pytest.mark.parametrize("module", ["os", "os.path"])
+def test_an_import_that_binds_the_top_package_is_kept_beside_a_later_rebinding(
+    module: str,
+) -> None:
+    """`import os.path` binds `os`; a name with no import at all reads as itself, so only a second
+    binding shows whether the first was kept."""
+    source = f"import {module}\nfrom json import dumps as os\nos.system(c)\n"
+    assert spots(source) == [(3, 1, "os.system")]
 
 
 # --- subprocess with shell=True ----------------------------------------------------------------
@@ -350,6 +361,30 @@ def test_a_call_and_a_literal_on_one_line_are_two_findings_of_two_rules() -> Non
 def test_the_column_counts_characters_not_the_bytes_of_the_syntax_tree() -> None:
     source = "s = 'é€'; eval(x)"
     assert spots(source) == [(1, source.index("eval") + 1, "eval")]
+
+
+def test_the_column_counts_characters_inside_an_f_string_too() -> None:
+    source = 'f"é€{eval(x)}"'
+    assert spots(source) == [(1, source.index("eval") + 1, "eval")]
+
+
+def test_the_excerpt_begins_a_fixed_distance_before_the_finding() -> None:
+    """Twenty characters of the line before the match are shown, so a column that is off by one
+    moves the whole excerpt."""
+    call = "padding = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; eval(code)"
+    literal = "padding = 'yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy'; value = '" + "A" * LITERAL_CHARS + "'"
+    (called,) = scan(call).findings
+    (long_one,) = scan(literal).findings
+    assert called.excerpt == excerpt_at(call, call.index("eval"))
+    assert long_one.excerpt == excerpt_at(literal, literal.index("'A"))
+
+
+def test_a_lone_carriage_return_before_a_later_line_moves_nothing() -> None:
+    """Each lone carriage return is one character both for the tree and for the view, so the
+    offset of a call after two of them is the one the view has."""
+    source = "a = 1\rb = 2\rc = eval(z)"
+    assert len(code_view(source).lines) == 1
+    assert [(f.line, f.col) for f in scan(source).findings] == [(1, source.index("eval") + 1)]
 
 
 def test_an_indented_call_is_found_at_its_first_character() -> None:

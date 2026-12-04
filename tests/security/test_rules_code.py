@@ -215,7 +215,13 @@ def test_a_credential_path_is_high_in_code_and_medium_everywhere_else(
 @pytest.mark.parametrize("text", ["source .env", "cp .env.local /tmp/x", "load_dotenv('.env')"])
 def test_a_dot_env_file_is_a_high_finding_in_code(text: str) -> None:
     (found,) = cred_001(view_of(text, "code"), make_ctx())
-    assert (found.severity, found.col) == (Severity.HIGH, text.index(".env") + 1)
+    assert (found.rule_id, found.severity, found.confidence) == (
+        "SCAN-CRED-001",
+        Severity.HIGH,
+        0.7,
+    )
+    assert found.col == text.index(".env") + 1
+    assert (found.line_digest, found.note) == (line_digest(text), "")
 
 
 @pytest.mark.parametrize("surface", ["instruction", "config"])
@@ -408,6 +414,25 @@ def test_exec_003_findings_are_cut_at_the_cap_in_the_order_of_the_file() -> None
     assert found[-1].line == MAX_FINDINGS
 
 
+def test_the_literal_pass_reads_no_line_after_the_cap_is_reached() -> None:
+    """Counted with the clock: one look at each line of the first pass and each line the second
+    pass reads. The second pass stops at the 10,000th literal and never asks for the last line."""
+    literal = "x = '" + "A" * LONG_LITERAL_CHARS + "'\n"
+    view = code_view(literal * MAX_FINDINGS + "y = 1\n")
+    lines = MAX_FINDINGS + 1
+    ctx = make_ctx(clock=StepClock(1.0), budget_s=2 * lines - 0.5)
+    assert len(exec_003(view, ctx)) == MAX_FINDINGS
+
+
+def test_the_findings_of_a_code_file_with_credentials_and_dot_env_files_are_cut_at_the_cap() -> (
+    None
+):
+    pairs = "cat ~/.ssh/id_rsa\nsource .env\n" * (MAX_FINDINGS * 6 // 10)
+    found = cred_001(code_view(pairs), make_ctx())
+    assert len(found) == MAX_FINDINGS
+    assert [each.line for each in found] == list(range(1, MAX_FINDINGS + 1))
+
+
 # --- the decode calls the derived step makes critical ---------------------------------------------
 
 
@@ -431,6 +456,7 @@ def test_a_decode_call_in_code_is_a_critical_candidate_of_confidence_08(text: st
     )
     assert (found.line, found.surface, found.executable, found.note) == (1, "code", True, "")
     assert found.line_digest == line_digest(text)
+    assert found.excerpt == excerpt_at(text, found.col - 1)
 
 
 @pytest.mark.parametrize(

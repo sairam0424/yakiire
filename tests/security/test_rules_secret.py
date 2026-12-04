@@ -222,6 +222,7 @@ def test_the_error_is_a_scanner_error_with_the_reason_the_report_names() -> None
         secret_001(make_view("x"), ctx_of(make_options(no_secret_check=True)))
     assert raised.value.reason == REASON_UNAVAILABLE
     assert raised.value.exit_code == 2
+    assert str(raised.value) == "secret_rule_unavailable: no check was given"
 
 
 def test_a_check_that_fails_makes_the_rule_unavailable_and_keeps_the_cause() -> None:
@@ -233,6 +234,7 @@ def test_a_check_that_fails_makes_the_rule_unavailable_and_keeps_the_cause() -> 
         secret_001(make_view("a line with a secret-looking value\n"), ctx)
     assert isinstance(raised.value.__cause__, ImportError)
     assert raised.value.reason == REASON_UNAVAILABLE
+    assert str(raised.value) == "secret_rule_unavailable: the check failed with ImportError"
 
 
 @pytest.mark.parametrize("error", [RuntimeError, ValueError, OSError, RecursionError, MemoryError])

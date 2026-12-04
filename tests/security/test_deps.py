@@ -11,7 +11,7 @@ import pytest
 
 from tests.security.rule_helpers import StepClock, make_ctx, make_view, places
 from yakiire.security.catalog_examples import EXAMPLES
-from yakiire.security.models import LINE_WINDOW, Severity, Surface
+from yakiire.security.models import LINE_WINDOW, MAX_FINDINGS, Severity, Surface
 from yakiire.security.rules.deps import InstallCommand, dep_001, dep_002, parse_install_line
 from yakiire.security.rules.view import excerpt_at, line_digest
 from yakiire.security.text import DeadlineExpired
@@ -469,6 +469,13 @@ def test_a_finding_is_low_with_confidence_05_and_carries_the_line_and_the_view()
     assert found[0].excerpt == excerpt_at("  ; pip install requests", 4)
 
 
+def test_the_excerpt_begins_a_fixed_distance_before_the_installer() -> None:
+    line = "cd /a/rather/long/directory/path && pip install requests"
+    (found,) = dep_001(make_view(line), make_ctx())
+    assert found.col == line.index("pip") + 1
+    assert found.excerpt == excerpt_at(line, line.index("pip"))
+
+
 def test_each_line_with_a_finding_gives_one_in_the_order_of_the_file() -> None:
     text = "pip install a\nnothing\nnpm install b\n  yarn add c==1\nuv pip install d\n"
     assert places(dep_001(make_view(text), make_ctx())) == [
@@ -476,6 +483,12 @@ def test_each_line_with_a_finding_gives_one_in_the_order_of_the_file() -> None:
         (DEP_001, 3, 1),
         (DEP_001, 5, 1),
     ]
+
+
+def test_the_findings_are_cut_at_the_cap() -> None:
+    found = dep_001(make_view("pip install a\n" * (MAX_FINDINGS + 5)), make_ctx())
+    assert len(found) == MAX_FINDINGS
+    assert found[-1].line == MAX_FINDINGS
 
 
 def test_the_note_of_the_view_is_the_note_of_the_finding() -> None:
@@ -568,11 +581,12 @@ def test_a_command_is_unpinned_when_its_first_package_has_no_version() -> None:
     assert InstallCommand(1, ()).is_unpinned is False
 
 
-def test_a_command_cannot_be_changed() -> None:
+def test_a_command_cannot_be_changed_and_carries_no_dictionary() -> None:
     command = InstallCommand(1, ("a",))
     attribute = "col"
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(command, attribute, 2)
+    assert not hasattr(command, "__dict__")
 
 
 # --- DEP-002 --------------------------------------------------------------------------------------
