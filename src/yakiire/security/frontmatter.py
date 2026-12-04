@@ -198,17 +198,15 @@ def _starting_below(inline: str, continuation: list[str]) -> tuple[str, list[str
     below the key as well, and so does a plain scalar that has a dash line further down: those are
     left as they are, because the readers of lists and of plain scalars take them from there.
     """
-    start = next((number for number, line in enumerate(continuation) if _is_content(line)), None)
-    if start is None:
-        return inline, continuation
-    text = _without_properties(continuation[start]).strip()
-    rest = continuation[start + 1 :]
-    if not text:  # only properties are on that line: the value starts further down
-        return _starting_below(inline, rest)
-    is_block = _LIST_ITEM_RE.match(text) or _MAPPING_RE.match(text)
-    if is_block or any(_LIST_ITEM_RE.match(line.strip()) for line in continuation):
-        return inline, continuation
-    return text, rest
+    for position, line in enumerate(continuation):
+        text = _without_properties(line).strip()
+        if not _strip_comment(text):
+            continue  # blank, a comment or only properties: the value starts further down
+        is_block = _LIST_ITEM_RE.match(text) or _MAPPING_RE.match(text)
+        if is_block or any(_LIST_ITEM_RE.match(line.strip()) for line in continuation):
+            break
+        return text, continuation[position + 1 :]
+    return inline, continuation
 
 
 def _continuation(block: _Block, index: int, *, allow_list_items: bool) -> list[str]:

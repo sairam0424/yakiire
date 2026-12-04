@@ -289,3 +289,10 @@ def test_known_gap_a_merge_key_hides_the_keys_it_merges(block: str) -> None:
     result = read_frontmatter(skill(block))
     assert result.ok is True
     assert "hooks" not in result.keys
+
+
+def test_thousands_of_lines_that_hold_only_properties_below_a_key_do_not_stop_the_reader() -> None:
+    """The reader never raises, whatever the block holds: a value that starts below a key is looked
+    for with a loop, so the number of lines in front of it is no depth of recursion."""
+    block = "allowed-tools:\n" + "  &a\n" * 5_000 + "  [Bash]"
+    assert read_frontmatter(skill(block)).allowed_tools == ("Bash",)
