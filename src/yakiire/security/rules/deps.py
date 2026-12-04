@@ -30,13 +30,24 @@ quote that holds a separator, and a package more than one window after the insta
 name, for the features step. The regex that finds the installers is built on first use and reads
 a line in time that grows with its length (tests/security/test_deps_cost.py runs it over lines of
 1 MiB); the deadline is asked once for each installer found, so a line made of thousands of
-installers is stopped by it, not by the regex. Standard library only.
+installers is stopped by it, not by the regex.
+
+The features step counts the distinct dependencies of a skill (`dependency_count`, S12 5.5): the
+packages of its install lines and the names listed in `requirements*.txt` and in the dependency
+maps of `package.json`. `package_name` cuts a package down to its name (no version, extras,
+marker or scope version; lower case), `install_line_names` gives the names of one line (asking the
+deadline for each installer, as `dep_001` does) and `dependency_names` gives the names of one
+requirements file or manifest, given its path and its text, never opened here. Standard library
+only.
 """
 
+import json
 import re
 import shlex
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cache
+from itertools import islice
 from typing import Final
 
 from yakiire.security.models import LINE_WINDOW, MAX_FINDINGS, RawFinding, Severity
@@ -71,6 +82,13 @@ VALUE_OPTIONS: Final = frozenset(
 )
 NOT_INDEX_PREFIXES: Final = ("./", "../", "/", "~", "git+", "http://", "https://", "file:")
 VERSION_MARKS: Final = ("==", "~=", "!=", "<", ">")
+MAX_DEPENDENCIES: Final = 10_000  # names kept from one file, and counted for one skill
+DEPENDENCY_MAPS: Final = (
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+)
 
 # `sudo` takes ONE blank here; the run of blanks after it is the `[ \t]*` that ends every start.
 # A `+` before that `*` would try each split of one run between the two, so a line of `sudo` and n
@@ -83,6 +101,14 @@ _INSTALLER: Final = (
 )
 _SEPARATORS: Final = r"[;&|]"
 _NPM_FAMILY: Final = frozenset({"npm", "pnpm"})
+_NAME_ENDS: Final = frozenset("@=<>~![;( \t")  # what ends a package name after its first character
+_SCOPE_MARK: Final = "@"
+_MANIFEST_NAME: Final = "package.json"
+_REQUIREMENTS_PREFIX: Final = "requirements"
+_REQUIREMENTS_SUFFIX: Final = ".txt"
+_COMMENT_START: Final = "#"
+_OPTION_START: Final = "-"
+_BYTE_ORDER_MARK: Final = "\ufeff"
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +159,78 @@ def parse_install_line(line: str) -> tuple[InstallCommand, ...]:
     """The install commands of `line` that are not skipped, in order."""
     commands = (_command_of(line, match) for match in _installer_pattern().finditer(line))
     return tuple(command for command in commands if command is not None)
+
+
+def install_line_names(ctx: ScanContext, line: str) -> tuple[str, ...]:
+    """The names of the packages of every install command of `line` that is not skipped, in order
+    (a name that comes twice comes twice). Raises DeadlineExpired."""
+    names: list[str] = []
+    for match in _installer_pattern().finditer(line):
+        ctx.deadline.check()
+        command = _command_of(line, match)
+        if command is not None:
+            names.extend(name for package in command.packages if (name := package_name(package)))
+    return tuple(names)
+
+
+def package_name(token: str) -> str:
+    """The name in lower case of the package a word of an install line or a requirements file
+    stands for: `Requests==2` and `requests[security]>=2` are `requests`, `left-pad@1.3.0` is
+    `left-pad` and `@scope/pkg@1.2.3` is `@scope/pkg`. Empty when the word has no name."""
+    start = 1 if token.startswith(_SCOPE_MARK) else 0
+    stop = next((at for at in range(start, len(token)) if token[at] in _NAME_ENDS), len(token))
+    name = token[:stop].casefold()
+    return "" if name == _SCOPE_MARK else name
+
+
+def dependency_names(rel: str, text: str) -> tuple[str, ...]:
+    """The distinct names listed in `text`, the content of the file `rel`, when it is a
+    `requirements*.txt` or a `package.json` (at any depth, in any letter case); else none. At most
+    `MAX_DEPENDENCIES` names, in the order they come."""
+    base = rel.rsplit("/", 1)[-1].casefold()
+    if base == _MANIFEST_NAME:
+        names = _manifest_names(text)
+    elif base.startswith(_REQUIREMENTS_PREFIX) and base.endswith(_REQUIREMENTS_SUFFIX):
+        names = _requirements_names(text)
+    else:
+        return ()
+    return tuple(islice(_distinct(names), MAX_DEPENDENCIES))
+
+
+def _distinct(names: Iterable[str]) -> Iterator[str]:
+    seen: set[str] = set()
+    for name in names:
+        if name and name not in seen:
+            seen.add(name)
+            yield name
+
+
+def _requirements_names(text: str) -> Iterator[str]:
+    """The names of a requirements file: one for each line that is not blank, a comment, an option
+    (`-r`, `-e`, `--index-url`) or a path or a URL, which name no package of an index. A comment
+    after a requirement needs no handling: a name ends at the blank in front of its `#`."""
+    for line in text.split("\n"):
+        entry = line.strip()
+        if not entry or entry.startswith((_COMMENT_START, _OPTION_START)):
+            continue
+        if not entry.casefold().startswith(NOT_INDEX_PREFIXES):
+            yield package_name(entry)
+
+
+def _manifest_names(text: str) -> Iterator[str]:
+    """The keys of the dependency maps of a `package.json`; nothing for text that is not JSON (or
+    nests too deeply to read) or is not an object."""
+    try:
+        document = json.loads(text.removeprefix(_BYTE_ORDER_MARK))
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(document, dict):
+        return
+    for key in DEPENDENCY_MAPS:
+        section = document.get(key)
+        if isinstance(section, dict):
+            for name in section:
+                yield name.casefold()
 
 
 def _first_unpinned(ctx: ScanContext, line: str) -> InstallCommand | None:
