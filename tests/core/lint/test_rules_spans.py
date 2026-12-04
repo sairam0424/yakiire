@@ -10,7 +10,7 @@ import random
 
 import pytest
 
-from yakiire.core.lint.rules.spans import code_spans
+from yakiire.core.lint.rules.spans import code_spans, inside_code
 
 
 @pytest.mark.parametrize(
@@ -62,3 +62,27 @@ def test_the_spans_are_the_ones_the_suppression_scan_reads() -> None:
     for _ in range(2_000):
         line = "".join(rng.choice("`` ab") for _ in range(rng.randrange(0, 40)))
         assert code_spans(line) == _code_spans(line), line
+
+
+@pytest.mark.parametrize(
+    ("position", "inside"),
+    [
+        (-1, False),
+        (0, False),
+        (1, True),
+        (2, True),
+        (3, False),
+        (4, False),
+        (5, True),
+        (6, True),
+        (7, False),
+    ],
+)
+def test_a_position_is_inside_a_span_from_its_first_backtick_to_the_one_before_its_end(
+    position: int, inside: bool
+) -> None:
+    assert inside_code([(1, 3), (5, 7)], position) is inside
+
+
+def test_no_spans_hold_no_position() -> None:
+    assert inside_code([], 0) is False

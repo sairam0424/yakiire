@@ -12,8 +12,8 @@ about it.
 from collections.abc import Iterable
 from typing import Final
 
-from yakiire.core.lint.models import Finding, LintContext, Rule, RuleSkipped, SkillFacts
-from yakiire.core.lint.rules.bounded import capped
+from yakiire.core.lint.models import Finding, LintContext, Rule, SkillFacts
+from yakiire.core.lint.rules.bounded import capped, located_body
 from yakiire.core.lint.rules.common import finding, skill_rule
 from yakiire.core.lint.rules.fields import skill_file
 
@@ -25,10 +25,8 @@ def cfg_001(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     from yakiire.core.lint.suppress import find_ignores
 
     parsed = facts.parsed
-    if parsed.body is None or parsed.body_first_line is None:
-        # the body could not be located
-        raise RuleSkipped
-    _, malformed = find_ignores(parsed.body, parsed.body_first_line)
+    body, first_line = located_body(parsed)
+    _, malformed = find_ignores(body, first_line)
     return capped(
         finding(
             "SK-CFG-001",

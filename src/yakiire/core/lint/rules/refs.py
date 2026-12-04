@@ -22,8 +22,14 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Final
 
-from yakiire.core.lint.models import Finding, LintContext, Rule, RuleSkipped, SkillFacts
-from yakiire.core.lint.rules.bounded import capped, read_optional, whole_folder
+from yakiire.core.lint.models import Finding, LintContext, Rule, SkillFacts
+from yakiire.core.lint.rules.bounded import (
+    capped,
+    located_body,
+    located_folder,
+    read_optional,
+    whole_folder,
+)
 from yakiire.core.lint.rules.common import (
     BodyLine,
     body_lines,
@@ -55,10 +61,8 @@ _LIST_ITEM_RE: Final = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
 def ref_001(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-REF-001: every file the body names exists in the skill folder."""
     parsed = facts.parsed
-    if parsed.root is None or parsed.body is None or parsed.body_first_line is None:
-        # there is no folder to look in, or no body to read
-        raise RuleSkipped
-    return capped(_named_findings(parsed, parsed.root, parsed.body, parsed.body_first_line))
+    root, body, first_line = located_folder(parsed)
+    return capped(_named_findings(parsed, root, body, first_line))
 
 
 def _named_findings(
@@ -111,12 +115,9 @@ def _outside(parsed: ParsedSkill, item: Reference) -> Finding:
 
 def ref_002(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-REF-002: a Markdown file the body names links no other Markdown file of the skill."""
-    parsed = facts.parsed
-    if parsed.root is None or parsed.body is None or parsed.body_first_line is None:
-        # there is no folder to look in, or no body to read
-        raise RuleSkipped
+    _, body, first_line = located_folder(facts.parsed)
     whole_folder(facts)
-    found = capped(_nested_findings(facts, parsed.body, parsed.body_first_line))
+    found = capped(_nested_findings(facts, body, first_line))
     whole_folder(facts)
     return found
 
@@ -231,11 +232,8 @@ def _opens_with_contents(text: str) -> bool:
 def ref_004(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-REF-004: no path of the body is written with backslashes."""
     parsed = facts.parsed
-    if parsed.body is None or parsed.body_first_line is None:
-        # the body could not be located
-        raise RuleSkipped
-    lines = body_lines(parsed.body, parsed.body_first_line)
-    return capped(_backslash_findings(parsed, lines))
+    body, first_line = located_body(parsed)
+    return capped(_backslash_findings(parsed, body_lines(body, first_line)))
 
 
 def _backslash_findings(parsed: ParsedSkill, lines: Iterable[BodyLine]) -> Iterator[Finding]:

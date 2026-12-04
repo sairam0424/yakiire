@@ -36,6 +36,12 @@ def code_spans(text: str) -> list[Span]:
     return spans
 
 
+def inside_code(spans: Sequence[Span], position: int) -> bool:
+    """Whether the character at `position` is part of one of `spans` (a span includes the
+    backticks that open and close it)."""
+    return any(start <= position < end for start, end in spans)
+
+
 def _next_run_of_same_width(runs: Sequence[Span]) -> list[int | None]:
     partner: list[int | None] = [None] * len(runs)
     latest: dict[int, int] = {}

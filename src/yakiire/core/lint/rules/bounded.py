@@ -12,15 +12,39 @@ one file below the skill folder as text, charged to the budget the stages spent 
 
 from collections.abc import Iterable
 from itertools import islice
+from pathlib import Path
 
 from yakiire.core.lint.models import Finding, RuleSkipped, SkillFacts
 from yakiire.core.skillfmt.constants import MAX_FINDINGS_PER_SKILL
+from yakiire.core.skillfmt.models import ParsedSkill
 from yakiire.core.skillfmt.tree import read_text
 
 
 def capped(findings: Iterable[Finding]) -> tuple[Finding, ...]:
     """The findings in order, at most `MAX_FINDINGS_PER_SKILL` and one more."""
     return tuple(islice(findings, MAX_FINDINGS_PER_SKILL + 1))
+
+
+def located_body(parsed: ParsedSkill) -> tuple[str, int]:
+    """The body of the skill and the number of its first line; RuleSkipped when the body could not
+    be located (the engine skips a rule that needs one before it runs, so this is for a caller that
+    is not the engine)."""
+    match (parsed.body, parsed.body_first_line):
+        case (str() as body, int() as first_line):
+            return body, first_line
+    # no closing delimiter, so no body
+    raise RuleSkipped
+
+
+def located_folder(parsed: ParsedSkill) -> tuple[Path, str, int]:
+    """The folder of the skill, its body and the number of the first line of the body; RuleSkipped
+    when the skill has no folder to look in or no body to read."""
+    root = parsed.root
+    if root is None:
+        # a skill made from text has no folder
+        raise RuleSkipped
+    body, first_line = located_body(parsed)
+    return root, body, first_line
 
 
 def whole_folder(facts: SkillFacts) -> None:

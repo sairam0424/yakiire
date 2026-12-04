@@ -22,8 +22,8 @@ import re
 from collections.abc import Iterable, Iterator
 from typing import Final
 
-from yakiire.core.lint.models import Finding, LintContext, Rule, RuleSkipped, SkillFacts
-from yakiire.core.lint.rules.bounded import capped, read_optional, whole_folder
+from yakiire.core.lint.models import Finding, LintContext, Rule, SkillFacts
+from yakiire.core.lint.rules.bounded import capped, located_body, read_optional, whole_folder
 from yakiire.core.lint.rules.common import (
     BodyLine,
     body_lines,
@@ -32,7 +32,7 @@ from yakiire.core.lint.rules.common import (
     skill_rule,
 )
 from yakiire.core.lint.rules.fields import escalated, key_finding, shown, skill_file
-from yakiire.core.lint.rules.spans import code_spans
+from yakiire.core.lint.rules.spans import code_spans, inside_code
 from yakiire.core.skillfmt.constants import (
     ABS_PATH_RE,
     HOME_RE,
@@ -141,10 +141,8 @@ def _user_path_findings(parsed: ParsedSkill, lines: Iterable[BodyLine]) -> Itera
 def port_003(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-PORT-003: no line of code starts with a command of one operating system."""
     parsed = facts.parsed
-    if parsed.body is None or parsed.body_first_line is None:
-        # the body could not be located
-        raise RuleSkipped
-    return capped(_os_findings(parsed, parsed.body, parsed.body_first_line))
+    body, first_line = located_body(parsed)
+    return capped(_os_findings(parsed, body, first_line))
 
 
 def _os_findings(parsed: ParsedSkill, body: str, first_line: int) -> Iterator[Finding]:
@@ -181,10 +179,8 @@ def port_004(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-PORT-004: no phrase that goes out of date outside a `<details>` block or an Old
     patterns section."""
     parsed = facts.parsed
-    if parsed.body is None or parsed.body_first_line is None:
-        # the body could not be located
-        raise RuleSkipped
-    return capped(_time_findings(parsed, parsed.body, parsed.body_first_line))
+    body, first_line = located_body(parsed)
+    return capped(_time_findings(parsed, body, first_line))
 
 
 def _time_findings(parsed: ParsedSkill, body: str, first_line: int) -> Iterator[Finding]:
@@ -234,10 +230,7 @@ def _details_tags(text: str) -> tuple[int, int]:
     spans = code_spans(text)
 
     def outside(pattern: re.Pattern[str]) -> int:
-        return sum(
-            not any(start <= match.start() < end for start, end in spans)
-            for match in pattern.finditer(text)
-        )
+        return sum(not inside_code(spans, match.start()) for match in pattern.finditer(text))
 
     return outside(_DETAILS_OPEN_RE), outside(_DETAILS_CLOSE_RE)
 

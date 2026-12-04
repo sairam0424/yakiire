@@ -14,9 +14,15 @@ import pytest
 
 from tests.core.lint.helpers import GOOD_SKILL, facts_for, facts_of, finding, write_files
 from yakiire.core.lint.models import Finding, RuleSkipped, SkillFacts
-from yakiire.core.lint.rules.bounded import capped, read_optional, whole_folder
+from yakiire.core.lint.rules.bounded import (
+    capped,
+    located_body,
+    located_folder,
+    read_optional,
+    whole_folder,
+)
 from yakiire.core.skillfmt.constants import MAX_FINDINGS_PER_SKILL
-from yakiire.core.skillfmt.parser import parse_skill
+from yakiire.core.skillfmt.parser import parse_skill, parse_text
 from yakiire.core.skillfmt.tree import ReadBudget, SkillTree, build_tree
 
 OPEN_TREE = SkillTree(files=(), dirs=(), symlinks=(), special=(), truncated=False)
@@ -157,3 +163,36 @@ def test_a_link_is_not_read(tmp_path: Path) -> None:
     assert root is not None
     (root / "references" / "link.md").symlink_to("a.md")
     assert read_optional(facts, "references/link.md") is None
+
+
+# --- located_body and located_folder ---------------------------------------------------------
+
+
+def test_the_body_of_a_skill_and_its_first_line_are_given_together() -> None:
+    skill = parse_text(GOOD_SKILL, dir_name="demo")
+    assert located_body(skill) == ("\n# Demo\n\n1. Run the demo.\n", 5)
+
+
+def test_a_skill_whose_frontmatter_is_never_closed_has_no_body_to_locate() -> None:
+    with pytest.raises(RuleSkipped):
+        located_body(parse_text("---\nname: demo\n", dir_name="demo"))
+
+
+def test_an_empty_body_is_still_a_located_body() -> None:
+    assert located_body(parse_text("---\nname: demo\n---\n", dir_name="demo")) == ("", 4)
+
+
+def test_the_folder_comes_with_the_body_and_its_first_line(tmp_path: Path) -> None:
+    root = write_files(tmp_path / "demo", {"SKILL.md": GOOD_SKILL})
+    assert located_folder(parse_skill(root)) == (root, "\n# Demo\n\n1. Run the demo.\n", 5)
+
+
+def test_a_skill_with_no_folder_has_nothing_to_look_in() -> None:
+    with pytest.raises(RuleSkipped):
+        located_folder(parse_text(GOOD_SKILL, dir_name="demo"))
+
+
+def test_a_skill_with_a_folder_but_no_body_has_nothing_to_read(tmp_path: Path) -> None:
+    root = write_files(tmp_path / "demo", {"SKILL.md": "---\nname: demo\n"})
+    with pytest.raises(RuleSkipped):
+        located_folder(parse_skill(root))

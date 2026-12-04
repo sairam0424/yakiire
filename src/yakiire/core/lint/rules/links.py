@@ -31,7 +31,7 @@ from urllib.parse import unquote
 
 from yakiire.core.lint.rules.common import BodyLine, body_lines, fence_line_ranges
 from yakiire.core.lint.rules.paths import Resolved, resolve
-from yakiire.core.lint.rules.spans import code_spans
+from yakiire.core.lint.rules.spans import code_spans, inside_code
 from yakiire.core.skillfmt.constants import PATH_REF_RE
 
 _BACKTICK: Final = "`"
@@ -128,7 +128,7 @@ def _is_link(text: str, start: int, spans: list[tuple[int, int]]) -> bool:
     """Whether the `](` at `start` closes a link text opened earlier on the line, outside code."""
     if text.find(_OPENING_BRACKET, 0, start) == -1:
         return False
-    return not any(begin <= start < end for begin, end in spans)
+    return not inside_code(spans, start)
 
 
 def _reference(line: BodyLine, match: re.Match[str], base: str) -> Iterator[Reference]:
@@ -142,5 +142,6 @@ def _file_of(target: str) -> str | None:
     """The file a link target names, decoded, or None when it names no file of the skill."""
     if target.startswith(_ABSOLUTE) or _SCHEME_RE.match(target) is not None:
         return None
-    path = unquote(_FRAGMENT_OR_QUERY_RE.split(target, maxsplit=1)[0])
+    cut = _FRAGMENT_OR_QUERY_RE.search(target)
+    path = unquote(target if cut is None else target[: cut.start()])
     return path if path.strip() else None
