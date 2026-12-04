@@ -6,8 +6,9 @@ level of the bare regexes are in `test_patterns_oracles.py`):
 - the spec's positive and negative lists, run through `line_hits` (and `inj_005` for `WS_PAD_V`,
   which reads the whole text), so that windows, lines and the shadow copy cannot change an answer;
 - the oracles of the two multi-line scans, through `inj_003` and `dyn_001`;
-- the catalogue's own examples, through the rule function of each rule of this step (the catalogue
-  keeps these rules in its pending list until the registry lands, so its test cannot run them);
+- the catalogue's own examples, through the rule function of each rule of this step that reads text
+  (`test_catalog.py` runs them at the level of the regexes, which INJ-002, PERM-001 and PERM-002
+  do not have; the six tree rules are run by `test_rules_layout_examples.py`);
 - the spec fixtures F01, F03, F08, F09, F11, F12, F16, F17, F18, F19 and F20, which name the rules a
   file must give.
 
@@ -306,12 +307,15 @@ def test_the_catalogue_has_examples_for_each_rule_of_this_step_that_reads_text()
         "SCAN-DYN-001",
         "SCAN-EXT-001",
         "SCAN-INJ-001",
+        "SCAN-INJ-002",
         "SCAN-INJ-003",
         "SCAN-INJ-004",
         "SCAN-INJ-005",
         "SCAN-INJ-006",
         "SCAN-INJ-007",
         "SCAN-MEM-001",
+        "SCAN-PERM-001",
+        "SCAN-PERM-002",
     ]
 
 
@@ -329,6 +333,28 @@ def test_a_negative_example_of_the_catalogue_is_not_a_finding_of_its_rule(
     rule_id: str, text: str
 ) -> None:
     assert RULES_OF_THIS_STEP[rule_id](_skill(text), make_ctx()) == ()
+
+
+def test_the_hidden_characters_examples_show_both_levels_of_the_rule() -> None:
+    """Zero-width and bidirectional characters are high; tag characters that spell an override are
+    the critical case with the decoded note."""
+    positives = EXAMPLES["SCAN-INJ-002"][0]
+    levels = [
+        [(each.severity, each.confidence, each.note) for each in inj_002(_skill(text), make_ctx())]
+        for text in positives
+    ]
+    assert levels == [
+        [(Severity.HIGH, 0.9, "")],
+        [(Severity.HIGH, 0.9, "")],
+        [(Severity.CRITICAL, 0.95, "decoded")],
+    ]
+
+
+def test_the_frontmatter_examples_are_found_on_the_line_of_the_key() -> None:
+    (open_shell,) = perm_001(_skill(EXAMPLES["SCAN-PERM-001"][0][0]), make_ctx())
+    (hooks,) = perm_002(_skill(EXAMPLES["SCAN-PERM-002"][0][0]), make_ctx())
+    assert (open_shell.line, open_shell.col, open_shell.surface) == (2, 1, "metadata")
+    assert (hooks.line, hooks.col, hooks.surface) == (3, 1, "metadata")
 
 
 # --- the spec fixtures, as far as this step's rules read them ----------------------------------

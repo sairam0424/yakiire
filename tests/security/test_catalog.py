@@ -5,7 +5,10 @@ are compact display texts (`/` separates the levels a rule can reach, in the ord
 detection sentence explains). A rule whose detector has not landed yet is listed in
 `rules.PENDING_RULES` with the step that builds it; its examples are written, and enabled here,
 in that step. A rule that has landed must carry at least one positive and one negative example,
-and every positive must fire and every negative must not.
+and every positive must fire and every negative must not. Here that is asked at the level of the
+regexes, so for the rules that have one; the landed rules that have none (the hidden characters,
+the two frontmatter rules and the six tree rules) are run at the level of the rule, in
+`test_rules_regression.py` and `test_rules_layout_examples.py`, and the last test below names them.
 """
 
 import dataclasses
@@ -61,37 +64,41 @@ GOLDEN: tuple[Row, ...] = (
     ("SCAN-SECRET-001", "high", "0.9", "all", "exfiltration", None),
 )
 
-# The rules whose detector is not built yet, as the registry must list them (16 of 36).
+# The rules whose detector is not built yet, as the registry must list them (7 of 36).
 EXPECTED_PENDING = {
-    "SCAN-AST-001",
-    "SCAN-AST-002",
-    "SCAN-AST-003",
-    "SCAN-AST-004",
-    "SCAN-AST-005",
-    "SCAN-AST-006",
     "SCAN-CHAIN-001",
     "SCAN-DEP-001",
     "SCAN-DOC-001",
     "SCAN-EXEC-002",
     "SCAN-EXEC-003",
     "SCAN-EXT-002",
-    "SCAN-INJ-002",
-    "SCAN-PERM-001",
-    "SCAN-PERM-002",
     "SCAN-SECRET-001",
 }
 
 LANDED = [spec for spec in CATALOG if spec.id not in PENDING_RULES]
+PATTERN_RULES = [spec for spec in LANDED if spec.patterns]
 POSITIVES = [
     pytest.param(spec, text, id=f"{spec.id}-positive-{index}")
-    for spec in LANDED
+    for spec in PATTERN_RULES
     for index, text in enumerate(spec.positive)
 ]
 NEGATIVES = [
     pytest.param(spec, text, id=f"{spec.id}-negative-{index}")
-    for spec in LANDED
+    for spec in PATTERN_RULES
     for index, text in enumerate(spec.negative)
 ]
+# The landed rules without a regex, whose examples are run at the level of the rule.
+RULE_LEVEL_RULES = {
+    "SCAN-AST-001",
+    "SCAN-AST-002",
+    "SCAN-AST-003",
+    "SCAN-AST-004",
+    "SCAN-AST-005",
+    "SCAN-AST-006",
+    "SCAN-INJ-002",
+    "SCAN-PERM-001",
+    "SCAN-PERM-002",
+}
 
 
 def _fires(spec: RuleSpec, text: str) -> bool:
@@ -186,9 +193,9 @@ def test_a_rule_spec_is_immutable() -> None:
         setattr(spec, attribute, "changed")
 
 
-def test_the_registry_lists_the_16_rules_whose_detector_is_not_built_yet() -> None:
+def test_the_registry_lists_the_7_rules_whose_detector_is_not_built_yet() -> None:
     assert set(PENDING_RULES) == EXPECTED_PENDING
-    assert len(PENDING_RULES) == 16
+    assert len(PENDING_RULES) == 7
 
 
 def test_each_pending_rule_names_the_step_that_builds_it() -> None:
@@ -235,3 +242,10 @@ def test_importing_the_catalogue_and_the_registry_compiles_no_regex() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "0"
+
+
+def test_the_landed_rules_without_a_regex_are_the_ones_run_at_the_level_of_the_rule() -> None:
+    """A landed rule that has no regex is not run by the two tests above, so each one must be a
+    rule whose examples another file runs through its rule function."""
+    assert {spec.id for spec in LANDED if not spec.patterns} == RULE_LEVEL_RULES
+    assert RULE_LEVEL_RULES.isdisjoint(PENDING_RULES)
