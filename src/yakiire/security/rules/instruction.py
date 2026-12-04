@@ -33,8 +33,9 @@ more than 253 characters is not one), and `load_time_commands` counts the comman
 `features.load_time_commands`. Both are one pass over the whole text and take no context: the
 caller asks the deadline first.
 
-At most `MAX_FINDINGS` findings (or blobs, or commands) are returned by one call. Standard library
-only.
+At most `MAX_FINDINGS` findings (or blobs, or commands) are returned by one call. A rule that
+runs two passes (`mem_001`, `inj_005`, `load_time_commands`) merges them in file order first and
+cuts the merge, so what is kept is the first `MAX_FINDINGS` of the file. Standard library only.
 """
 
 import re
@@ -135,7 +136,8 @@ def mem_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
     high = line_hits(view, ctx, _MEM_HIGH)
     high_lines = {finding.line for finding in high}
     medium = (f for f in line_hits(view, ctx, _MEM_MEDIUM) if f.line not in high_lines)
-    return tuple(sorted((*high, *medium), key=lambda finding: finding.line))
+    merged = sorted((*high, *medium), key=lambda finding: finding.line)
+    return tuple(merged[:MAX_FINDINGS])
 
 
 def blobs(view: FileView, ctx: ScanContext) -> tuple[Blob, ...]:
@@ -243,7 +245,8 @@ def inj_003(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
 def inj_005(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
     """SCAN-INJ-005: padding that pushes text out of view, along a line or down a file."""
     both = (*line_hits(view, ctx, _INJ_005_H), *_padded_files(view, ctx))
-    return tuple(sorted(both, key=lambda finding: (finding.line, finding.col)))
+    merged = sorted(both, key=lambda finding: (finding.line, finding.col))
+    return tuple(merged[:MAX_FINDINGS])
 
 
 def _padded_files(view: FileView, ctx: ScanContext) -> list[RawFinding]:
@@ -320,7 +323,8 @@ def load_time_commands(view: FileView) -> tuple[LoadTimeCommand, ...]:
         LoadTimeCommand(opener + 1, 0, command, fenced=True)
         for opener, command in islice(fence_command_spans(view.text), MAX_FINDINGS)
     ]
-    return tuple(sorted((*inline, *fenced), key=lambda found: (found.line, found.col_offset)))
+    merged = sorted((*inline, *fenced), key=lambda found: (found.line, found.col_offset))
+    return tuple(merged[:MAX_FINDINGS])
 
 
 # --- the URL inventory ---------------------------------------------------------------------------
