@@ -64,16 +64,8 @@ GOLDEN: tuple[Row, ...] = (
     ("SCAN-SECRET-001", "high", "0.9", "all", "exfiltration", None),
 )
 
-# The rules whose detector is not built yet, as the registry must list them (7 of 36).
-EXPECTED_PENDING = {
-    "SCAN-CHAIN-001",
-    "SCAN-DEP-001",
-    "SCAN-DOC-001",
-    "SCAN-EXEC-002",
-    "SCAN-EXEC-003",
-    "SCAN-EXT-002",
-    "SCAN-SECRET-001",
-}
+# The rules whose detector is not built yet, as the registry must list them (none of the 36).
+EXPECTED_PENDING: set[str] = set()
 
 LANDED = [spec for spec in CATALOG if spec.id not in PENDING_RULES]
 PATTERN_RULES = [spec for spec in LANDED if spec.patterns]
@@ -95,9 +87,14 @@ RULE_LEVEL_RULES = {
     "SCAN-AST-004",
     "SCAN-AST-005",
     "SCAN-AST-006",
+    "SCAN-CHAIN-001",
+    "SCAN-DEP-001",
+    "SCAN-DOC-001",
+    "SCAN-EXT-002",
     "SCAN-INJ-002",
     "SCAN-PERM-001",
     "SCAN-PERM-002",
+    "SCAN-SECRET-001",
 }
 
 
@@ -193,9 +190,9 @@ def test_a_rule_spec_is_immutable() -> None:
         setattr(spec, attribute, "changed")
 
 
-def test_the_registry_lists_the_7_rules_whose_detector_is_not_built_yet() -> None:
+def test_the_registry_lists_no_rule_whose_detector_is_not_built_yet() -> None:
     assert set(PENDING_RULES) == EXPECTED_PENDING
-    assert len(PENDING_RULES) == 7
+    assert len(PENDING_RULES) == 0
 
 
 def test_each_pending_rule_names_the_step_that_builds_it() -> None:

@@ -572,7 +572,10 @@ def test_the_table_holds_the_functions_of_the_module_and_cannot_be_changed() -> 
     assert type(CODE_RULES).__name__ == "mappingproxy"
 
 
-CATALOGUE_RULES: Final = sorted(set(CODE_RULES) & set(EXAMPLES))
+# EXEC-002 and EXEC-003 read the code surface only, so a text on the view of a `SKILL.md` gives
+# nothing for them: their examples run on a code view in test_catalog_examples_landed.py.
+CODE_SURFACE_ONLY: Final = frozenset({"SCAN-EXEC-002", "SCAN-EXEC-003"})
+CATALOGUE_RULES: Final = sorted((set(CODE_RULES) & set(EXAMPLES)) - CODE_SURFACE_ONLY)
 POSITIVE_EXAMPLES = [
     (rule_id, text) for rule_id in CATALOGUE_RULES for text in EXAMPLES[rule_id][0]
 ]
