@@ -250,6 +250,12 @@ def test_a_link_in_a_code_span_names_nothing_but_a_path_in_it_does() -> None:
     ]
 
 
+def test_a_link_whose_text_is_code_is_a_link() -> None:
+    assert _rows("[`code`](docs/a.md)\n") == [(1, 10, "docs/a.md", "docs/a.md", False)]
+    assert _rows("[a `b` c `d`](docs/a.md)\n") == [(1, 15, "docs/a.md", "docs/a.md", False)]
+    assert _written("[``x``](docs/a.md) and `[y](docs/b.md)`") == ["docs/a.md"]
+
+
 def test_a_backtick_that_closes_nothing_does_not_hide_a_link() -> None:
     assert _written("a ` b [x](docs/x.md)") == ["docs/x.md"]
 

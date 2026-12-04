@@ -518,3 +518,33 @@ def test_a_details_tag_in_a_code_span_does_not_open_a_block() -> None:
         BODY_START + 1,
         BODY_START + 3,
     ]
+
+
+def test_a_tag_that_only_starts_with_details_is_not_a_details_tag() -> None:
+    body = "<detailsx>\ncurrently one\n<details-more>\ncurrently two\n"
+    assert [item.line for item in _lint(body, "SK-PORT-004").findings] == [
+        BODY_START + 1,
+        BODY_START + 3,
+    ]
+
+
+def test_a_closing_tag_that_only_starts_with_details_does_not_close_a_block() -> None:
+    body = "<details>\n</detailsx>\ncurrently\n</details >\ncurrently two\n"
+    assert [item.line for item in _lint(body, "SK-PORT-004").findings] == [BODY_START + 4]
+
+
+def test_a_fenced_block_inside_a_details_block_or_a_section_is_skipped_with_it() -> None:
+    body = "<details>\n```\ncurrently\n```\n</details>\ncurrently out\n"
+    assert [item.line for item in _lint(body, "SK-PORT-004").findings] == [BODY_START + 5]
+    body = "## Old patterns\n```\ncurrently\n```\n## Next\ncurrently out\n"
+    assert [item.line for item in _lint(body, "SK-PORT-004").findings] == [BODY_START + 5]
+
+
+def test_a_fenced_block_outside_a_details_block_and_a_section_is_read() -> None:
+    body = "```\ncurrently\n```\n"
+    assert [item.line for item in _lint(body, "SK-PORT-004").findings] == [BODY_START + 1]
+
+
+def test_a_details_tag_right_after_a_code_span_is_a_tag() -> None:
+    body = "`code`<details>\ncurrently\n`code`</details>\ncurrently out\n"
+    assert [item.line for item in _lint(body, "SK-PORT-004").findings] == [BODY_START + 3]

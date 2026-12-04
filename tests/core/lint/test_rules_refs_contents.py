@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.core.lint.folders import (
+    Files,
     ctx_of,
     folder_facts,
     lines_of,
@@ -256,3 +257,27 @@ def test_a_budget_that_is_already_refused_gives_no_verdict_before_a_read(tmp_pat
     with pytest.raises(RuleSkipped):
         tuple(ref_003(facts, ctx_of("SK-REF-003")))
     assert (facts.budget.files_left, facts.budget.bytes_left) == before
+
+
+def test_list_items_next_to_a_fence_count_outside_it_and_not_inside_it(tmp_path: Path) -> None:
+    text = lines_of(120, "- x\n```\n- a\n- b\n```\n- y\n- z\n")
+    assert lint_body(tmp_path, "x\n", "SK-REF-003", files={"references/a.md": text}).findings == ()
+    inside = lines_of(120, "- x\n```\n- a\n- b\n- c\n```\n- y\n")
+    result = lint_body(tmp_path / "b", "x\n", "SK-REF-003", files={"references/a.md": inside})
+    assert len(result.findings) == 1
+
+
+def test_a_heading_right_after_a_fence_counts_and_one_inside_it_does_not(tmp_path: Path) -> None:
+    after = lines_of(120, "```\nx\n```\n# Contents\n")
+    assert lint_body(tmp_path, "x\n", "SK-REF-003", files={"references/a.md": after}).findings == ()
+    inside = lines_of(120, "```\n# Contents\n```\n")
+    result = lint_body(tmp_path / "b", "x\n", "SK-REF-003", files={"references/a.md": inside})
+    assert len(result.findings) == 1
+
+
+def test_a_contents_heading_and_list_items_are_read_in_a_file_with_crlf(tmp_path: Path) -> None:
+    heading = lines_of(120, "# Contents\n").replace("\n", "\r\n")
+    items = lines_of(120, "- a\n- b\n- c\n").replace("\n", "\r\n")
+    for number, text in enumerate((heading, items)):
+        files: Files = {"references/a.md": text}
+        assert lint_body(tmp_path / str(number), "x\n", "SK-REF-003", files=files).findings == ()
