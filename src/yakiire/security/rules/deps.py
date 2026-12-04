@@ -27,8 +27,10 @@ install x` in a Dockerfile, a list item), an option in front of the verb (`pip -
 quote that holds a separator, and a package more than one window after the installer.
 
 `parse_install_line` gives the commands of one line (those not skipped) with every package they
-name, for the features step. The regex that finds the installers is built on first use. Standard
-library only.
+name, for the features step. The regex that finds the installers is built on first use and reads
+a line in time that grows with its length (tests/security/test_deps_cost.py runs it over lines of
+1 MiB); the deadline is asked once for each installer found, so a line made of thousands of
+installers is stopped by it, not by the regex. Standard library only.
 """
 
 import re
@@ -70,7 +72,11 @@ VALUE_OPTIONS: Final = frozenset(
 NOT_INDEX_PREFIXES: Final = ("./", "../", "/", "~", "git+", "http://", "https://", "file:")
 VERSION_MARKS: Final = ("==", "~=", "!=", "<", ">")
 
-_START: Final = r"(?:^|[;&|(`]|\$[ \t]|\bsudo[ \t]+)[ \t]*"
+# `sudo` takes ONE blank here; the run of blanks after it is the `[ \t]*` that ends every start.
+# A `+` before that `*` would try each split of one run between the two, so a line of `sudo` and n
+# blanks that holds no installer would cost n squared steps in a single regex call, which the
+# deadline cannot interrupt. The two forms read the same lines.
+_START: Final = r"(?:^|[;&|(`]|\$[ \t]|\bsudo[ \t])[ \t]*"
 _INSTALLER: Final = (
     r"(?P<installer>python[0-9.]*[ \t]+-m[ \t]+pip[0-9.]*|uv[ \t]+pip|pip[0-9.]*|"
     r"npm|pnpm|yarn|npx)(?![\w-])"
