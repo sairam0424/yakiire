@@ -4,7 +4,8 @@ They read what the scan knows of the folder as a whole (the listing, the class o
 digests of the folder hash and the one detector of MCP files, `core.mcpsurfaces`), never the text
 of a file; the one file read here is a plugin manifest, for its keys. Every finding is file-level:
 line 1, column 1, and the sha256 of the file as the line digest (the sha256 of the path when there
-is no file to hash: a folder, a link, a tree without a hash).
+is no file to hash: a folder, a link, a tree without a hash). The excerpt is a fixed word or a
+token of the classifier, never text of the tree, so it needs no cleaning.
 
 - AST-001 (critical): one finding per `error` surface of the detector, so lint, install and scan
   cannot disagree about what is banned. A surface of severity `warn` is not a finding.
@@ -46,7 +47,6 @@ from yakiire.core.mcpsurfaces import (
     find_mcp_surfaces,
 )
 from yakiire.security.classify import FileClass
-from yakiire.security.display import clean_excerpt
 from yakiire.security.models import MAX_FINDINGS, RawFinding, Severity, Surface
 from yakiire.security.rules.view import ScanContext, line_digest
 from yakiire.security.tree import (
@@ -125,7 +125,7 @@ class _Tree:
             executable=executable,
             line_digest=self.digests.get(file) or line_digest(file),
             note=note,
-            excerpt=clean_excerpt(excerpt),
+            excerpt=excerpt,
         )
 
 
@@ -301,10 +301,14 @@ def _manifest_findings(tree: _Tree, member: Member) -> Iterator[RawFinding]:
 
 
 def _component_keys(raw: bytes) -> tuple[str, ...]:
-    """The component keys a manifest declares, or none when it is not a JSON object."""
+    """The component keys a manifest declares, or none when it is not a JSON object.
+
+    Bytes that are not UTF-8 (a `UnicodeDecodeError`) and text that is not JSON are both a
+    `ValueError`; a document nested too deeply to parse is a `RecursionError`.
+    """
     try:
         document = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return ()
     if not isinstance(document, dict):
         return ()
