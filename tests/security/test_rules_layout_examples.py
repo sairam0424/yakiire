@@ -7,12 +7,13 @@ example is one entry of a folder (notation in `catalog_examples`), built here as
 """
 
 import os
+import stat
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from tests.security.example_trees import CONTENT_PHRASES, build_example_tree
+from tests.security.example_trees import CONTENT_PHRASES, NAMED_PIPE, build_example_tree
 from tests.security.layout_helpers import scan_tree
 from yakiire.security.catalog import CATALOG
 from yakiire.security.catalog_examples import EXAMPLES
@@ -24,6 +25,8 @@ NEGATIVES = [(rule, text) for rule in TREE_RULES for text in EXAMPLES.get(rule, 
 
 
 def _scan(tmp_path: Path, example: str) -> tuple[RawFinding, ...]:
+    if example.endswith(f"[{NAMED_PIPE}]") and not hasattr(os, "mkfifo"):
+        pytest.skip("no named pipes on this system")
     return scan_tree(build_example_tree(tmp_path, example), "plugin")
 
 
@@ -55,6 +58,20 @@ def test_a_negative_example_is_not_a_finding_of_its_rule(
     assert rule_id not in {each.rule_id for each in _scan(tmp_path, example)}
 
 
+@pytest.mark.parametrize("rule_id", TREE_RULES)
+def test_the_positive_examples_of_a_rule_show_different_cases_of_it(
+    tmp_path: Path, rule_id: str
+) -> None:
+    """Each example is a case of the rule's detection sentence, so two of them that give the same
+    note and excerpt would be one case shown twice."""
+    cases = []
+    for index, example in enumerate(EXAMPLES[rule_id][0]):
+        found = _scan(tmp_path / str(index), example)
+        cases.append(frozenset((each.note, each.excerpt) for each in found))
+    assert all(cases)
+    assert len(set(cases)) == len(cases), cases
+
+
 def test_every_content_phrase_of_an_example_is_one_the_builder_knows() -> None:
     """A phrase the builder does not list would make its example impossible to run."""
     phrases = {
@@ -63,7 +80,7 @@ def test_every_content_phrase_of_an_example_is_one_the_builder_knows() -> None:
         for text in (*EXAMPLES.get(rule, ((), ()))[0], *EXAMPLES.get(rule, ((), ()))[1])
         if text.endswith("]")
     }
-    assert phrases and phrases <= set(CONTENT_PHRASES)
+    assert phrases and phrases <= set(CONTENT_PHRASES) | {NAMED_PIPE}
 
 
 # --- the builder of the examples ---------------------------------------------------------------
@@ -80,6 +97,12 @@ def test_a_plain_entry_is_a_file_of_one_line_of_text_and_the_folder_has_a_skill_
 def test_an_entry_with_a_phrase_holds_what_the_phrase_says(tmp_path: Path) -> None:
     root = build_example_tree(tmp_path, "data/blob.dat [holds a NUL byte]")
     assert b"\x00" in (root / "data" / "blob.dat").read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this system")
+def test_an_entry_that_is_a_named_pipe_is_a_pipe_and_nothing_else(tmp_path: Path) -> None:
+    root = build_example_tree(tmp_path, f"queue [{NAMED_PIPE}]")
+    assert stat.S_ISFIFO((root / "queue").lstat().st_mode)
 
 
 def test_an_entry_with_an_arrow_is_a_symbolic_link_that_is_not_followed(tmp_path: Path) -> None:
