@@ -1,14 +1,22 @@
 """The built-in rules: each one a catalog row (`catalog.py`) with its check.
 
-`ALL_RULES` is the assembly the registry starts from. The families of checks arrive in later
-steps (the frontmatter and layout rules, the body and reference rules, the workflow rules, the
-security rules) and each adds itself here; what holds at every step is that a rule carries the
-catalog's own `RuleSpec`, that no id appears twice and that a rule has the class its scope names.
-The helpers the families share are in `rules.common`.
+`ALL_RULES` is the assembly the registry starts from, in id order. Each family of checks is a module
+that builds its rules from the catalog (`RULES`), so that a check never restates what a rule is, and
+this package gathers them: layout, frontmatter and its value types, hooks, names, descriptions and
+the body now, the reference, workflow, portability and security families in later steps. What holds
+at every step is that a rule carries the catalog's own `RuleSpec`, that no id appears twice and that
+a rule has the class its scope names. The helpers the families share are in `rules.common` and
+`rules.fields`. No module here imports the YAML or the Markdown library when it is imported.
 """
 
 from typing import Final
 
 from yakiire.core.lint.models import AnyRule
+from yakiire.core.lint.rules import layout
 
-ALL_RULES: Final[tuple[AnyRule, ...]] = ()
+ALL_RULES: Final[tuple[AnyRule, ...]] = tuple(
+    sorted(
+        (*layout.RULES,),
+        key=lambda item: item.spec.id,
+    )
+)
