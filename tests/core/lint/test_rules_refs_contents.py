@@ -281,3 +281,24 @@ def test_a_contents_heading_and_list_items_are_read_in_a_file_with_crlf(tmp_path
     for number, text in enumerate((heading, items)):
         files: Files = {"references/a.md": text}
         assert lint_body(tmp_path / str(number), "x\n", "SK-REF-003", files=files).findings == ()
+
+
+def test_the_first_20_lines_of_a_file_with_crlf_are_20_lines_and_not_40(tmp_path: Path) -> None:
+    near = ("x\n" * 14 + "# Contents\n" + "x\n" * 105).replace("\n", "\r\n")
+    far = ("x\n" * 20 + "# Contents\n" + "x\n" * 99).replace("\n", "\r\n")
+    assert lint_body(tmp_path, "x\n", "SK-REF-003", files={"references/a.md": near}).findings == ()
+    result = lint_body(tmp_path / "b", "x\n", "SK-REF-003", files={"references/a.md": far})
+    assert len(result.findings) == 1
+
+
+def test_a_heading_on_the_last_line_of_the_window_inside_a_fence_that_goes_on_is_not_one(
+    tmp_path: Path,
+) -> None:
+    text = "```\n" + "x\n" * 18 + "# Contents\n" + "x\n" * 4 + "```\n" + "x\n" * 100
+    result = lint_body(tmp_path, "x\n", "SK-REF-003", files={"references/a.md": text})
+    assert len(result.findings) == 1
+    outside = "x\n" * 19 + "# Contents\n" + "x\n" * 100
+    assert (
+        lint_body(tmp_path / "b", "x\n", "SK-REF-003", files={"references/a.md": outside}).findings
+        == ()
+    )
