@@ -19,6 +19,7 @@ from yakiire.security.score import fingerprint
 SPEC_GOLDEN = "857c64a398a8cff907748b51ff291a4827e53aab53958b2b13074a3a7d31427d"
 F02_LINE_DIGEST = hashlib.sha256(F02_LINE.encode()).hexdigest()
 DIGEST = "ab" * 32
+HEX = "0123456789abcdef"
 
 
 def _expected(*parts: str) -> str:
@@ -87,6 +88,29 @@ def test_a_file_name_with_a_lone_surrogate_does_not_raise() -> None:
 def test_a_digest_that_is_not_64_lowercase_hex_characters_is_refused(digest: str) -> None:
     with pytest.raises(ValueError, match="64 lowercase"):
         fingerprint("SCAN-NET-001", "a.py", digest)
+
+
+@pytest.mark.parametrize("character", [chr(code) for code in range(256) if chr(code) not in HEX])
+def test_one_character_outside_the_lowercase_hex_alphabet_is_refused_anywhere(
+    character: str,
+) -> None:
+    """Every one of the 256 first code points that is not a lowercase hex digit, first and last."""
+    for digest in (character + "a" * 63, "a" * 63 + character):
+        with pytest.raises(ValueError, match="64 lowercase"):
+            fingerprint("SCAN-NET-001", "a.py", digest)
+
+
+def test_the_refusal_of_a_digest_says_what_a_digest_is_and_shows_the_one_given() -> None:
+    with pytest.raises(ValueError) as refused:
+        fingerprint("SCAN-NET-001", "a.py", "XYZ")
+    assert str(refused.value) == "the line digest must be 64 lowercase hex characters: 'XYZ'"
+
+
+@pytest.mark.parametrize("character", list(HEX))
+def test_every_lowercase_hex_digit_is_accepted_in_a_digest(character: str) -> None:
+    assert fingerprint("SCAN-NET-001", "a.py", character * 64) == _expected(
+        "SCAN-NET-001", "a.py", character * 64
+    )
 
 
 def test_the_doc_001_fingerprint_of_fixture_f02_matches_the_lane_harness() -> None:

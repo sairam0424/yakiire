@@ -387,6 +387,13 @@ def test_a_score_outside_0_to_100_is_refused(score: int) -> None:
         band(score)
 
 
+@pytest.mark.parametrize("score", [-1, 101, 1000])
+def test_the_refusal_of_a_score_says_the_range_and_shows_the_score_given(score: int) -> None:
+    with pytest.raises(ValueError) as refused:
+        band(score)
+    assert str(refused.value) == f"a score is a number from 0..100, got {score}"
+
+
 def test_the_result_carries_the_band_of_its_score() -> None:
     result = _scored(raw(), raw("SCAN-NET-001", Severity.MEDIUM, 0.6))  # 58.5 + 7.8 = 66.3
     assert (result.score, result.band) == (66, ScoreBand(Recommendation.DO_NOT_INSTALL, Band.HIGH))
