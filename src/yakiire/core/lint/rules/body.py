@@ -50,7 +50,8 @@ def body_002(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-BODY-002: the body is at most 5,000 tokens."""
     stage2 = facts.stages.stage2
     if stage2 is None:
-        raise RuleSkipped("the body could not be located")
+        # the body could not be located
+        raise RuleSkipped
     if stage2.body_tokens <= MAX_BODY_TOKENS:
         return ()
     return (
@@ -70,7 +71,8 @@ def body_003(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-BODY-003: the body has a line that is not blank."""
     body = facts.parsed.body
     if body is None:
-        raise RuleSkipped("the body could not be located")
+        # the body could not be located
+        raise RuleSkipped
     if body.strip():
         return ()
     return (
@@ -89,7 +91,8 @@ def body_004(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-BODY-004: the always-loaded listing is at most 100 tokens (info) and 150 (warn)."""
     stage1 = facts.stages.stage1
     if stage1 is None:
-        raise RuleSkipped("the listing could not be formed")
+        # the listing could not be formed
+        raise RuleSkipped
     tokens = stage1.effective_tokens
     if tokens > STAGE1_WARN_TOKENS:
         return (_listing_finding(facts, "warn", tokens, "stage1_over_limit", STAGE1_WARN_TOKENS),)

@@ -135,7 +135,8 @@ def desc_005(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     parsed = facts.parsed
     description = required_text(parsed, _KEY)
     if len(description) > MAX_REGEX_LINE_CHARS:
-        raise RuleSkipped("the description is too long for the pattern")
+        # the description is too long for the pattern
+        raise RuleSkipped
     match = PRONOUN_RE.search(strip_quoted(description))
     if match is None:
         return ()

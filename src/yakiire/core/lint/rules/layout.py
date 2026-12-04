@@ -54,7 +54,8 @@ def lay_002(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
 def lay_003(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-LAY-003: every link of the folder ends inside it."""
     if facts.tree.truncated:
-        raise RuleSkipped("the folder listing was cut at the entry cap")
+        # the folder listing was cut at the entry cap
+        raise RuleSkipped
     return tuple(
         _link_finding(link, problem)
         for link in facts.tree.symlinks

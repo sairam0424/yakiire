@@ -43,7 +43,8 @@ def fm_001(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
     """SK-FM-001: the file opens with a `---` line."""
     found = diagnostic_findings(facts.parsed, "SK-FM-001")
     if not found and not facts.parsed.text:
-        raise RuleSkipped("the file could not be read")
+        # the file could not be read
+        raise RuleSkipped
     return found
 
 

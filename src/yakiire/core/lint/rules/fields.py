@@ -67,7 +67,8 @@ def required_text(parsed: ParsedSkill, key: str) -> str:
     values = parsed.frontmatter
     value = None if values is None else values.get(key)
     if not isinstance(value, str):
-        raise RuleSkipped(f"{key} is missing or is not text")
+        # the field is missing or is not text
+        raise RuleSkipped
     return value
 
 
