@@ -12,10 +12,12 @@ A top-level key is a line that starts in the key column with a word of letters, 
 column is the number of leading spaces of the first line that is neither blank nor a comment, as
 in YAML, which accepts a block mapping indented as a whole: `  name: x` and `  hooks:` on lines
 of their own are keys, and a line at any other column (deeper, or shallower) is not. Only spaces
-indent: a tab does not, as in YAML. Line numbers are always the lines of the file. The block is
-`ok` when the splitter found an opening and a closing line; a block that is only too long is
-still read, so padding it past the linter's size limit cannot hide a key. When the block is
-broken, Claude loads no fields, so nothing is read and the PERM rules have nothing to say.
+indent: a tab does not, as in YAML. A carriage return that no line feed follows ends a line, as in
+YAML (the splitter turns only CRLF into LF), so `name: x\\rhooks: {}` holds two keys. Line numbers
+are always the lines of the file, which ends them at line feeds only: both keys are on one line.
+The block is `ok` when the splitter found an opening and a closing line; a block that is only too
+long is still read, so padding it past the linter's size limit cannot hide a key. When the block
+is broken, Claude loads no fields, so nothing is read and the PERM rules have nothing to say.
 
 Known gaps, because this is not YAML: a frontmatter written as one flow mapping (`{a: 1}`), a key
 spelled with an escape (`"ho\\u006fks"`), a key in the explicit form (`? hooks` on one line and
@@ -53,6 +55,7 @@ _FLOW_OPEN: Final = "["
 _FLOW_CLOSE: Final = "]"
 _SPACE: Final = " "
 _BLANKS: Final = " \t"
+_CARRIAGE_RETURN: Final = "\r"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -88,13 +91,13 @@ def read_frontmatter(text: str) -> Frontmatter:
     split = split_frontmatter(text)
     if split.status not in _READABLE:
         return Frontmatter(False, MappingProxyType({}), None, None, (), None, split.status)
-    lines = split.fm_text.split("\n")[:-1]  # each line of the block ends in a newline
+    lines, file_lines = _yaml_lines(split.fm_text)
     column = _key_column(lines)
     block = _Block(lines, column, _find_keys(lines, column))
     return Frontmatter(
         ok=True,
         keys=MappingProxyType(
-            {key: FM_FIRST_LINE + index for key, (index, _) in block.found.items()}
+            {key: FM_FIRST_LINE + file_lines[index] for key, (index, _) in block.found.items()}
         ),
         name=_read_scalar(block, "name"),
         description=_read_scalar(block, "description"),
@@ -102,6 +105,22 @@ def read_frontmatter(text: str) -> Frontmatter:
         body_first_line=split.body_first_line,
         status=split.status,
     )
+
+
+def _yaml_lines(fm_text: str) -> tuple[list[str], list[int]]:
+    """The lines of the block as YAML counts them, and for each the number of the line of the file
+    (0-based, from the first line of the block) that it stands on.
+
+    A carriage return that no line feed follows ends a YAML line, but not a line of the file (the
+    splitter turned CRLF into LF already), so one line of the file can hold several of them.
+    """
+    lines: list[str] = []
+    file_lines: list[int] = []
+    for number, file_line in enumerate(fm_text.split("\n")[:-1]):  # each line ends in a newline
+        for line in file_line.split(_CARRIAGE_RETURN):
+            lines.append(line)
+            file_lines.append(number)
+    return lines, file_lines
 
 
 def _leading(line: str, characters: str) -> int:
