@@ -193,3 +193,52 @@ def test_an_anchor_or_a_tag_in_front_of_a_name_or_a_description_is_no_part_of_it
     assert (result.name if key == "name" else result.description) == expected
     value = loaded(block)[key]
     assert (value.strip() if isinstance(value, str) else value) == expected
+
+
+# --- a value that starts on the line below its key ------------------------------------------------
+
+BELOW_TOOL_CASES: Final[list[tuple[str, tuple[str, ...]]]] = [
+    ("allowed-tools:\n  [Bash, Read]", ("Bash", "Read")),
+    ('allowed-tools:\n  "Bash"', ("Bash",)),
+    ("allowed-tools:\n  'Bash Read'", ("Bash", "Read")),
+    ("allowed-tools:\n  &a [Bash]", ("Bash",)),
+    ("allowed-tools:\n  !!seq [Bash]", ("Bash",)),
+    ("allowed-tools: # note\n  [Bash]", ("Bash",)),
+    ("allowed-tools:\n  # note\n  [Bash]", ("Bash",)),
+    ("allowed-tools:\n\n  [Bash]", ("Bash",)),
+    ("allowed-tools:\n  &a\n  [Bash]", ("Bash",)),
+    ("allowed-tools:\n  &a\n  - Bash", ("Bash",)),
+    ("allowed-tools:\n  [Bash,\n  Read]", ("Bash", "Read")),
+    ("allowed-tools:\n  |\n  Bash", ("Bash",)),
+]
+
+
+@pytest.mark.parametrize(("block", "expected"), BELOW_TOOL_CASES)
+def test_a_value_that_starts_below_allowed_tools_is_read_like_one_on_its_line(
+    block: str, expected: tuple[str, ...]
+) -> None:
+    """`allowed-tools:` and then `[Bash]` on the next line loads as the list `['Bash']`; the reader
+    took the line for plain text, so its tokens were `[Bash]` and PERM-001 saw no bare Bash."""
+    assert read_frontmatter(skill(block)).allowed_tools == expected
+    assert set(expected) == tools_of(block)
+
+
+BELOW_TEXT_CASES: Final[list[tuple[str, str, str | None]]] = [
+    ('name:\n  "x y"', "name", "x y"),
+    ("name:\n  'it''s'", "name", "it's"),
+    ("name:\n  &n x", "name", "x"),
+    ('name:\n  "first\n  second"', "name", "first second"),
+    ("description:\n  |\n  one\n  two", "description", "one\ntwo"),
+    ("description:\n  >\n  one\n  two", "description", "one two"),
+]
+
+
+@pytest.mark.parametrize(("block", "key", "expected"), BELOW_TEXT_CASES)
+def test_a_name_or_a_description_that_starts_below_its_key_is_read_like_one_on_its_line(
+    block: str, key: str, expected: str
+) -> None:
+    result = read_frontmatter(skill(block))
+    assert (result.name if key == "name" else result.description) == expected
+    value = loaded(block)[key]
+    assert isinstance(value, str)
+    assert value.strip() == expected

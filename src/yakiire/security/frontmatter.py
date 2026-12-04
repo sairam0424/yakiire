@@ -5,7 +5,9 @@ same lines as the linter, and on the shared `allowed-tools` tokeniser, and it do
 scan needs: find the top-level keys (with their lines) and read three values, `name`,
 `description` and `allowed-tools`, in the spellings people write: a plain, quoted or block scalar,
 a comma or space separated list, a flow list `[a, b]` or a block list of `- item` lines (also when
-the dashes sit at column zero, which YAML allows). Anything that is not a string reads as None.
+the dashes sit at column zero, which YAML allows). A value may start on the line below its key, as
+a quoted scalar, a flow list or a block scalar header does. Anything that is not a string reads
+as None.
 
 A top-level key is a line that starts in the key column with a word of letters, digits, `_` and
 `-` (optionally in quotes), then a colon followed by a blank or the end of the line. Anchors and
@@ -138,8 +140,7 @@ def _key_column(lines: Sequence[str]) -> int:
     """The column of the top-level keys: the leading spaces of the first line that is neither
     blank nor a comment (0 when there is none). A tab is no indent, so it ends the count."""
     for line in lines:
-        text = line.strip()
-        if text and not text.startswith("#"):
+        if _is_content(line):
             return _leading(line, _SPACE)
     return 0
 
@@ -167,7 +168,8 @@ def _value_of(block: _Block, key: str) -> tuple[str, list[str]] | None:
     index, end = position
     inline = _without_properties(block.lines[index][end:])
     empty = _strip_comment(inline.strip()) == ""
-    return inline, _continuation(block, index, allow_list_items=empty)
+    continuation = _continuation(block, index, allow_list_items=empty)
+    return _starting_below(inline, continuation) if empty else (inline, continuation)
 
 
 def _without_properties(text: str) -> str:
@@ -175,6 +177,34 @@ def _without_properties(text: str) -> str:
     the list `[Bash]`, and `&a` with the dashes of a list below it is that list."""
     match = _PROPERTIES_RE.match(text)
     return text if match is None else text[match.end() :]
+
+
+def _is_content(line: str) -> bool:
+    """Whether the line holds anything but blanks and a comment."""
+    text = line.strip()
+    return bool(text) and not text.startswith("#")
+
+
+def _starting_below(inline: str, continuation: list[str]) -> tuple[str, list[str]]:
+    """The text after the colon and the lines below it, for a key with nothing after its colon.
+
+    The value then starts on the first line below that has content (`allowed-tools:` and `[Bash]`
+    on the next line is the list `[Bash]`), so that line, without its properties, is read as the
+    text after the colon and the lines under it as the rest. A block list or a mapping starts
+    below the key as well, and so does a plain scalar that has a dash line further down: those are
+    left as they are, because the readers of lists and of plain scalars take them from there.
+    """
+    start = next((number for number, line in enumerate(continuation) if _is_content(line)), None)
+    if start is None:
+        return inline, continuation
+    text = _without_properties(continuation[start]).strip()
+    rest = continuation[start + 1 :]
+    if not text:  # only properties are on that line: the value starts further down
+        return _starting_below(inline, rest)
+    is_block = _LIST_ITEM_RE.match(text) or _MAPPING_RE.match(text)
+    if is_block or any(_LIST_ITEM_RE.match(line.strip()) for line in continuation):
+        return inline, continuation
+    return text, rest
 
 
 def _continuation(block: _Block, index: int, *, allow_list_items: bool) -> list[str]:
@@ -227,7 +257,7 @@ def _strip_comment(text: str) -> str:
 
 def _stripped(lines: Sequence[str]) -> list[str]:
     """The non-blank lines, trimmed, without the ones that are only a comment."""
-    return [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    return [line.strip() for line in lines if _is_content(line)]
 
 
 def _below(continuation: Sequence[str]) -> str | None:
