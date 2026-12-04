@@ -13,7 +13,11 @@ from yakiire.core.lint import rules as rules_package
 from yakiire.core.lint.engine import lint_skill
 from yakiire.core.lint.registry import resolve_selection
 
-BUILT_IN_IDS = frozenset(item.spec.id for item in rules_package.ALL_RULES)
+# An opt-in rule (SK-EXT-001) is a built-in rule that every selection leaves out unless the run asks
+# for `claude_validate`: the ids a default selection holds are the built-in ones without it.
+BUILT_IN_IDS = frozenset(
+    item.spec.id for item in rules_package.ALL_RULES if item.spec.id not in registry.OPT_IN_RULES
+)
 BUILT_IN_SKILL_IDS = frozenset(
     item.spec.id for item in rules_package.ALL_RULES if item.spec.scope == "skill"
 )

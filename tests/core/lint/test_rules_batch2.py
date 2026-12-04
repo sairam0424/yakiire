@@ -5,7 +5,8 @@ Each family module builds its rules from the catalog, the package assembles them
 the registry gives them to a run. The two committed fixtures pass every one of them at every tier
 and for every target, and no rule raises whatever a file or a folder holds: a check that cannot
 judge an input is skipped by the engine (`needs`) or says so itself, and the run has no internal
-error. SK-EXT-001, the opt-in rule, is built but not assembled yet (see `rules.plugin`).
+error. SK-EXT-001, the opt-in rule, is in the assembly too and left out of every default selection
+(`test_rules_ext_registered.py`).
 """
 
 import dataclasses

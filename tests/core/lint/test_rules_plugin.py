@@ -25,8 +25,6 @@ from typing import Any
 import pytest
 
 from tests.core.lint.helpers import check_of, context, finding, write_files
-from yakiire.core.lint import registry
-from yakiire.core.lint import rules as rules_package
 from yakiire.core.lint.engine import lint_plugin
 from yakiire.core.lint.models import (
     Finding,
@@ -287,13 +285,6 @@ def test_the_rule_is_called_with_the_facts_of_the_plugin(tmp_path: Path) -> None
 # --- SK-EXT-001: what claude plugin validate says ----------------------------------------------
 
 
-@pytest.fixture
-def ext_registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The registry of a run, with SK-EXT-001 added to it: the rule is built but not assembled
-    into `ALL_RULES` yet (see `rules.plugin`), so a test that runs it through the engine adds it."""
-    monkeypatch.setattr(registry, "ALL_RULES", (*rules_package.ALL_RULES, EXT_RULE))
-
-
 @dataclass(frozen=True)
 class _Outcome:
     status: str
@@ -321,7 +312,6 @@ def _ext_ctx() -> LintContext:
     return context(select=("SK-EXT-001",), claude_validate=True)
 
 
-@pytest.mark.usefixtures("ext_registered")
 def test_what_the_adapter_reports_becomes_the_findings_of_the_rule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -340,7 +330,6 @@ def test_what_the_adapter_reports_becomes_the_findings_of_the_rule(
     assert check_of(result, "SK-EXT-001").status == "fail"
 
 
-@pytest.mark.usefixtures("ext_registered")
 def test_a_validation_that_reports_nothing_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -350,7 +339,6 @@ def test_a_validation_that_reports_nothing_passes(
     assert check_of(result, "SK-EXT-001").status == "pass"
 
 
-@pytest.mark.usefixtures("ext_registered")
 def test_the_binary_the_run_names_is_handed_to_the_adapter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -361,7 +349,6 @@ def test_the_binary_the_run_names_is_handed_to_the_adapter(
     assert calls == [(root, "/opt/claude")]
 
 
-@pytest.mark.usefixtures("ext_registered")
 def test_a_validation_that_could_not_run_is_skipped_and_never_a_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -381,7 +368,6 @@ def test_the_reason_a_validation_was_skipped_goes_with_the_skip(
         tuple(ext_001(facts, _ext_ctx()))
 
 
-@pytest.mark.usefixtures("ext_registered")
 def test_a_run_that_does_not_ask_for_the_validation_never_calls_the_adapter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -396,7 +382,6 @@ def test_a_run_that_does_not_ask_for_the_validation_never_calls_the_adapter(
     assert calls == []
 
 
-@pytest.mark.usefixtures("ext_registered")
 def test_the_adapter_is_asked_with_the_root_and_without_a_manifest_when_there_is_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

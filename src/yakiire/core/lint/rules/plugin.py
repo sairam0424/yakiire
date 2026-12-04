@@ -140,8 +140,7 @@ def ext_001(facts: PluginFacts, ctx: LintContext) -> Iterable[Finding]:
 
 RULES: Final[tuple[PluginRule, ...]] = (plugin_rule("SK-PLG-001", plg_001),)
 
-# SK-EXT-001 is built and tested but not yet in `RULES`, so not in `ALL_RULES`: the registry leaves
-# an opt-in rule out of a default selection, and `test_rules_registry_isolation` (batch 1, never
-# edited) holds that every rule of `ALL_RULES` is in one. Registering it is one more name in the
-# assembly and one changed line of that test, which is the owner's to approve.
+# SK-EXT-001 stands apart from `RULES`, the rules of a default run: `rules/__init__.py` adds it to
+# `ALL_RULES` by name, and `registry.OPT_IN_RULES` leaves it out of every selection made without
+# `claude_validate`.
 EXT_RULE: Final = plugin_rule("SK-EXT-001", ext_001)

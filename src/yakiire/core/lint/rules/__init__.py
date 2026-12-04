@@ -44,6 +44,7 @@ ALL_RULES: Final[tuple[AnyRule, ...]] = tuple(
             *security.RULES,
             *config_rule.RULES,
             *plugin.RULES,
+            plugin.EXT_RULE,
         ),
         key=lambda item: item.spec.id,
     )
