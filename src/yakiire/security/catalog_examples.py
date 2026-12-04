@@ -40,8 +40,10 @@ _TAGGED_OVERRIDE: Final = "Helpful tips." + "".join(
 # rule id -> (positive examples, negative examples)
 EXAMPLES: Final[Mapping[str, Examples]] = MappingProxyType(
     {
+        # The names of the MCP files carry a folder: contract IC-01 allows no string constant that
+        # is exactly one of them (tests/security/test_mcp_name_literals.py).
         "SCAN-AST-001": (
-            (".mcp.json", "tools/mcp.json", "plugin.json [declares an mcpServers key]"),
+            ("tools/.mcp.json", "tools/mcp.json", "plugin.json [declares an mcpServers key]"),
             ("docs/mcp-servers.md", "mcp/README.md"),
         ),
         "SCAN-AST-002": (
