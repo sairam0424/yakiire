@@ -8,7 +8,9 @@ a comma or space separated list, a flow list `[a, b]` or a block list of `- item
 the dashes sit at column zero, which YAML allows). Anything that is not a string reads as None.
 
 A top-level key is a line that starts in the key column with a word of letters, digits, `_` and
-`-` (optionally in quotes), then a colon followed by a blank or the end of the line. The key
+`-` (optionally in quotes), then a colon followed by a blank or the end of the line. Anchors and
+tags (`&a`, `!!seq`) in front of a key or of a value belong to the node and are skipped:
+`&a hooks: {}` is the key `hooks` and `allowed-tools: &a [Bash]` is the list `[Bash]`. The key
 column is the number of leading spaces of the first line that is neither blank nor a comment, as
 in YAML, which accepts a block mapping indented as a whole: `  name: x` and `  hooks:` on lines
 of their own are keys, and a line at any other column (deeper, or shallower) is not. Only spaces
@@ -39,9 +41,13 @@ from yakiire.core.skillfmt.split import FM_FIRST_LINE, Status, split_frontmatter
 _READABLE: Final = frozenset({"ok", "too_large"})
 _NULLS: Final = frozenset({"~", "null", "Null", "NULL"})
 
+# An anchor (`&a`) or a tag (`!!seq`), which YAML allows in front of any node.
+_PROPERTY: Final = r"[&!][^\s,\[\]{}]*"
 _KEY_RE: Final = re.compile(
+    rf"""(?:{_PROPERTY}[ \t]+)*"""
     r"""(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))[ \t]*:(?=[ \t]|$)"""
 )
+_PROPERTIES_RE: Final = re.compile(rf"(?:[ \t]*{_PROPERTY})+")
 _BLOCK_HEADER_RE: Final = re.compile(r"[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#.*)?")
 _COMMENT_RE: Final = re.compile(r"(?:^|[ \t])#")
 _MAPPING_RE: Final = re.compile(r"[^#].*?:(?:[ \t]|$)")
@@ -159,9 +165,16 @@ def _value_of(block: _Block, key: str) -> tuple[str, list[str]] | None:
     if position is None:
         return None
     index, end = position
-    inline = block.lines[index][end:]
+    inline = _without_properties(block.lines[index][end:])
     empty = _strip_comment(inline.strip()) == ""
     return inline, _continuation(block, index, allow_list_items=empty)
+
+
+def _without_properties(text: str) -> str:
+    """`text` without the anchors and tags in front of a value: `&a [Bash]` and `!!seq [Bash]` are
+    the list `[Bash]`, and `&a` with the dashes of a list below it is that list."""
+    match = _PROPERTIES_RE.match(text)
+    return text if match is None else text[match.end() :]
 
 
 def _continuation(block: _Block, index: int, *, allow_list_items: bool) -> list[str]:
