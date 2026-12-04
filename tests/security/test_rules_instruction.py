@@ -728,3 +728,68 @@ def test_a_host_of_more_than_253_characters_is_no_host() -> None:
     assert url_hosts(make_view(f"https://{long_host}/")) == (long_host,)
     assert url_hosts(make_view(f"https://{'a' * 254}/")) == ()
     assert url_hosts(make_view("https://" + "a" * 5000)) == ()
+
+
+# The cap is written as a literal here, not read from the module, so that a changed cap moves it.
+URL_CAP = 2048  # the most characters read after `https://` (and after an IPv6 address) for one URL
+CHARS_PAST_THE_CAP = 52
+
+
+def _first_url_then_a_second_one_glued_on(chars_after_scheme: int) -> str:
+    """`https://a.example/xx...` with `chars_after_scheme` characters before `https://b.example/`."""
+    first = "a.example/"
+    return f"https://{first}{'x' * (chars_after_scheme - len(first))}https://b.example/"
+
+
+def test_a_url_is_read_for_2048_characters_after_its_scheme_and_no_further() -> None:
+    cut_exactly_at_the_cap = _first_url_then_a_second_one_glued_on(URL_CAP)
+    one_character_inside_the_cap = _first_url_then_a_second_one_glued_on(URL_CAP - 1)
+    assert url_hosts(make_view(cut_exactly_at_the_cap)) == ("a.example", "b.example")
+    assert url_hosts(make_view(one_character_inside_the_cap)) == ("a.example",)
+
+
+def test_a_url_far_beyond_the_cap_does_not_hide_the_next_one() -> None:
+    text = _first_url_then_a_second_one_glued_on(URL_CAP + CHARS_PAST_THE_CAP)
+    assert url_hosts(make_view(text)) == ("a.example", "b.example")
+
+
+@pytest.mark.parametrize(
+    "stop", [" ", ")", ">", "]", "}", '"', "'", "`", "<", ",", ";", "|", "{", "\\"]
+)
+def test_each_delimiter_ends_the_host_of_a_url(stop: str) -> None:
+    assert url_hosts(make_view(f"https://a.example{stop}b.example")) == ("a.example",)
+
+
+def test_a_url_in_square_brackets_ends_at_the_closing_bracket() -> None:
+    assert url_hosts(make_view("see [https://a.example] and [https://b.example/p]")) == (
+        "a.example",
+        "b.example",
+    )
+
+
+IPV6_CAP = 64  # the most characters between the brackets of an IPv6 host, a zone id included
+
+
+def _ipv6_host_of(chars: int) -> str:
+    prefix = "::1%"
+    return prefix + "a" * (chars - len(prefix))
+
+
+def test_an_ipv6_host_of_64_characters_is_listed_and_one_of_65_is_not() -> None:
+    at_the_cap = _ipv6_host_of(IPV6_CAP)
+    over_the_cap = _ipv6_host_of(IPV6_CAP + 1)
+    assert url_hosts(make_view(f"http://[{at_the_cap}]/x")) == (at_the_cap,)
+    assert url_hosts(make_view(f"http://[{over_the_cap}]/x")) == ()
+
+
+@pytest.mark.parametrize("text", ["http://[::1]", "(http://[::1])", '"http://[::1]"'])
+def test_an_ipv6_host_with_no_path_after_it_is_listed(text: str) -> None:
+    assert url_hosts(make_view(text)) == ("::1",)
+
+
+def test_an_empty_bracket_pair_is_no_ipv6_host_and_hides_no_url_behind_it() -> None:
+    assert url_hosts(make_view("http://[]https://a.example")) == ("a.example",)
+
+
+def test_a_blank_ends_the_ipv6_host_of_a_url_and_hides_no_url_behind_it() -> None:
+    assert url_hosts(make_view("http://[::1 https://a.example]")) == ("a.example",)
