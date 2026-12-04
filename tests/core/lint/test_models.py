@@ -33,7 +33,13 @@ from yakiire.core.lint.models import (
     thaw,
 )
 from yakiire.core.redact import redact_text
-from yakiire.core.skillfmt.constants import DISCOVERY_ENTRY_CAP, RULESET_VERSION
+from yakiire.core.skillfmt.constants import (
+    DISCOVERY_ENTRY_CAP,
+    RULESET_VERSION,
+    SEVERITIES,
+    TARGETS,
+    TIERS,
+)
 from yakiire.core.skillfmt.errors import UsageError
 
 
@@ -115,6 +121,18 @@ def test_a_finding_refuses_a_severity_it_does_not_know() -> None:
         Finding("SK-TST-001", cast(Any, "fatal"), "text", "SKILL.md", 1, 1)
     for known in ("error", "warn", "info"):
         assert Finding("SK-TST-001", cast(Any, known), "text", "SKILL.md", 1, 1).severity == known
+
+
+def test_a_refused_finding_says_what_is_wrong_with_it() -> None:
+    with pytest.raises(ValueError) as position:
+        Finding("SK-TST-001", "warn", "text", "SKILL.md", 0, 4)
+    assert str(position.value) == "line and col are 1-based, got 0:4"
+    with pytest.raises(ValueError) as severity:
+        Finding("SK-TST-001", cast(Any, "fatal"), "text", "SKILL.md", 1, 1)
+    assert str(severity.value) == f"severity must be one of {SEVERITIES}, got 'fatal'"
+    with pytest.raises(ValueError) as span:
+        Finding("SK-TST-001", "warn", "text", "SKILL.md", 1, 1, span=(5, 4))
+    assert str(span.value) == "span must be a forward range of lines, got (5, 4)"
 
 
 def test_a_finding_span_of_one_line_is_accepted() -> None:
@@ -226,7 +244,16 @@ def test_thaw_turns_frozen_values_into_json_values(value: object, expected: obje
     assert thaw(value) == expected
 
 
+def test_thaw_lists_a_set_of_mixed_values_in_the_order_of_their_representations() -> None:
+    assert thaw({2, "b", 1.5}) == ["b", 1.5, 2]
+
+
 # --- the rule spec -----------------------------------------------------------------------------
+
+
+def test_a_rule_spec_serialises_all_its_citations_in_the_order_given() -> None:
+    made = dataclasses.replace(spec("SK-TST-001"), citations=("OWN:first", "OWN:second"))
+    assert made.to_dict()["citations"] == ["OWN:first", "OWN:second"]
 
 
 def test_a_rule_spec_serialises_in_the_order_lint_rules_prints_without_its_examples() -> None:
@@ -381,6 +408,10 @@ def test_a_summary_serialises_in_the_key_order_of_the_report() -> None:
     assert _summary().to_dict()["nonblocking_pass_ratio"] == 0.5
 
 
+def test_a_summary_serialises_its_ratio_with_all_four_decimals() -> None:
+    assert _summary(nonblocking_pass_ratio=0.6667).to_dict()["nonblocking_pass_ratio"] == 0.6667
+
+
 def test_an_internal_error_serialises_as_rule_file_and_exception() -> None:
     made = InternalError("SK-TST-001", "skills/x/SKILL.md", "ValueError: boom")
     assert made.to_dict() == {
@@ -401,6 +432,11 @@ def test_a_result_lists_only_the_checks_that_are_not_a_plain_pass() -> None:
         {"rule_id": "SK-TST-003", "status": "n/a", "finding_count": 0},
         {"rule_id": "SK-TST-004", "status": "skipped", "finding_count": 0},
     ]
+
+
+def test_a_result_serialises_its_findings_in_the_order_it_holds_them() -> None:
+    held = (finding("SK-TST-002", line=9), finding("SK-TST-001", line=2))
+    assert _result(findings=held).to_dict()["findings"] == [item.to_dict() for item in held]
 
 
 def test_a_result_serialises_in_the_key_order_of_the_report() -> None:
@@ -574,6 +610,15 @@ def test_a_context_refuses_an_unknown_target_or_none_at_all() -> None:
         LintContext(targets=cast(Any, ("claude-code", "vim")))
     with pytest.raises(UsageError, match="target"):
         LintContext(targets=())
+
+
+def test_a_refused_context_lists_what_it_would_have_taken() -> None:
+    with pytest.raises(UsageError) as tier:
+        LintContext(tier=cast(Any, "weekly"))
+    assert str(tier.value) == f"unknown tier 'weekly'; use one of {', '.join(TIERS)}"
+    with pytest.raises(UsageError) as targets:
+        LintContext(targets=())
+    assert str(targets.value) == f"targets must be one or more of {', '.join(TARGETS)}"
 
 
 def test_a_context_refuses_a_negative_discovery_cap() -> None:

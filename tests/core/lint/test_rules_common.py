@@ -128,6 +128,10 @@ def test_an_indented_fence_counts_and_a_backtick_info_string_does_not() -> None:
     assert fence_line_ranges("```a`b\nx\n", 1) == ()
 
 
+def test_a_backtick_in_the_info_string_of_a_tilde_fence_does_not_stop_it_opening() -> None:
+    assert fence_line_ranges("~~~ a`b\nx\n~~~\n", 1) == ((1, 3),)
+
+
 def test_a_run_of_two_fence_characters_is_not_a_fence_and_tildes_are_one() -> None:
     assert fence_line_ranges("``\ntext\n``\n", 1) == ()
     assert fence_line_ranges("~~\ntext\n~~\n", 1) == ()

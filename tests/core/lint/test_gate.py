@@ -478,6 +478,12 @@ def test_an_unknown_fail_on_value_is_refused() -> None:
         exit_code(_report(_clean()), cast(Any, "info"))
 
 
+def test_an_unknown_fail_on_value_is_refused_with_the_valid_ones_named() -> None:
+    with pytest.raises(ValueError) as error:
+        exit_code(_report(_clean()), cast(Any, "info"))
+    assert str(error.value) == "fail_on must be one of ('blocking', 'error', 'warn'), got 'info'"
+
+
 def test_the_summary_is_the_value_the_report_prints() -> None:
     summary = summarise(_scenario(), "domain")
     assert isinstance(summary, Summary)
@@ -512,3 +518,8 @@ def test_a_rule_with_no_override_keeps_its_default_severity_for_any_targets(
 ) -> None:
     rule_spec = spec("SK-TST-001", default)
     assert resolve_severity(rule_spec, ("claude-code", "claude-ai")) == default
+
+
+@pytest.mark.parametrize("default", ["error", "warn", "info"])
+def test_a_rule_keeps_its_default_severity_when_no_target_is_selected(default: Severity) -> None:
+    assert resolve_severity(spec("SK-TST-001", default), ()) == default
