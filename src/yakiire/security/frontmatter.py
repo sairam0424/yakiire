@@ -7,15 +7,22 @@ scan needs: find the top-level keys (with their lines) and read three values, `n
 a comma or space separated list, a flow list `[a, b]` or a block list of `- item` lines (also when
 the dashes sit at column zero, which YAML allows). Anything that is not a string reads as None.
 
-A top-level key is a line that starts at column 0 with a word of letters, digits, `_` and `-`
-(optionally in quotes), then a colon followed by a blank or the end of the line. The block is
+A top-level key is a line that starts in the key column with a word of letters, digits, `_` and
+`-` (optionally in quotes), then a colon followed by a blank or the end of the line. The key
+column is the number of leading spaces of the first line that is neither blank nor a comment, as
+in YAML, which accepts a block mapping indented as a whole: `  name: x` and `  hooks:` on lines
+of their own are keys, and a line at any other column (deeper, or shallower) is not. Only spaces
+indent: a tab does not, as in YAML. Line numbers are always the lines of the file. The block is
 `ok` when the splitter found an opening and a closing line; a block that is only too long is
 still read, so padding it past the linter's size limit cannot hide a key. When the block is
 broken, Claude loads no fields, so nothing is read and the PERM rules have nothing to say.
 
-Known gaps, because this is not YAML: a frontmatter written as one flow mapping (`{a: 1}`) and a
-key spelled with an escape (`"ho\\u006fks"`) show no key here. The linter, which parses real YAML,
-sees both. Standard library only (the three base leaves of `core.skillfmt` at most).
+Known gaps, because this is not YAML: a frontmatter written as one flow mapping (`{a: 1}`), a key
+spelled with an escape (`"ho\\u006fks"`), a key in the explicit form (`? hooks` on one line and
+`: {}` on the next) and a line of node properties (`&anchor` or `!!map`) above a mapping that is
+indented show no key here, because the line with the properties is the first one with content and
+sets the column. The linter, which parses real YAML, sees all four. Each is pinned by a
+`test_known_gap_*` test. Standard library only (the three base leaves of `core.skillfmt` at most).
 """
 
 import re
@@ -44,7 +51,18 @@ _SINGLE: Final = "'"
 _FOLDED: Final = ">"
 _FLOW_OPEN: Final = "["
 _FLOW_CLOSE: Final = "]"
+_SPACE: Final = " "
 _BLANKS: Final = " \t"
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Block:
+    """The lines of a block, the column its top-level keys start in, and where each key is: the
+    index of its first line in `lines` and the offset in that line where its value starts."""
+
+    lines: Sequence[str]
+    column: int
+    found: Mapping[str, tuple[int, int]]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -71,51 +89,77 @@ def read_frontmatter(text: str) -> Frontmatter:
     if split.status not in _READABLE:
         return Frontmatter(False, MappingProxyType({}), None, None, (), None, split.status)
     lines = split.fm_text.split("\n")[:-1]  # each line of the block ends in a newline
-    found = _find_keys(lines)
+    column = _key_column(lines)
+    block = _Block(lines, column, _find_keys(lines, column))
     return Frontmatter(
         ok=True,
-        keys=MappingProxyType({key: FM_FIRST_LINE + index for key, (index, _) in found.items()}),
-        name=_read_scalar(lines, found, "name"),
-        description=_read_scalar(lines, found, "description"),
-        allowed_tools=_read_tools(lines, found),
+        keys=MappingProxyType(
+            {key: FM_FIRST_LINE + index for key, (index, _) in block.found.items()}
+        ),
+        name=_read_scalar(block, "name"),
+        description=_read_scalar(block, "description"),
+        allowed_tools=_read_tools(block),
         body_first_line=split.body_first_line,
         status=split.status,
     )
 
 
-def _find_keys(lines: Sequence[str]) -> dict[str, tuple[int, int]]:
-    """Each top-level key to (index of its first line in `lines`, where its value starts)."""
+def _leading(line: str, characters: str) -> int:
+    """How many of `characters` (a set of blanks) the line starts with."""
+    return len(line) - len(line.lstrip(characters))
+
+
+def _key_column(lines: Sequence[str]) -> int:
+    """The column of the top-level keys: the leading spaces of the first line that is neither
+    blank nor a comment (0 when there is none). A tab is no indent, so it ends the count."""
+    for line in lines:
+        text = line.strip()
+        if text and not text.startswith("#"):
+            return _leading(line, _SPACE)
+    return 0
+
+
+def _find_keys(lines: Sequence[str], column: int) -> dict[str, tuple[int, int]]:
+    """Each top-level key to (index of its first line in `lines`, where its value starts): the
+    lines that have exactly `column` spaces in front of a key word."""
     found: dict[str, tuple[int, int]] = {}
+    indent = _SPACE * column
     for index, line in enumerate(lines):
-        match = _KEY_RE.match(line)
+        if not line.startswith(indent):
+            continue
+        match = _KEY_RE.match(line, column)
         if match is not None:
             key = match.group(1) or match.group(2) or match.group(3)
             found.setdefault(key, (index, match.end()))
     return found
 
 
-def _value_of(
-    lines: Sequence[str], found: Mapping[str, tuple[int, int]], key: str
-) -> tuple[str, list[str]] | None:
+def _value_of(block: _Block, key: str) -> tuple[str, list[str]] | None:
     """The text after `key:` on its line and the lines below that belong to its value."""
-    position = found.get(key)
+    position = block.found.get(key)
     if position is None:
         return None
     index, end = position
-    inline = lines[index][end:]
+    inline = block.lines[index][end:]
     empty = _strip_comment(inline.strip()) == ""
-    return inline, _continuation(lines, index, allow_list_items=empty)
+    return inline, _continuation(block, index, allow_list_items=empty)
 
 
-def _continuation(lines: Sequence[str], index: int, *, allow_list_items: bool) -> list[str]:
-    """The lines under the key on line `index`: indented or blank ones, and (for a key with no
-    inline value) dashes at column 0. A comment at column 0 is skipped; anything else ends it."""
+def _continuation(block: _Block, index: int, *, allow_list_items: bool) -> list[str]:
+    """The lines under the key on line `index`: blank ones and the ones indented deeper than the
+    keys, and (for a key with no inline value) dashes in the key column. A comment line at or
+    above the key column is stepped over; anything else ends it."""
     belonging: list[str] = []
-    for line in lines[index + 1 :]:
-        is_item = allow_list_items and _LIST_ITEM_RE.match(line) is not None
-        if not line.strip() or line[0] in _BLANKS or is_item:
+    for line in block.lines[index + 1 :]:
+        indent = _leading(line, _BLANKS)
+        is_item = (
+            allow_list_items
+            and indent == block.column
+            and _LIST_ITEM_RE.match(line, indent) is not None
+        )
+        if not line.strip() or indent > block.column or is_item:
             belonging.append(line)
-        elif not line.startswith("#"):  # a comment at column 0 is stepped over
+        elif not line.lstrip(_BLANKS).startswith("#"):
             break
     return belonging
 
@@ -123,10 +167,8 @@ def _continuation(lines: Sequence[str], index: int, *, allow_list_items: bool) -
 # --- scalars --------------------------------------------------------------------------------------
 
 
-def _read_scalar(
-    lines: Sequence[str], found: Mapping[str, tuple[int, int]], key: str
-) -> str | None:
-    value = _value_of(lines, found, key)
+def _read_scalar(block: _Block, key: str) -> str | None:
+    value = _value_of(block, key)
     return None if value is None else _scalar(*value)
 
 
@@ -167,9 +209,7 @@ def _below(continuation: Sequence[str]) -> str | None:
 def _block_scalar(header: str, continuation: Sequence[str]) -> str:
     """A `|` or `>` scalar: the lines below, with their common indent removed, joined by line
     feeds (`|`) or spaces (`>`) and trimmed."""
-    indent = min(
-        (len(line) - len(line.lstrip(_BLANKS)) for line in continuation if line.strip()), default=0
-    )
+    indent = min((_leading(line, _BLANKS) for line in continuation if line.strip()), default=0)
     dedented = [line[indent:].rstrip() for line in continuation]
     if header.startswith(_FOLDED):
         return " ".join(line for line in dedented if line).strip()
@@ -209,9 +249,9 @@ def _closing_quote(text: str, quote: str) -> int | None:
 # --- allowed-tools --------------------------------------------------------------------------------
 
 
-def _read_tools(lines: Sequence[str], found: Mapping[str, tuple[int, int]]) -> tuple[str, ...]:
+def _read_tools(block: _Block) -> tuple[str, ...]:
     """The tokens of `allowed-tools`, in whatever spelling it is written."""
-    value = _value_of(lines, found, "allowed-tools")
+    value = _value_of(block, "allowed-tools")
     if value is None:
         return ()
     inline, continuation = value

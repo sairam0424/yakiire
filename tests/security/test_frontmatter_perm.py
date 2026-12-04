@@ -176,7 +176,6 @@ KEY_LINES = [
 NOT_KEY_LINES = [
     "hooks:value",
     "hooks::",
-    "  hooks:",
     "\thooks:",
     "# hooks:",
     "- hooks:",
