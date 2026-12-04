@@ -296,3 +296,20 @@ def test_thousands_of_lines_that_hold_only_properties_below_a_key_do_not_stop_th
     for with a loop, so the number of lines in front of it is no depth of recursion."""
     block = "allowed-tools:\n" + "  &a\n" * 5_000 + "  [Bash]"
     assert read_frontmatter(skill(block)).allowed_tools == ("Bash",)
+
+
+PLAIN_BELOW_WITH_A_DASH: Final[list[tuple[str, str, str]]] = [
+    ("name:\n  first\n  - item", "name", "first - item"),
+    ("description:\n  first\n  second\n  - item", "description", "first second - item"),
+]
+
+
+@pytest.mark.parametrize(("block", "key", "expected"), PLAIN_BELOW_WITH_A_DASH)
+def test_a_plain_value_below_its_key_goes_on_over_a_line_that_starts_with_a_dash(
+    block: str, key: str, expected: str
+) -> None:
+    """A dash in the middle of a plain scalar is text, not a list: the value is the lines joined by
+    one space. (For `allowed-tools` the dash lines win, which another test pins.)"""
+    result = read_frontmatter(skill(block))
+    assert (result.name if key == "name" else result.description) == expected
+    assert loaded(block)[key] == expected
