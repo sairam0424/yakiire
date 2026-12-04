@@ -4,7 +4,7 @@ The rules return and share these objects, so none of them may change after it is
 dataclass) and none carries a dictionary of its own (slots). A type that holds a mapping or a
 listing is compared and hashed by identity (`eq=False`): a dictionary cannot be hashed, and two
 trees with the same content are still two trees. The flags are not behaviour that any rule test
-sees, so they are pinned here, one place for the four types.
+sees, so they are pinned here, one place for the types of the rule modules.
 """
 
 import dataclasses
@@ -14,10 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.security.rule_helpers import make_ctx
+from tests.security.rule_helpers import make_ctx, make_view
 from yakiire.security.models import Severity
 from yakiire.security.rules import layout
 from yakiire.security.rules.instruction import Blob, LoadTimeCommand
+from yakiire.security.rules.lines import LineRule
+from yakiire.security.rules.view import ScanContext
 from yakiire.security.tree import list_tree
 
 
@@ -43,6 +45,18 @@ def _spec(_folder: Path) -> object:
     return layout._Spec("SCAN-AST-001", Severity.HIGH, 1.0, "config")
 
 
+def _line_rule(_folder: Path) -> object:
+    return LineRule("SCAN-INJ-005", "WS_PAD_H", Severity.MEDIUM, 0.7)
+
+
+def _view(_folder: Path) -> object:
+    return make_view("text")
+
+
+def _context(_folder: Path) -> object:
+    return make_ctx()
+
+
 def _tree(folder: Path) -> object:
     return layout._Tree(list_tree(folder), {}, {}, folder, make_ctx())
 
@@ -52,6 +66,9 @@ KINDS = (
     pytest.param(Kind(_command, "text", True), id="LoadTimeCommand"),
     pytest.param(Kind(_spec, "rule_id", True), id="layout-spec"),
     pytest.param(Kind(_tree, "root", False), id="layout-tree"),
+    pytest.param(Kind(_line_rule, "note", True), id="LineRule"),
+    pytest.param(Kind(_view, "rel", True), id="FileView"),
+    pytest.param(Kind(_context, "kind", False), id="ScanContext"),
 )
 
 
@@ -79,3 +96,10 @@ def test_two_instances_built_the_same_way_are_equal_only_for_a_value(
 def test_a_tree_holding_mappings_can_be_hashed_by_identity(tmp_path: Path) -> None:
     tree = _tree(tmp_path)
     assert hash(tree) == hash(tree)
+
+
+def test_two_contexts_made_of_the_same_parts_are_still_two_contexts() -> None:
+    context = make_ctx()
+    twin = ScanContext(context.opts, context.deadline, context.kind)
+    assert twin != context
+    assert hash(context) == hash(context)
