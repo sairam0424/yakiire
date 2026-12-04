@@ -121,6 +121,11 @@ def test_a_finding_span_of_one_line_is_accepted() -> None:
     assert Finding("SK-TST-001", "warn", "t", "SKILL.md", 1, 1, span=(4, 4)).span == (4, 4)
 
 
+@pytest.mark.parametrize("span", [(1, 1), (1, 6)])
+def test_a_finding_span_may_start_at_the_first_line(span: tuple[int, int]) -> None:
+    assert Finding("SK-TST-001", "warn", "t", "SKILL.md", 1, 1, span=span).span == span
+
+
 def test_a_finding_is_frozen_slotted_and_compared_by_identity() -> None:
     made = finding("SK-TST-001")
     _fail_to_assign(made, ("line", "blocking", "data"))
@@ -419,6 +424,14 @@ def test_a_result_serialises_in_the_key_order_of_the_report() -> None:
     assert out["findings"] == [finding("SK-TST-001").to_dict()]
     assert out["summary"] == _summary().to_dict()
     assert json.dumps(out)
+
+
+def test_a_result_starts_with_no_internal_error_no_note_and_full_coverage() -> None:
+    made = _result()
+    assert made.internal_errors == ()
+    assert made.notes == ()
+    assert made.partial is False
+    assert (made.long_lines, made.ignored_comments) == (0, 0)
 
 
 def test_a_result_keeps_its_internal_fields_out_of_the_json() -> None:

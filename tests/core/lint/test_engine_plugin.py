@@ -74,6 +74,13 @@ def test_a_plugin_result_has_the_plugin_scope_no_name_no_stages_and_the_folder_h
     assert (result.summary.rules_applicable, result.summary.gate) == (1, "pass")
 
 
+def test_a_plugin_result_counts_no_long_lines_and_no_ignore_comments(tmp_path: Path) -> None:
+    ref = _plugin(tmp_path, '{"name": "plug"}')
+    result = lint_plugin(ref, context(plugin_rule("SK-TST-001")))
+    assert (result.long_lines, result.ignored_comments) == (0, 0)
+    assert result.partial is False
+
+
 def test_only_the_plugin_side_of_the_rules_runs_on_a_plugin(tmp_path: Path) -> None:
     ran: list[str] = []
 

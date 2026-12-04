@@ -109,6 +109,16 @@ def test_a_backtick_that_closes_nothing_hides_nothing() -> None:
     assert [item.rule_id for item in _ignores(mismatched, first=1)] == ["SK-WF-002"]
 
 
+def test_a_run_closes_at_the_next_run_of_its_own_width_not_at_a_run_of_another_width() -> None:
+    body = f"`` a ` {_comment()} `` end\n"
+    assert find_ignores(body, 1) == ((), ())
+
+
+def test_a_run_with_no_partner_does_not_hide_the_pair_that_follows() -> None:
+    body = f"a ` b ``{_comment()}`` c\n"
+    assert find_ignores(body, 1) == ((), ())
+
+
 @pytest.mark.parametrize(
     "line",
     [
