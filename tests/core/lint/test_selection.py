@@ -103,6 +103,14 @@ def test_a_tag_selects_every_rule_that_carries_it_and_a_two_tag_rule_answers_to_
     assert _active("@spec") == {"SK-TST-001"}
 
 
+def test_a_tag_selects_its_own_rules_and_not_those_of_a_tag_that_it_is_the_start_of() -> None:
+    pool = (*_pool(), _tagged("SK-TSX-003", "@uber-derived"))
+    own = _synthetic(resolve_selection(("@uber",), (), "domain", pool).active)
+    assert own == {"SK-TST-003"}
+    longer = _synthetic(resolve_selection(("@uber-derived",), (), "domain", pool).active)
+    assert longer == {"SK-TSX-003"}
+
+
 def test_the_tokens_are_a_union() -> None:
     assert _active("@spec", "SK-TSX-001", "SK-TST-003") == {
         "SK-TST-001",
@@ -132,6 +140,29 @@ def test_the_catalog_supplies_the_known_prefixes_and_tags_before_a_rule_is_built
         rule.spec.id for rule in _pool()
     }
     assert not {rule.spec.id for rule in _pool()} & set(narrow.active)
+
+
+def _refusal(*, select: tuple[str, ...] = (), ignore: tuple[str, ...] = ()) -> str:
+    with pytest.raises(UsageError) as error:
+        resolve_selection(select, ignore, "domain", _pool())
+    return str(error.value)
+
+
+def test_a_refused_token_is_explained_in_words() -> None:
+    assert _refusal(select=("SK-TS",)) == (
+        "unknown rule id or prefix 'SK-TS'; a prefix ends at a hyphen, like SK-FM"
+    )
+    assert _refusal(select=("@nonsense",)) == (
+        "unknown tag '@nonsense'; the valid tags are @ours, @platform, @spec, @uber, @uber-derived"
+    )
+    assert _refusal(ignore=("SK-NOPE-001",)) == "unknown rule id for --ignore: 'SK-NOPE-001'"
+    assert _refusal(ignore=("SK-TST-001",)) == "SK-TST-001 is an error rule and cannot be ignored"
+
+
+def test_a_tag_that_only_the_second_tag_of_a_rule_names_is_known() -> None:
+    pool = (*_pool(), _tagged("SK-TSX-004", "@ours", "@second-only"))
+    chosen = resolve_selection(("@second-only",), (), "domain", pool)
+    assert _synthetic(chosen.active) == {"SK-TSX-004"}
 
 
 def test_a_blank_token_is_refused() -> None:
@@ -231,6 +262,11 @@ def test_ignore_takes_an_exact_rule_id_only(token: str) -> None:
         resolve_selection((), (token,), "domain", _pool())
 
 
+def test_ignore_does_not_fold_the_case_of_a_rule_id() -> None:
+    with pytest.raises(UsageError, match="unknown"):
+        resolve_selection((), ("sk-tst-002",), "domain", _pool())
+
+
 def test_ignore_of_nothing_is_allowed_at_any_tier() -> None:
     for tier in ("domain", "core", "always-on"):
         assert _active(tier=tier)
@@ -257,6 +293,22 @@ def test_a_rule_id_given_twice_in_one_run_is_refused() -> None:
 def test_a_run_rule_may_not_reuse_a_catalog_id() -> None:
     with pytest.raises(ValueError, match="catalog"):
         resolve_selection((), (), "domain", (rule("SK-FM-001"),))
+
+
+def test_a_refused_rule_id_is_explained_in_words(clean_registry: None) -> None:
+    with pytest.raises(ValueError) as twice:
+        resolve_selection((), (), "domain", (*_pool(), rule("SK-TST-002")))
+    assert str(twice.value) == "rule id SK-TST-002 is used twice in one run"
+    with pytest.raises(ValueError) as taken:
+        resolve_selection((), (), "domain", (rule("SK-FM-001"),))
+    assert str(taken.value) == "rule id SK-FM-001 belongs to the catalog"
+    with pytest.raises(ValueError) as registered:
+        register_rule(rule("SK-WF-001"))
+    assert str(registered.value) == "rule id SK-WF-001 belongs to the catalog"
+    register_rule(rule("SK-TST-054"))
+    with pytest.raises(ValueError) as again:
+        register_rule(rule("SK-TST-054"))
+    assert str(again.value) == "rule id SK-TST-054 is registered twice"
 
 
 def test_the_registry_starts_with_the_built_in_rules_only(clean_registry: None) -> None:

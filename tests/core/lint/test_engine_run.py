@@ -170,6 +170,12 @@ def test_a_path_that_starts_with_a_hyphen_is_refused_before_anything_runs(
     assert calls == []
 
 
+def test_the_usage_error_for_a_leading_hyphen_names_the_path() -> None:
+    with pytest.raises(UsageError) as error:
+        lint_paths([Path("-x")], context())
+    assert str(error.value) == "a path must not start with a hyphen: -x"
+
+
 def test_a_folder_that_is_not_there_is_a_usage_error(tmp_path: Path) -> None:
     with pytest.raises(UsageError, match="no such folder"):
         lint_paths([tmp_path / "nowhere"], context())
@@ -178,6 +184,22 @@ def test_a_folder_that_is_not_there_is_a_usage_error(tmp_path: Path) -> None:
 def test_no_path_at_all_is_a_usage_error() -> None:
     with pytest.raises(UsageError, match="path"):
         lint_paths([], context())
+
+
+def test_the_usage_error_for_no_path_says_what_to_give() -> None:
+    with pytest.raises(UsageError) as error:
+        lint_paths([], context())
+    assert str(error.value) == "give at least one path to check"
+
+
+def test_the_usage_error_for_an_empty_run_lists_every_path_given(tmp_path: Path) -> None:
+    (tmp_path / "one").mkdir()
+    (tmp_path / "two").mkdir()
+    with pytest.raises(UsageError) as error:
+        lint_paths([tmp_path / "one", tmp_path / "two"], context())
+    assert f"no SKILL.md found under {tmp_path / 'one'}, {tmp_path / 'two'}; pass " in str(
+        error.value
+    )
 
 
 def test_an_unknown_selection_is_refused_before_discovery(tmp_path: Path) -> None:
@@ -201,6 +223,39 @@ def test_two_paths_to_one_skill_give_one_result_with_the_other_name_as_an_alias(
     (result,) = report.skills
     assert result.path == "alias"
     assert result.aliases == ("skills/demo",)
+
+
+def test_the_other_names_of_a_skill_come_sorted_whatever_order_the_paths_were_given_in(
+    tmp_path: Path,
+) -> None:
+    root = _skills(tmp_path, "demo")
+    os.symlink(root / "demo", tmp_path / "a-link")
+    os.symlink(root / "demo", tmp_path / "z-link")
+    paths = [tmp_path / "z-link", root / "demo", tmp_path / "a-link"]
+    (result,) = lint_paths(paths, context(rule("SK-TST-001"))).skills
+    assert result.path == "a-link"
+    assert result.aliases == ("skills/demo", "z-link")
+
+
+def test_the_names_a_walk_found_for_a_skill_stay_its_aliases(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    write_files(repo, {"store/x/SKILL.md": GOOD_SKILL})
+    (repo / "skills").mkdir()
+    os.symlink("../store/x", repo / "skills" / "l1")
+    os.symlink("../store/x", repo / "skills" / "l2")
+    (result,) = lint_paths([repo], context(rule("SK-TST-001"))).skills
+    assert (result.path, result.aliases) == ("repo/skills/l1", ("repo/skills/l2",))
+
+
+def test_a_folder_that_is_a_skill_and_a_plugin_root_lists_the_plugin_first(tmp_path: Path) -> None:
+    write_files(tmp_path, {"SKILL.md": GOOD_SKILL, ".claude-plugin/plugin.json": "{}"})
+    ctx = context(rule("SK-TST-001"), plugin_rule("SK-TST-002"))
+    report = lint_paths([tmp_path], ctx)
+    assert [(item.path, item.scope) for item in report.skills] == [
+        (".", "plugin"),
+        (".", "skill"),
+    ]
 
 
 def test_two_paths_to_one_plugin_root_give_one_result(tmp_path: Path) -> None:
@@ -265,6 +320,14 @@ def test_partial_discovery_makes_the_run_partial_and_keeps_its_notes(tmp_path: P
     assert exit_code(report, "blocking") == 3
 
 
+def test_the_same_partial_root_given_twice_makes_each_discovery_note_once(tmp_path: Path) -> None:
+    root = _skills(tmp_path, "a", "b", "c")
+    expected = discover_skills(root, entry_cap=2)
+    assert expected.partial and expected.notes
+    report = lint_paths([root, root], context(rule("SK-TST-001"), entry_cap=2))
+    assert report.notes == expected.notes
+
+
 def test_one_partial_root_makes_the_whole_run_partial(tmp_path: Path) -> None:
     big = _skills(tmp_path, "a", "b", "c")
     write_files(tmp_path, {"other/skills/x/SKILL.md": GOOD_SKILL})
@@ -309,6 +372,62 @@ def test_skills_not_reached_before_the_time_budget_ends_are_left_out_with_a_note
     assert exit_code(report, "blocking") == 3
 
 
+def test_a_skill_of_the_run_is_held_to_the_deadline_the_run_began_with(tmp_path: Path) -> None:
+    root = _skills(tmp_path, "a", "b")
+    clock = StepClock()
+
+    def first(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        clock.advance(LINT_TIME_BUDGET_S * (500 if facts.display.endswith("/a") else 400))
+        return ()
+
+    def second(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        clock.advance(0 if facts.display.endswith("/a") else LINT_TIME_BUDGET_S * 400)
+        return ()
+
+    ctx = context(
+        rule("SK-TST-001", check=first),
+        rule("SK-TST-002", check=second),
+        rule("SK-TST-003"),
+        clock=clock,
+    )
+    report = lint_paths([root], ctx)
+    assert [
+        {item.spec.id: item.status for item in result.outcomes} for result in report.skills
+    ] == [
+        {"SK-TST-001": "pass", "SK-TST-002": "pass", "SK-TST-003": "pass"},
+        {"SK-TST-001": "pass", "SK-TST-002": "pass", "SK-TST-003": "skipped"},
+    ]
+    assert report.coverage == "partial"
+
+
+def test_a_plugin_of_the_run_is_held_to_the_deadline_the_run_began_with(tmp_path: Path) -> None:
+    write_files(tmp_path, {"a/SKILL.md": GOOD_SKILL, "z/.claude-plugin/plugin.json": "{}"})
+    clock = StepClock()
+
+    def spend_half(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        clock.advance(LINT_TIME_BUDGET_S * 500)
+        return ()
+
+    def spend_more(facts: PluginFacts, ctx: LintContext) -> Iterable[Finding]:
+        clock.advance(LINT_TIME_BUDGET_S * 600)
+        return ()
+
+    ctx = context(
+        rule("SK-TST-001", check=spend_half),
+        plugin_rule("SK-TST-002", check=spend_more),
+        plugin_rule("SK-TST-003"),
+        clock=clock,
+    )
+    report = lint_paths([tmp_path / "a", tmp_path / "z"], ctx)
+    plugin = report.skills[1]
+    assert plugin.scope == "plugin"
+    assert {item.spec.id: item.status for item in plugin.outcomes} == {
+        "SK-TST-002": "pass",
+        "SK-TST-003": "skipped",
+    }
+    assert report.coverage == "partial"
+
+
 def test_a_run_inside_the_time_budget_lints_every_skill(tmp_path: Path) -> None:
     root = _skills(tmp_path, "a", "b")
     clock = StepClock()
@@ -342,6 +461,31 @@ def test_comments_ignored_at_always_on_make_one_note(tmp_path: Path) -> None:
     assert "2 suppression comment(s)" in notes[0]
     quiet = lint_paths([root], context(rule("SK-TST-001"), tier="core"))
     assert not [note for note in quiet.notes if "always-on" in note]
+
+
+def test_the_run_notes_are_worded_for_the_command_line(tmp_path: Path) -> None:
+    long_lines = _skills(tmp_path / "long", "a", "b", text=LONG_LINE_SKILL)
+    report = lint_paths([long_lines], context(rule("SK-TST-001")))
+    assert report.notes == (
+        f"2 line(s) over {MAX_REGEX_LINE_CHARS:,} characters were not read by the pattern rules",
+    )
+    ignoring = _skills(tmp_path / "ignoring", "a", "b", text=IGNORING_SKILL)
+    report = lint_paths([ignoring], context(rule("SK-TST-001"), tier="always-on"))
+    assert report.notes == ("2 suppression comment(s) were ignored at tier always-on",)
+
+
+def test_the_note_of_a_run_that_ran_out_of_time_counts_the_folders_left(tmp_path: Path) -> None:
+    root = _skills(tmp_path, "a", "b", "c")
+    clock = StepClock()
+
+    def slow(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
+        clock.advance(LINT_TIME_BUDGET_S * 1000)
+        return ()
+
+    report = lint_paths([root], context(rule("SK-TST-001", check=slow), clock=clock))
+    assert report.notes == (
+        f"the time budget of {LINT_TIME_BUDGET_S} s ended the run: 2 of 3 folders were not linted",
+    )
 
 
 def test_the_per_skill_notes_are_in_the_report_notes(tmp_path: Path) -> None:
@@ -384,6 +528,18 @@ def test_a_failing_skill_announces_the_gate_and_then_the_report(tmp_path: Path) 
         "internal_errors": 0,
     }
     assert report.totals.gate_failed == 2
+
+
+def test_the_gate_event_names_a_warn_rule_that_blocks_at_the_tier_and_no_other(
+    tmp_path: Path,
+) -> None:
+    root = _skills(tmp_path, "a")
+    blocker = rule("SK-TST-001", "warn", "core", findings=[finding("SK-TST-001", "warn")])
+    bystander = rule("SK-TST-002", "warn", findings=[finding("SK-TST-002", "warn")])
+    sink = RecordingSink()
+    lint_paths([root], context(bystander, blocker, tier="core", sinks=(sink,)))
+    assert sink.names() == ("lint.gate.failed", "lint.report.ready")
+    assert sink.events[0].payload["blocking"] == ["SK-TST-001"]
 
 
 def test_the_report_event_counts_the_internal_errors_and_the_partial_coverage(
