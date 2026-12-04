@@ -40,7 +40,7 @@ from typing import Final
 from yakiire.security.errors import ScanInternalError
 from yakiire.security.frontmatter import Frontmatter, read_frontmatter
 from yakiire.security.models import MAX_FINDINGS, RawFinding, Severity
-from yakiire.security.names import shorten
+from yakiire.security.names import display_name
 from yakiire.security.rules.code import CODE_RULES, decode_calls, exec_003
 from yakiire.security.rules.deps import dep_001, dep_002
 from yakiire.security.rules.instruction import (
@@ -78,7 +78,7 @@ _INJ_002: Final = "SCAN-INJ-002"
 _INJ_006: Final = "SCAN-INJ-006"
 _PERM_001: Final = "SCAN-PERM-001"
 _PERM_002: Final = "SCAN-PERM-002"
-_SECRET_001: Final = "SCAN-SECRET-001"
+SECRET_RULE_ID: Final = "SCAN-SECRET-001"
 _PYTHON_SUFFIX: Final = ".py"
 _CODE_SURFACE: Final = "code"
 
@@ -99,7 +99,9 @@ TEXT_RULES: Final[tuple[tuple[str, RuleFn], ...]] = (
 )
 
 FILE_RULE_IDS: Final = frozenset(
-    {rule_id for rule_id, _ in TEXT_RULES} | set(CODE_RULES) | {_PERM_001, _PERM_002, _SECRET_001}
+    {rule_id for rule_id, _ in TEXT_RULES}
+    | set(CODE_RULES)
+    | {_PERM_001, _PERM_002, SECRET_RULE_ID}
 )
 DECODE_RULE_IDS: Final = frozenset(
     {
@@ -117,7 +119,7 @@ DECODE_RULE_IDS: Final = frozenset(
         "SCAN-NET-002",
     }
 )
-RESCAN_RULE_IDS: Final = frozenset(CODE_RULES) | {"SCAN-DEP-001", "SCAN-DEP-002", _SECRET_001}
+RESCAN_RULE_IDS: Final = frozenset(CODE_RULES) | {"SCAN-DEP-001", "SCAN-DEP-002", SECRET_RULE_ID}
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,7 +251,7 @@ class _Run:
             )
         yield _PERM_001, partial(perm_001, frontmatter=self.frontmatter)
         yield _PERM_002, partial(perm_002, frontmatter=self.frontmatter)
-        yield _SECRET_001, secret_001
+        yield SECRET_RULE_ID, secret_001
 
     def _apply(self, rule_id: str, rule: RuleFn) -> None:
         if not self.wants(rule_id):
@@ -272,7 +274,7 @@ class _Run:
         except (DeadlineExpired, SecretRuleUnavailable):
             raise
         except Exception as error:
-            name = shorten(self.view.rel)
+            name = display_name(self.view.rel)
             raise ScanInternalError(rule_id, name, type(error).__name__) from error
 
     def _take(self, found: tuple[RawFinding, ...]) -> None:
@@ -303,7 +305,7 @@ class _Run:
         if error == REASON_AST_TOO_LARGE:
             self.reasons.add(REASON_AST_TOO_LARGE)
         elif error is not None:
-            self.notes.append(f"{shorten(self.view.rel)}: not parsed ({error})")
+            self.notes.append(f"{display_name(self.view.rel)}: not parsed ({error})")
 
     def _decode_calls(self) -> None:
         if self.wants(_EXEC_003) and self.view.surface == _CODE_SURFACE:
@@ -362,7 +364,7 @@ class _Run:
 
 
 def _rules_of(ids: frozenset[str]) -> tuple[tuple[str, RuleFn], ...]:
-    every = (*TEXT_RULES, *CODE_RULES.items(), (_SECRET_001, secret_001))
+    every = (*TEXT_RULES, *CODE_RULES.items(), (SECRET_RULE_ID, secret_001))
     return tuple((rule_id, rule) for rule_id, rule in every if rule_id in ids)
 
 

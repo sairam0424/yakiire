@@ -8,7 +8,7 @@ so a very long one cannot swell a report.
 
 import pytest
 
-from yakiire.security.names import ELLIPSIS, NAME_MAX, shorten, utf8_safe
+from yakiire.security.names import ELLIPSIS, NAME_MAX, display_name, shorten, utf8_safe
 
 LONE_SURROGATE = "\udcff"
 
@@ -100,3 +100,21 @@ def test_a_limit_below_one_is_refused(limit: int) -> None:
 def test_blank_only_text_is_kept_or_cut_like_any_other(blank: str) -> None:
     assert shorten(blank, 3) == blank
     assert shorten(blank * 10, 3) == blank * 2 + ELLIPSIS
+
+
+def test_a_shown_name_is_escaped_first_and_cut_after() -> None:
+    """The cut is of what is shown, so the limit holds even when each character grows."""
+    shown = display_name(LONE_SURROGATE * 100, 128)
+    assert len(shown) == 128
+    assert shown.startswith("\\udcff\\udcff")
+    assert shown.endswith(ELLIPSIS)
+    shown.encode("utf-8")
+
+
+def test_a_shown_name_that_is_short_and_clean_is_the_name() -> None:
+    assert display_name("scripts/run.sh") == "scripts/run.sh"
+    assert display_name("") == ""
+
+
+def test_a_shown_name_has_the_name_limit_by_default() -> None:
+    assert len(display_name("n" * 1_000_000)) == NAME_MAX

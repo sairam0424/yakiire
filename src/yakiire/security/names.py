@@ -40,6 +40,12 @@ def shorten(text: str, limit: int = NAME_MAX) -> str:
     return text[: limit - 1] + ELLIPSIS
 
 
+def display_name(text: str, limit: int = NAME_MAX) -> str:
+    """`text` as a report shows a name taken from the folder: surrogates escaped first, then cut,
+    so the limit holds for what is shown."""
+    return shorten(utf8_safe(text), limit)
+
+
 def _escape(char: str) -> str:
     code = ord(char)
     return f"\\u{code:04x}" if code in _SURROGATES else char
