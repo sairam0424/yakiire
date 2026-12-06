@@ -153,7 +153,7 @@ What it does and does not do:
 - `top` and `unused` with `--source spool` read the newest day files first, skip day files last written more than a day before the window, count and skip a spool file that is a pipe, a link, a directory or over 128 MiB, and stop at a limit (200,000 events, 2,000,000 lines or 256 MiB) with a note.
 - A day's file is capped at 64 MiB. yakiire never deletes collected data. To stop completely: run `disable`, delete the hook entries you merged into Claude Code's settings, delete the state directory (`~/.yakiire`, or whatever `--home` / `YAKIIRE_HOME` points at), and only then `uv tool uninstall yakiire` (hook entries left behind would point at a missing program).
 
-## Development
+## Development.
 
 ```
 uv sync
