@@ -117,6 +117,19 @@ AGREEING_ROWS: Final[tuple[Row, ...]] = (
     _one_skill(
         "description-empty", "x", ("description_empty",), ("SK-DESC-001",), description='""'
     ),
+    _one_skill(
+        "description-one-blank", "x", ("description_empty",), ("SK-DESC-001",), description='" "'
+    ),
+    _one_skill(
+        "description-one-tab", "x", ("description_empty",), ("SK-DESC-001",), description='"\\t"'
+    ),
+    _one_skill(
+        "description-one-newline",
+        "x",
+        ("description_empty",),
+        ("SK-DESC-001",),
+        description='"\\n"',
+    ),
     _one_skill("description-1024-characters", "x", description=_quoted("d" * 1024)),
     _one_skill(
         "description-1025-characters",
