@@ -4,7 +4,9 @@ Each test holds one place where a changed line of `workflow_steps` or `workflow`
 earlier test red: the end of a heading step that is nested three deep, the ordinal of a heading
 step, an item that starts with a fence, an inline code span in the middle of a sentence, the first
 line of a fence that is a lone prompt, and the last cell of a wide table when the cell before it
-is the good one.
+is the good one; then a run of blanks inside a heading that is compared with the words of a
+non-procedure heading, a sentence that starts with a blank before its connective, and the last line
+of a body that ends without a line feed.
 """
 
 import pytest
@@ -14,6 +16,7 @@ from yakiire.core.lint.rules.workflow_steps import (
     count_actions,
     error_table_state,
     find_command,
+    has_checklist,
 )
 
 HEADER3 = "| Failure | Fix | Note |\n|---|---|---|\n"
@@ -124,6 +127,40 @@ def test_the_last_cell_decides_when_it_is_the_good_one() -> None:
     assert (state.kind, state.valid, state.total) == ("ok", 2, 2)
 
 
+# --- blanks inside a heading and at the start of a sentence -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["When  to use", "When\tto\tuse", "When  to   use", "Error  recovery", "Failure \t modes"],
+)
+def test_a_run_of_blanks_in_a_heading_is_one_blank_when_the_heading_is_compared(
+    heading: str,
+) -> None:
+    assert steps_of(f"## {heading}\n\n1. Run a.\n2. Run b.\n").steps == ()
+    assert len(steps_of("## Steps\n\n1. Run a.\n2. Run b.\n").steps) == 2
+
+
+@pytest.mark.parametrize(
+    "text", ["&nbsp;Then run it.", "&#32;Then run it.", "![ Then run it.](x.png)"]
+)
+def test_a_sentence_that_starts_with_a_blank_is_read_from_its_first_word(text: str) -> None:
+    assert count_actions(first_step(_item(text))) == 1
+
+
+# --- the last line of a body that has no final line feed ----------------------------------------
+
+
+def test_a_heading_step_on_the_last_line_of_a_body_without_a_line_feed_ends_on_it() -> None:
+    found = steps_of("## Step 1\nx\n## Step 2", first_line=5)
+    assert [(step.line, step.last_line) for step in found.steps] == [(5, 6), (7, 7)]
+
+
+def test_an_empty_last_item_of_a_body_without_a_line_feed_ends_on_its_own_line() -> None:
+    found = steps_of("1. a\n2.", first_line=5)
+    assert [(step.line, step.last_line) for step in found.steps] == [(5, 5), (6, 6)]
+
+
 # --- prose is no command, a comment is no heading text, a row needs two cells ---------------------
 
 
@@ -148,3 +185,26 @@ def test_a_table_of_one_column_has_no_valid_row_whatever_its_cells_say() -> None
     table = "| Failure |\n|---|\n| Fix the url now |\n| Read the log again |\n"
     found = error_table_state(f"## Troubleshooting\n\n{table}", 1)
     assert (found.kind, found.valid, found.total) == ("too_few_rows", 0, 2)
+
+
+# --- a checklist next to empty items --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("-\n", False),
+        ("- \n", False),
+        ("1.\n", False),
+        ("- a\n", False),
+        ("- [ ]\n", True),
+        ("- [x] a\n", True),
+        ("-\n- [ ] b\n", True),
+        ("- a\n\n  - [X] b\n", True),
+        ("1. [ ] a\n", True),
+    ],
+)
+def test_a_checklist_is_found_after_an_empty_item_and_at_the_very_end_of_the_body(
+    body: str, found: bool
+) -> None:
+    assert has_checklist(body) is found

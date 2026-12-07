@@ -17,10 +17,13 @@ from yakiire.core.lint.rules.workflow_steps import (
     Step,
     StepExtraction,
     TableState,
+    _Heading,
+    _RawList,
     error_table_state,
+    extract_steps,
 )
 
-type Value = Part | Step | NumberRun | StepExtraction | TableState
+type Value = Part | Step | NumberRun | StepExtraction | TableState | _Heading | _RawList
 
 HEADER = "| Failure | Fix |\n|---|---|\n"
 STEP = Step(1, "list", 1, 5, 6, (Part("text", "a"),))
@@ -30,6 +33,8 @@ VALUES: dict[str, Value] = {
     "NumberRun": NumberRun(5, (1, 2)),
     "StepExtraction": StepExtraction((STEP,), (NumberRun(5, (1,)),)),
     "TableState": TableState("ok", 3, 2, 2),
+    "_Heading": _Heading(0, 2, "Step 1", 4, 5, 9),
+    "_RawList": _RawList(((1, 3), (4, 6)), "Install"),
 }
 
 
@@ -54,6 +59,8 @@ TWINS: dict[str, Value] = {
     "NumberRun": NumberRun(5, (1, 2)),
     "StepExtraction": StepExtraction((STEP,), (NumberRun(5, (1,)),)),
     "TableState": TableState("ok", 3, 2, 2),
+    "_Heading": _Heading(0, 2, "Step 1", 4, 5, 9),
+    "_RawList": _RawList(((1, 3), (4, 6)), "Install"),
 }
 
 
@@ -74,6 +81,14 @@ def test_the_reading_of_a_body_is_the_same_object_the_second_time() -> None:
     assert steps_of(body, 3) is not steps_of(body, 4)
     table = f"## Troubleshooting\n\n{HEADER}{rows([('a', 'Fix the url')])}"
     assert error_table_state(table, 1) is error_table_state(table, 1)
+
+
+CACHED_BODIES = 8
+
+
+def test_the_reading_is_cached_for_a_few_bodies_not_for_all() -> None:
+    assert extract_steps.cache_info().maxsize == CACHED_BODIES
+    assert error_table_state.cache_info().maxsize == CACHED_BODIES
 
 
 # --- a lone carriage return ---------------------------------------------------------------------

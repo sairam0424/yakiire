@@ -161,6 +161,39 @@ def test_a_word_that_only_starts_like_a_connective_is_the_first_word(text: str) 
     assert count_actions(_step(text)) == 0
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thenrun x.",
+        "Nextrun x.",
+        "Nowrun x.",
+        "Finallyrun x.",
+        "Alsorun x.",
+        "Firstrun x.",
+        "Andrun x.",
+        "After thatrun x.",
+        "Then, nowrun x.",
+    ],
+)
+def test_a_connective_glued_to_a_verb_is_one_word_and_no_action(text: str) -> None:
+    assert count_actions(_step(text)) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`a` run it.",
+        "`a` `b` run it.",
+        "Then `a` run it.",
+        "(`a`) run it.",
+        '"`a`" run it.',
+        "- `a` run it.",
+    ],
+)
+def test_a_sentence_that_starts_with_a_code_span_has_no_first_word(text: str) -> None:
+    assert count_actions(_step(text)) == 0
+
+
 def test_a_connective_alone_is_not_an_action() -> None:
     assert count_actions(_step("Then.")) == 0
     assert count_actions(_step("And then, finally.")) == 0
