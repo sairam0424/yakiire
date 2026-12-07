@@ -42,13 +42,6 @@ from yakiire.core.skillfmt.errors import YakiireLintError
 from yakiire.core.skillfmt.models import StageReport
 
 STORED_TEXT_CHARS: Final = 80
-_STAGE_COLUMNS: Final = (
-    "stage1_tokens",
-    "stage2_file_lines",
-    "stage2_body_tokens",
-    "stage3_files",
-    "stage3_bytes",
-)
 # The latest run first; within a run a skill before a plugin (a folder that is both has one hash),
 # then the one written last.
 _LATEST_BY_HASH: Final = (
@@ -164,7 +157,8 @@ def _result_row(
 
 def _stage_columns(stages: StageReport | None) -> dict[str, int | None]:
     if stages is None:
-        return dict.fromkeys(_STAGE_COLUMNS)
+        # no column is written, so each stays NULL
+        return {}
     stage1, stage2 = stages.stage1, stages.stage2
     return {
         "stage1_tokens": None if stage1 is None else stage1.effective_tokens,

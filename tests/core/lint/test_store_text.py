@@ -364,3 +364,25 @@ def test_the_data_is_canonical_json_sorted_compact_and_in_utf_8() -> None:
 
 def test_no_data_is_an_empty_object() -> None:
     assert _finding(_store(data={}))["data_json"] == "{}"
+
+
+def test_the_redactor_sees_the_text_as_it_is_before_a_surrogate_is_escaped() -> None:
+    seen: list[str] = []
+
+    def spy(text: str) -> str:
+        seen.append(text)
+        return text.upper()
+
+    conn = _store(spy, message="ab\udcffcd", hint=None, name=None, version=None)
+    assert seen == ["ab\udcffcd"]
+    assert _finding(conn)["message"] == "AB\\udcffCD"
+
+
+@pytest.mark.parametrize("blank", BLANKS)
+def test_a_blank_only_path_file_and_key_are_stored_as_they_are(blank: str) -> None:
+    conn = new_db()
+    shown = skill_result(blank, findings=[rule_finding(file=blank, data={blank: "x"})])
+    record(conn, lint_report(shown))
+    assert _result(conn)["skill_path"] == blank
+    assert _finding(conn)["file"] == blank
+    assert _finding(conn)["data_json"] == f'{{{json.dumps(blank)}:"x"}}'

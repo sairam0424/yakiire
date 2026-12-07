@@ -27,12 +27,19 @@ CALLS_FOLDER: Final = "calls"
 NAMED_VALUES: Final = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CLAUDE_CONFIG_DIR")
 
 _RECORDER: Final = """
-here=$(dirname "$0")
-n=$(ls "$here/calls" | wc -l | tr -d ' ')
+here=${0%/*}
+n=0
+for item in "$here"/calls/*; do [ -e "$item" ] && n=$((n + 1)); done
+entries=0
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+  for item in "$CLAUDE_CONFIG_DIR"/* "$CLAUDE_CONFIG_DIR"/.[!.]* "$CLAUDE_CONFIG_DIR"/..?*; do
+    if [ -e "$item" ] || [ -L "$item" ]; then entries=$((entries + 1)); fi
+  done
+fi
 {
   for arg in "$@"; do printf 'arg=%s\\n' "$arg"; done
   printf 'pwd=%s\\n' "$(pwd -P)"
-  printf 'config_entries=%s\\n' "$(ls -A "$CLAUDE_CONFIG_DIR" 2>/dev/null | wc -l | tr -d ' ')"
+  printf 'config_entries=%s\\n' "$entries"
   if [ -p /dev/stdin ]; then echo stdin=fifo; else echo stdin=other; fi
   printf 'PATH=%s\\n' "$PATH"
   printf 'HOME=%s\\n' "$HOME"
@@ -40,7 +47,9 @@ n=$(ls "$here/calls" | wc -l | tr -d ' ')
   printf 'LC_ALL=%s\\n' "$LC_ALL"
   printf 'TMPDIR=%s\\n' "$TMPDIR"
   printf 'CLAUDE_CONFIG_DIR=%s\\n' "$CLAUDE_CONFIG_DIR"
-  printf 'names=%s\\n' "$(env | cut -d= -f1 | sort | tr '\\n' ' ')"
+  printf 'names='
+  env | while IFS= read -r line; do printf '%s ' "${line%%=*}"; done
+  echo
 } > "$here/calls/$n.txt"
 """
 

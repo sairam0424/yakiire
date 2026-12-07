@@ -32,6 +32,7 @@ from tests.core.lint.store_helpers import (
 )
 from tests.support.trees import copy_fixture
 from yakiire.core.clock import FixedClock
+from yakiire.core.config import db_path
 from yakiire.core.db import ensure_schema, open_db
 from yakiire.core.ids import is_ulid
 from yakiire.core.lint.engine import MANIFEST_PATH, lint_paths
@@ -365,7 +366,7 @@ def test_a_source_the_table_does_not_allow_is_refused_with_the_constraint_named(
     conn = new_db()
     with pytest.raises(RecordError) as raised:
         record(conn, lint_report(skill_result(findings=[rule_finding(source="rogue")])))
-    assert str(raised.value).startswith("cannot record the run: ")
+    assert str(raised.value) == f"cannot record the run: {raised.value.__cause__}"
     assert "CHECK constraint failed" in str(raised.value)
     assert isinstance(raised.value.__cause__, sqlite3.IntegrityError)
 
@@ -539,7 +540,7 @@ def test_a_folder_that_is_a_skill_and_a_plugin_root_is_recorded_as_both(tmp_path
 
 
 def test_the_record_survives_closing_and_opening_the_database_file(tmp_path: Path) -> None:
-    path = tmp_path / "home" / "yakiire.db"
+    path = db_path(tmp_path / "home")
     conn = open_db(path)
     run_id = record(conn, lint_report(skill_result(findings=[rule_finding()])))
     conn.close()
@@ -604,3 +605,18 @@ def test_the_latest_result_is_a_row_even_on_a_connection_that_returns_tuples() -
     row = latest_result_for_hash(conn, SHA_A)
     assert isinstance(row, sqlite3.Row)
     assert (row["gate"], row["skill_path"]) == ("fail", "skills/demo")
+
+
+def test_the_key_decides_between_two_results_of_one_run_and_one_hash_not_the_row_order() -> None:
+    conn = new_db()
+    record(
+        conn, lint_report(skill_result("skills/a", sha=SHA_A), skill_result("skills/b", sha=SHA_A))
+    )
+    first, second = (row["id"] for row in rows(conn, "cat_lint_skill_result"))
+    # swap the two keys: the row written last now has the smaller key
+    conn.execute("UPDATE cat_lint_skill_result SET id = 'swap' WHERE id = ?", (first,))
+    conn.execute("UPDATE cat_lint_skill_result SET id = ? WHERE id = ?", (first, second))
+    conn.execute("UPDATE cat_lint_skill_result SET id = ? WHERE id = 'swap'", (second,))
+    row = latest_result_for_hash(conn, SHA_A)
+    assert row is not None
+    assert (row["id"], row["skill_path"]) == (second, "skills/a")

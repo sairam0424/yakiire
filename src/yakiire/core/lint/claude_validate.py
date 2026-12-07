@@ -110,7 +110,8 @@ def run_validate(
 
     `claude_bin` is the program (a path, or a name looked up on PATH; `claude` by default).
     Raises UsageError for a root that starts with a hyphen, ValueError for a timeout that is not
-    positive; nothing else, whatever the program does.
+    positive and OSError when no temporary folder can be made; whatever the program does, nothing
+    else.
     """
     _require_positive(timeout_s)
     root = _absolute_root(plugin_root)
@@ -250,7 +251,9 @@ def _drift(detail: str) -> _Unavailable:
 def _document(printed: bytes) -> dict[str, object]:
     try:
         document = json.loads(printed.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
+        # a ValueError is bytes that are not UTF-8 or text that is not JSON; the recursion limit
+        # is what a document nested thousands of levels deep runs into
         raise _Unavailable(f"{_VALIDATE_LABEL} did not print JSON") from None
     if not isinstance(document, dict):
         raise _drift("the top level is not an object")

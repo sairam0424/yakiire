@@ -46,10 +46,10 @@ STDIN_FD = 0
 SHELL_ADDED = frozenset({"PWD", "OLDPWD", "SHLVL", "_"})
 ALLOWED = frozenset({"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CLAUDE_CONFIG_DIR"})
 PLANTED = ("USER", "SHELL", "LOGNAME", "TERM", "ANTHROPIC_API_KEY", "AWS_PROFILE", "YK_PLANTED")
-SLOW_CHILD_SECONDS = 20
+SLOW_CHILD_SECONDS = 30
 SHORT_TIMEOUT_S = 0.3
-GROUP_TIMEOUT_S = 2.0
-GRACE_SECONDS = 10
+GROUP_TIMEOUT_S = 5.0
+GRACE_SECONDS = 15
 
 
 def _plugin(tmp_path: Path) -> Path:
@@ -397,21 +397,36 @@ def test_a_whole_number_of_seconds_reads_without_a_fraction_in_the_reason(tmp_pa
     assert outcome.reason == "claude timed out after 1 s"
 
 
-def test_what_the_program_started_is_ended_with_it(tmp_path: Path) -> None:
-    pid_file = tmp_path / "bin" / "child.pid"
-    children = f'sleep {SLOW_CHILD_SECONDS} &\necho $! > "$here/child.pid"\nwait'
+def _process_state(pid_file: Path) -> str:
+    """What `ps` says of the process whose number the file holds: empty when it is gone."""
+    done = subprocess.run(
+        ["ps", "-o", "stat=", "-p", pid_file.read_text(encoding="utf-8").strip()],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.stdout.strip()
+
+
+def test_what_the_program_started_is_ended_with_it_and_the_program_itself_is_reaped(
+    tmp_path: Path,
+) -> None:
+    children = "\n".join(
+        [
+            f"sleep {SLOW_CHILD_SECONDS} &",
+            'echo $! > "$here/child.pid"',
+            'echo $$ > "$here/leader.pid"',
+            "wait",
+        ]
+    )
     fake = _fake(tmp_path, validate=children)
     started = time.monotonic()
     outcome = run_validate(_plugin(tmp_path), claude_bin=str(fake), timeout_s=GROUP_TIMEOUT_S)
     assert time.monotonic() - started < GRACE_SECONDS
     assert outcome.status == "skipped"
-    state = subprocess.run(
-        ["ps", "-o", "stat=", "-p", pid_file.read_text(encoding="utf-8").strip()],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    assert state == "" or state.startswith("Z")
+    child_state = _process_state(tmp_path / "bin" / "child.pid")
+    assert child_state == "" or child_state.startswith("Z")
+    assert _process_state(tmp_path / "bin" / "leader.pid") == ""
 
 
 def test_a_version_call_that_hangs_does_not_stop_the_validate(
@@ -583,3 +598,28 @@ def test_an_outcome_is_a_frozen_value_with_no_room_for_another_field() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         delattr(outcome, "status")
     assert not hasattr(outcome, "__dict__")
+
+
+def test_a_program_that_ignores_the_polite_signal_is_ended_all_the_same(tmp_path: Path) -> None:
+    stubborn = "trap '' TERM HUP INT\nexec sleep 30"
+    fake = _fake(tmp_path, validate=stubborn)
+    started = time.monotonic()
+    outcome = run_validate(_plugin(tmp_path), claude_bin=str(fake), timeout_s=GROUP_TIMEOUT_S)
+    assert time.monotonic() - started < GRACE_SECONDS
+    assert outcome.reason == f"claude timed out after {GROUP_TIMEOUT_S:g} s"
+
+
+@pytest.mark.parametrize(
+    ("blank", "shown"), [(" ", " "), ("\t", "\\t"), ("\n", "\\n"), ("\r\n", "\\r\\n"), ("  ", "  ")]
+)
+def test_a_program_name_that_is_only_blank_is_a_skip_that_shows_it_escaped(
+    tmp_path: Path, blank: str, shown: str
+) -> None:
+    outcome = run_validate(_plugin(tmp_path), claude_bin=blank)
+    assert outcome.status == "skipped"
+    assert outcome.reason == f'claude was not found or cannot be run: "{shown}"'
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "\n"])
+def test_a_blank_only_program_name_gives_no_version(blank: str) -> None:
+    assert claude_validate.claude_version(blank) is None

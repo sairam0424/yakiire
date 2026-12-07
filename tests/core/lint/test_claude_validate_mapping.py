@@ -472,7 +472,9 @@ def test_a_file_below_the_plugin_root_is_shown_as_a_path_below_it(
     assert _file_of(tmp_path, f"{tmp_path / 'plugin'}/{relative}") == expected
 
 
-@pytest.mark.parametrize("relative", ["", "/", ".", "./", "..", "../x", "a/../../x", "a/../.."])
+@pytest.mark.parametrize(
+    "relative", ["", "/", ".", "./", "..", "../x", "../y/z", "a/../../x", "a/../../y", "a/../.."]
+)
 def test_a_file_that_is_the_root_itself_or_climbs_out_of_it_is_shown_as_the_manifest(
     tmp_path: Path, relative: str
 ) -> None:
@@ -483,10 +485,11 @@ def test_the_plugin_root_itself_is_shown_as_the_manifest(tmp_path: Path) -> None
     assert _file_of(tmp_path, str(tmp_path / "plugin")) == MANIFEST
 
 
+@pytest.mark.parametrize("suffix", ["2", "-extra", "_backup", "x/y"])
 def test_a_sibling_folder_that_starts_with_the_name_of_the_root_is_not_inside_it(
-    tmp_path: Path,
+    tmp_path: Path, suffix: str
 ) -> None:
-    assert _file_of(tmp_path, f"{tmp_path / 'plugin'}2/skills/a/SKILL.md") == MANIFEST
+    assert _file_of(tmp_path, f"{tmp_path / 'plugin'}{suffix}/skills/a/SKILL.md") == MANIFEST
 
 
 def test_an_absolute_file_outside_the_root_is_shown_as_the_manifest(tmp_path: Path) -> None:
@@ -564,3 +567,24 @@ def test_a_plugin_root_that_is_the_root_of_the_file_system_still_gives_relative_
     outcome = run_validate(Path("/"), claude_bin=os.fspath(fake))
     assert outcome.status == "ok", outcome.reason
     assert [item.file for item in outcome.findings] == ["skills/a/SKILL.md"]
+
+
+@pytest.mark.parametrize("blank", BLANKS[1:])
+def test_a_blank_only_path_and_a_blank_only_code_are_kept_as_text(
+    tmp_path: Path, blank: str
+) -> None:
+    (found,) = _findings(tmp_path, _document(errors=[_entry(path=blank, code=blank)]))
+    assert dict(found.data) == {"code": blank, "path": blank}
+
+
+def test_a_long_file_name_below_the_root_is_not_cut(tmp_path: Path) -> None:
+    name = "skills/" + "d/" * 200 + "SKILL.md"
+    assert _file_of(tmp_path, f"{tmp_path / 'plugin'}/{name}") == name
+
+
+@pytest.mark.parametrize("name", ["pluginx", "box", "x"])
+def test_a_root_whose_name_ends_in_the_letter_x_still_gives_relative_files(
+    tmp_path: Path, name: str
+) -> None:
+    root = tmp_path / name
+    assert _file_of(tmp_path, f"{root}/skills/a/SKILL.md", root=root) == "skills/a/SKILL.md"
