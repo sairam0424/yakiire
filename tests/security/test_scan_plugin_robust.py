@@ -35,6 +35,7 @@ from yakiire.security.report import plugin_json
 from yakiire.security.rules.view import FileView, ScanContext
 from yakiire.security.scanner import DEFAULT_OPTIONS, scan_plugin
 from yakiire.security.tree import Listing
+from yakiire.security.tree import list_tree as real_list_tree
 
 SKILL_FILES: Final[dict[str, FileSpec]] = {
     MANIFEST: CLEAN_MANIFEST,
@@ -70,6 +71,22 @@ def test_a_file_is_not_a_folder_to_scan(tmp_path: Path) -> None:
     path.write_text("x")
     with pytest.raises(ScanInputError, match="not a directory"):
         scan_plugin(path)
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "\n", "  "], ids=repr)
+def test_a_blank_path_is_not_a_folder(blank: str) -> None:
+    with pytest.raises(ScanInputError, match="no such file or folder"):
+        scan_plugin(blank)
+
+
+def test_an_empty_path_is_the_working_folder_as_it_is_for_pathlib(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(make(tmp_path))
+    result = scan_plugin("")
+    assert result.plugin.target.path == "."
+    assert result.plugin.target.name == "clean"
+    assert [each.target.path for each in result.skills] == ["skills/one", "skills/two"]
 
 
 def test_an_input_error_is_a_typed_error_with_the_usage_exit_code(tmp_path: Path) -> None:
@@ -133,6 +150,22 @@ def test_a_failure_of_the_plugin_level_is_an_internal_error_of_the_scanner(
     assert "/Users/someone" not in str(caught.value)
     assert isinstance(caught.value.__cause__, RuntimeError)
     assert caught.value.exit_code == 2
+
+
+def test_the_name_of_a_very_long_folder_is_cut_in_the_internal_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = write_tree(tmp_path / ("p" * 200), SKILL_FILES)
+
+    def failing(_listing: Listing) -> SkillFolders:
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(scanner, "skill_folders", failing)
+    with pytest.raises(ScanInternalError) as caught:
+        scan_plugin(root)
+    assert ELLIPSIS in str(caught.value)
+    assert "p" * NAME_MAX not in str(caught.value)
+    assert len(str(caught.value)) < 2 * NAME_MAX
 
 
 # --- a skill folder that is not what it was -------------------------------------------------------
@@ -220,6 +253,21 @@ def test_a_skill_folder_that_is_what_it_was_has_no_such_reason(tmp_path: Path) -
     result = scan_plugin(make(tmp_path))
     assert result.plugin.completeness.reasons == ()
     assert result.is_complete
+
+
+def test_the_plugin_is_listed_once_and_each_skill_folder_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make(tmp_path)
+    listed: list[str] = []
+
+    def counting(path: Path | str) -> Listing:
+        listed.append(os.fspath(path))
+        return real_list_tree(path)
+
+    monkeypatch.setattr(scanner, "list_tree", counting)
+    scan_plugin(root)
+    assert listed == [str(root), str(root / "skills" / "one"), str(root / "skills" / "two")]
 
 
 # --- what the options say -------------------------------------------------------------------------

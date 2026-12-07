@@ -70,6 +70,16 @@ def test_the_folders_come_in_the_order_of_the_bytes_of_their_names() -> None:
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a name is not made of bytes on Windows")
+def test_the_order_is_that_of_the_bytes_of_the_names_not_of_their_characters() -> None:
+    """A name with a byte that is not UTF-8 reads as a lone surrogate (U+DCF0 for the byte F0).
+    As characters it comes before U+FF5E (the bytes EF BD 9E); as bytes it comes after."""
+    odd = os.fsdecode(b"\xf0")
+    assert odd == "\udcf0"
+    found = folders(f"skills/{odd}/SKILL.md", "skills/\uff5e/SKILL.md")
+    assert found.paths == ("skills/\uff5e", f"skills/{odd}")
+
+
 def test_a_folder_with_other_files_but_no_skill_file_is_not_a_skill() -> None:
     assert folders("skills/x/README.md", "skills/x/scripts/run.sh") == SkillFolders((), False)
 

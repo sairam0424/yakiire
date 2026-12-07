@@ -43,6 +43,17 @@ class Sweep:
     runs: tuple[PluginScanResult, ...]
 
 
+class TickingClock:
+    """A clock that moves one second each time it is read, and counts its reads."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        return float(self.reads)
+
+
 def run(root: Path, clock: Callable[[], float]) -> PluginScanResult:
     return scan_plugin(root, replace(DEFAULT_OPTIONS, clock=clock))
 
@@ -139,6 +150,25 @@ def test_a_skill_that_ran_out_of_time_says_so_itself(sweep: Sweep) -> None:
         assert [gap.note for gap in each.findings if gap.rule_id == "SCAN-AST-004"] == [
             "time_budget"
         ]
+
+
+def run_for(root: Path, seconds: float) -> PluginScanResult:
+    """A scan on a clock that moves a second for each read, with a budget of `seconds`."""
+    return scan_plugin(root, replace(DEFAULT_OPTIONS, clock=TickingClock(), time_budget_s=seconds))
+
+
+def test_the_budget_is_one_for_the_tree_and_the_skills_together(sweep: Sweep) -> None:
+    """The reads of the tree and of the skills add up to the one budget: a budget the tree alone
+    does not use up is nevertheless spent by the last skill, and not renewed for the skills."""
+    ticking = TickingClock()
+    full = scan_plugin(sweep.root, replace(DEFAULT_OPTIONS, clock=ticking, time_budget_s=1e9))
+    assert full.is_complete
+    total = ticking.reads
+    spent = run_for(sweep.root, total - 4)
+    assert not spent.is_complete
+    assert "time_budget" in spent.skills[-1].completeness.reasons
+    assert len(spent.skills) == len(SKILLS)
+    assert run_for(sweep.root, total + 4).is_complete
 
 
 def test_the_default_budget_is_that_of_a_skill_scan() -> None:

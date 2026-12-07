@@ -178,6 +178,15 @@ def test_the_reasons_join_those_of_the_tree_in_order_and_once_each(
     )
 
 
+def test_the_reasons_of_the_tree_are_kept_when_the_ones_added_are_others(
+    results: dict[str, ScanResult],
+) -> None:
+    tree = results["incomplete"]
+    assert tree.completeness.reasons == ("file_too_large",)
+    combined = combine(tree, (), ["time_budget"])
+    assert combined.plugin.completeness.reasons == ("file_too_large", "time_budget")
+
+
 def test_a_reason_the_tree_already_has_changes_nothing_but_still_fails(
     results: dict[str, ScanResult],
 ) -> None:

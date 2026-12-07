@@ -247,6 +247,12 @@ def test_a_manifest_over_a_megabyte_is_not_read_for_its_name(tmp_path: Path) -> 
     assert notes == ["manifest_too_large", "mcp_scan_limit"]
 
 
+def test_a_manifest_that_cannot_be_read_gives_way_to_the_next_one(tmp_path: Path) -> None:
+    big = b'{"name":"huge","pad":[' + b"1," * 600_000 + b"1]}"
+    files = {MANIFEST: big, ROOT_MANIFEST: doc(name="outer")}
+    assert name_of(plugin(tmp_path, files)) == "outer"
+
+
 def test_a_manifest_that_is_a_link_is_not_followed_for_its_name(tmp_path: Path) -> None:
     real = tmp_path / "elsewhere.json"
     real.write_bytes(doc(name="stolen"))
