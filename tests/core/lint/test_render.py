@@ -421,3 +421,12 @@ def test_the_notes_alone_are_the_notes_of_the_report_then_its_internal_errors() 
 
 def test_the_notes_alone_have_no_cut_note_and_no_notes_when_the_run_has_none() -> None:
     assert render_notes(_many(3)) == ()
+
+
+# --- the limit ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("limit", [-1, -200])
+def test_a_negative_limit_is_a_value_error_that_says_so(limit: int) -> None:
+    with pytest.raises(ValueError, match=f"max_findings must not be negative, got {limit}"):
+        render_report(_one(), max_findings=limit)

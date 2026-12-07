@@ -365,3 +365,12 @@ def test_the_config_is_frozen_and_slotted() -> None:
 def test_a_config_made_by_hand_has_no_source_and_no_value_set() -> None:
     made = LintConfig()
     assert (made.targets, made.tier, made.ignore, made.source) == (None, None, (), None)
+
+
+def test_the_message_of_the_toml_error_passes_through_printable_once(tmp_path: Path) -> None:
+    """tomllib escapes the control character itself (`'\\x1b'`), so the text that comes out of
+    `printable` has that backslash doubled: the proof that every message goes through it."""
+    _write(tmp_path, 'a = "x\x1b[2J"\n')
+    with pytest.raises(UsageError) as caught:
+        load_config(tmp_path, None)
+    assert "Illegal character '\\\\x1b' (at line 1, column 7)" in str(caught.value)

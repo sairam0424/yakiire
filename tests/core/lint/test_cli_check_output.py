@@ -129,7 +129,9 @@ def test_a_destination_in_a_folder_that_does_not_exist_is_a_usage_error(in_tmp: 
     result = lint("check", "bad-colon", *SPEC, "--output", "no/such/folder/report.txt")
     assert result.exit_code == 2
     assert result.stdout == ""
-    assert result.stderr.startswith("error: cannot write no/such/folder/report.txt: ")
+    assert result.stderr.strip() == (
+        "error: cannot write no/such/folder/report.txt: No such file or directory"
+    )
     assert not (in_tmp / "no").exists()
 
 
@@ -159,3 +161,12 @@ def test_the_usage_error_text_names_the_flag(in_tmp: Path) -> None:
     result = lint("check", "bad-colon", *SPEC, "--output")
     assert result.exit_code == 2
     assert "--output" in plain(result.stderr)
+
+
+def test_the_name_of_a_file_that_cannot_be_written_is_shown_escaped(in_tmp: Path) -> None:
+    bad_colon(in_tmp)
+    result = lint("check", "bad-colon", *SPEC, "--output", "no\x1b[2J/report.txt")
+    assert result.exit_code == 2 and "\x1b" not in result.stderr
+    assert result.stderr.strip() == (
+        "error: cannot write no\\x1b[2J/report.txt: No such file or directory"
+    )
