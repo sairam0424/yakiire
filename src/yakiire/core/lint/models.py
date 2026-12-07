@@ -271,7 +271,7 @@ class RuleOutcome:
         return {
             "rule_id": self.spec.id,
             "status": self.status,
-            "finding_count": len(self.findings),
+            "finding_count": sum(not item.suppressed for item in self.findings),
         }
 
 
