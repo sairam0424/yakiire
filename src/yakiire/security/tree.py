@@ -30,6 +30,7 @@ from typing import Final, Literal
 from yakiire.core.folderhash import MAX_FILES, HashRefused, tree_manifest
 from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes
 from yakiire.security.errors import ScanInputError, SecurityError
+from yakiire.security.names import PATH_SHOWN_MAX, shorten
 
 MAX_ENTRIES: Final = 200_000  # entries of any kind; the ceiling of the MCP detector's walk too
 
@@ -171,7 +172,8 @@ class _Item:
     info: os.stat_result | None
 
 
-def _require_listable_root(real: str, shown: str) -> None:
+def _require_listable_root(real: str, asked: str) -> None:
+    shown = shorten(asked, PATH_SHOWN_MAX)  # as long as the caller typed it: the message is cut
     try:
         with os.scandir(real):
             pass

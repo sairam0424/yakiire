@@ -14,6 +14,7 @@ library only.
 from typing import Final
 
 NAME_MAX: Final = 128  # characters of a skill name or of a name inside a note
+PATH_SHOWN_MAX: Final = 512  # characters of the path that was asked for, as an error shows it
 ELLIPSIS: Final = "…"
 
 _SURROGATES: Final = range(0xD800, 0xE000)
