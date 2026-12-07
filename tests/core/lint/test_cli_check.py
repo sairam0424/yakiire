@@ -28,9 +28,11 @@ from tests.core.lint.cli_helpers import (
 from tests.core.lint.helpers import rule, write_files
 from tests.core.lint.jsonview import obj, objs, parse, skills_of
 from tests.support.paths import REPO_ROOT
+from yakiire.core.clock import SystemClock, parse_utc
 from yakiire.core.lint import registry
 from yakiire.core.lint.models import Finding, LintContext, SkillFacts
 
+FROZEN_AT: Final = "2026-11-26T10:00:00Z"
 PLUG: Final = "tests/fixtures/skills/plug-skill"
 CHECKING: Final = "tests/fixtures/skills/checking-api-health"
 WF_LINES: Final = (
@@ -287,9 +289,19 @@ def test_a_json_flag_beside_format_text_is_a_usage_error(in_tmp: Path) -> None:
     assert result.stdout == ""
 
 
-def test_json_and_format_json_together_are_the_same_as_either(in_tmp: Path) -> None:
+def _frozen_now_ms(self: SystemClock) -> int:
+    return parse_utc(FROZEN_AT)
+
+
+def test_json_and_format_json_together_are_the_same_as_either(
+    in_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `generated_at` has a resolution of one second, so three runs of the real clock would
+    # differ whenever one of them crosses a second: the same instant makes them comparable
+    monkeypatch.setattr(SystemClock, "now_ms", _frozen_now_ms)
     bad_colon(in_tmp)
     both = lint("check", "bad-colon", "--json", "--format", "json")
+    assert parse(both.stdout)["generated_at"] == FROZEN_AT
     assert both.exit_code == 1
     assert both.stdout == lint("check", "bad-colon", "--json").stdout
     assert both.stdout == lint("check", "bad-colon", "--format", "json").stdout
