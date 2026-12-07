@@ -8,7 +8,14 @@ so a very long one cannot swell a report.
 
 import pytest
 
-from yakiire.security.names import ELLIPSIS, NAME_MAX, display_name, shorten, utf8_safe
+from yakiire.security.names import (
+    ELLIPSIS,
+    NAME_MAX,
+    PATH_SHOWN_MAX,
+    display_name,
+    shorten,
+    utf8_safe,
+)
 
 LONE_SURROGATE = "\udcff"
 
@@ -65,6 +72,10 @@ def test_a_very_long_name_with_surrogates_is_escaped_to_the_end() -> None:
 
 def test_name_max_is_a_name_of_a_hundred_and_twenty_eight_characters() -> None:
     assert NAME_MAX == 128
+
+
+def test_the_path_that_was_asked_for_is_shown_up_to_five_hundred_and_twelve_characters() -> None:
+    assert PATH_SHOWN_MAX == 512
 
 
 def test_text_within_the_limit_is_kept_whole() -> None:
