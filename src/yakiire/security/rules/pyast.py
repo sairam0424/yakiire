@@ -23,7 +23,10 @@ SCAN-EXEC-003 (medium, 0.5) is reported for a string or bytes constant of 200 ch
 that is not a statement of its own (a docstring is inert text and would give a finding for each
 documented function; a payload a program uses is an assignment, an argument or a return value).
 
-Findings are anchored where the view has the text: the tree counts bytes in a line and a lone
+One byte order mark at the very start is left out of what is parsed, as Python leaves it out of the
+bytes it reads (`ast.parse` of a string refuses it, which would have made such a file invisible
+here); the mark still counts as the first column of the first line of the view. Findings are
+anchored where the view has the text: the tree counts bytes in a line and a lone
 carriage return as a line break, the view counts characters and breaks lines on the line feed
 only, so each position is mapped through the offset of the character. Per line the rule keeps one
 finding of each kind, at the first column (the one kept is chosen before any finding is made,
@@ -58,6 +61,7 @@ ERROR_NOT_PYTHON: Final = "not_python"
 
 _PYTHON_SUFFIX: Final = ".py"
 _ENCODING: Final = "utf-8"
+_BYTE_ORDER_MARK: Final = "\ufeff"
 _FIRST_ARGUMENT_KEYWORD: Final = {"compile": "source", "__import__": "name"}
 _DYNAMIC_BUILTINS: Final = frozenset({"eval", "exec", "compile", "__import__"})
 _ALWAYS_A_SHELL: Final = frozenset({"os.system", "os.popen"})
@@ -87,11 +91,12 @@ def scan_python(view: FileView, ctx: ScanContext) -> PyScan:
     if _is_too_large(view.text, ctx.opts.max_ast_bytes):
         return PyScan((), False, ERROR_TOO_LARGE)
     ctx.deadline.check()
-    tree = _parse(view.text)
+    start = len(_BYTE_ORDER_MARK) if view.text.startswith(_BYTE_ORDER_MARK) else 0
+    tree = _parse(view.text[start:])
     if isinstance(tree, str):
         return PyScan((), False, tree)
     ctx.deadline.check()
-    return PyScan(_findings(view, tree), True, None)
+    return PyScan(_findings(view, tree, start), True, None)
 
 
 def _is_too_large(text: str, cap: int) -> bool:
@@ -120,13 +125,15 @@ class _Positions:
 
     The tree numbers lines at each line feed and each lone carriage return, and counts a column
     in the bytes of UTF-8; the view numbers lines at the line feed only and counts characters. The
-    two agree on an offset into the text, so a node goes through its offset.
+    two agree on an offset into the text, so a node goes through its offset. The tree was made
+    from the text after its first `start` characters (a byte order mark), which count as the
+    first columns of the first line.
     """
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, start: int = 0) -> None:
         self._index = LineIndex(text)
-        self._rows = text.replace("\r", "\n").split("\n")
-        starts = [0]
+        self._rows = text[start:].replace("\r", "\n").split("\n")
+        starts = [start]
         for row in self._rows[:-1]:
             starts.append(starts[-1] + len(row) + 1)
         self._starts = starts
@@ -140,7 +147,9 @@ class _Positions:
 # --- one walk, then the calls and the constants ---------------------------------------------------
 
 
-def _findings(view: FileView, tree: ast.Module) -> tuple[RawFinding, ...]:
+def _findings(view: FileView, tree: ast.Module, start: int) -> tuple[RawFinding, ...]:
+    """The findings of `tree`, which was made from the text of `view` after its first `start`
+    characters."""
     aliases: Aliases = {}
     calls: list[ast.Call] = []
     constants: list[ast.Constant] = []
@@ -156,7 +165,7 @@ def _findings(view: FileView, tree: ast.Module) -> tuple[RawFinding, ...]:
             constants.append(node)
         elif isinstance(node, ast.Expr):
             statements.add(id(node.value))
-    positions = _Positions(view.text)
+    positions = _Positions(view.text, start)
     found = [
         *_call_findings(view, positions, aliases, calls),
         *_literal_findings(view, positions, constants, statements),
