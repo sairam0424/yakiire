@@ -158,7 +158,13 @@ register_scan_commands(scan_app)
 
 
 def main() -> None:
-    """Console entry point; typed errors become a message and their own exit code."""
+    """Console entry point; typed errors become a message and their own exit code.
+
+    Anything else that escapes a command is a bug of the tool: it leaves as exit 2 and the line
+    `error: internal error (TypeName)`, with no traceback and none of the text of the exception
+    (that text may hold what the command read). Typer's own exits and its usage errors never get
+    here: Typer ends the program itself, with `SystemExit`.
+    """
     if hasattr(signal, "SIGPIPE"):
         # `yakiire ... | head` ends the program, quietly, as it does any Unix tool
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -167,3 +173,8 @@ def main() -> None:
     except YakiireError as error:
         typer.echo(f"error: {error}", err=True)
         raise SystemExit(error.exit_code) from error
+    except Exception as error:
+        from yakiire.core.exitcodes import ExitCode  # only a failure needs it
+
+        typer.echo(f"error: internal error ({type(error).__name__})", err=True)
+        raise SystemExit(ExitCode.USAGE) from error
