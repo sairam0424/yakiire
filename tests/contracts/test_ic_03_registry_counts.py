@@ -183,6 +183,17 @@ def test_there_are_36_scan_rules_in_the_families_the_plan_lists() -> None:
     assert sum(PLAN_SCAN_FAMILIES.values()) == PLAN_SCAN_RULES
 
 
+def test_the_scan_catalogue_holds_exactly_the_36_ids_the_plan_lists_each_once() -> None:
+    listed = [spec.id for spec in CATALOG]
+    expected = {
+        f"SCAN-{family}-{number:03d}"
+        for family, count in PLAN_SCAN_FAMILIES.items()
+        for number in range(1, count + 1)
+    }
+    assert len(listed) == len(set(listed)) == PLAN_SCAN_RULES
+    assert set(listed) == expected
+
+
 def test_scan_rules_prints_the_36_and_says_so() -> None:
     run = invoke("scan", "rules")
     assert run.exit_code == 0
