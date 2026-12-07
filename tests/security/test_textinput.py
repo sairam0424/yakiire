@@ -76,6 +76,10 @@ def test_a_read_never_asks_for_more_than_a_chunk_so_a_huge_limit_costs_nothing()
     assert max(stream.asked) == READ_CHUNK_BYTES
 
 
+def test_a_chunk_is_64_kib() -> None:
+    assert READ_CHUNK_BYTES == 64 * 1024
+
+
 def test_a_stream_that_gives_short_reads_is_read_until_the_limit_or_the_end() -> None:
     class Trickle(io.BytesIO):
         def read(self, size: int | None = -1) -> bytes:

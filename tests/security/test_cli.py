@@ -61,6 +61,9 @@ F02_REPORT_SHA256: Final = "d130de7a496eb00bb660588756b898c6a586c69dfa1588bc4667
 GROUP_COMMANDS: Final = ["hash", "skill", "plugin", "text", "rules", "explain"]
 OPTIONS_IT_HAS_NOT: Final = ["--record", "--output", "--skillspector", "--baseline", "--tier"]
 F02_RELATIVE: Final = "tests/fixtures/security/f02-curlbash"
+FAIL_ON_SENTENCE: Final = (
+    "The lowest recommendation that makes the exit status 1: caution, or do-not-install."
+)
 
 
 # --- the group and the help -----------------------------------------------------------------------
@@ -79,6 +82,45 @@ def test_the_help_of_a_scan_command_says_what_it_does_and_does_not_do(command: s
     shown = flat(result.output).lower()
     for phrase in ("static", "never runs", "no network", "no static finding"):
         assert phrase in shown, phrase
+
+
+@pytest.mark.parametrize(
+    ("command", "sentences"),
+    [
+        (
+            "skill",
+            [
+                "Folders to scan, each distinct one once.",
+                FAIL_ON_SENTENCE,
+            ],
+        ),
+        (
+            "plugin",
+            [
+                "Folders to scan, each distinct one once.",
+                FAIL_ON_SENTENCE,
+                "the whole tree as a plugin, and each skills/NAME folder as a skill",
+            ],
+        ),
+        (
+            "text",
+            [
+                "A text file; with none, standard input is read.",
+                "Where the text comes from: instruction (prose) or code.",
+                "The most characters to scan; a longer text is not scanned at all.",
+                "At most 4 x --max-chars + 4 bytes are read.",
+                "A text over --max-chars characters, or one that is not UTF-8, is not scanned",
+                "at all (never a prefix) and the scan is incomplete.",
+            ],
+        ),
+    ],
+)
+def test_each_argument_and_option_of_a_command_is_described(
+    command: str, sentences: list[str]
+) -> None:
+    shown = flat(run(command, "--help").output)
+    for sentence in sentences:
+        assert sentence in shown, sentence
 
 
 @pytest.mark.parametrize("command", ["skill", "plugin"])
