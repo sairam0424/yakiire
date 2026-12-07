@@ -66,25 +66,25 @@ SCAN_RULE: Final = "SCAN-AST-001"
 EMPTY_OBJECT: Final = "{}"
 
 # What the scanner must say about this sample, written by hand: the lines of the constants that
-# are equal to a name (1, 2, 5, 8 and 10) and none of the longer strings, the other letter case
-# or the f-string whose constant part is `/mcp.json`.
+# are equal to a name (1, 3, 6, 7 and 10) and none of the longer strings, the other letter case or
+# the f-string whose constant part is `/mcp.json`. The first two sit deeper in the tree than the
+# next two, so a result in the order the tree is walked is not in line order.
 SAMPLE: Final = '''\
+def f(x: str = "mcp.json") -> bool:
+    """A .mcp.json file."""
+    return x == ".mcp.json"
+
+
 A = ".mcp.json"
 B = "mcp.json"
 C = "notes.mcp.json.txt"
 D = "no mcp.json file"
 E = (".mcp.json", "other")
 
-
-def f(x: str = "mcp.json") -> bool:
-    """A .mcp.json file."""
-    return x == ".mcp.json"
-
-
 G = ".MCP.JSON"
 H = f"{A}/mcp.json"
 '''
-SAMPLE_HITS: Final = (1, 2, 5, 8, 10)
+SAMPLE_HITS: Final = (1, 3, 6, 7, 10)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
