@@ -107,7 +107,9 @@ _FRONTMATTER: Final = (
         "skill",
         (f"{_PLATFORM}2",),
         rationale="Clients read the name and the description from a YAML block that opens with "
-        "--- on the very first line: a byte order mark or a blank line before it hides it.",
+        "--- on the very first line: a byte order mark or a blank line before it hides it. The "
+        "opening delimiter must be exactly --- with nothing after it; the closing one may be "
+        "followed by spaces.",
         fix="Start the file with a line that holds only ---.",
         fail="a blank line before the opening ---",
         ok="--- on the first line",
@@ -136,7 +138,8 @@ _FRONTMATTER: Final = (
         (f"{_SPEC}8", f"{_SPEC}12", "OWN:D-S01-13"),
         rationale="The block must load as a YAML 1.2 mapping with no duplicate keys, aliases or "
         "custom tags and within the nesting limits, so that a hostile file cannot exhaust the "
-        "parser.",
+        "parser. The nesting guard counts every opening bracket of the block, quoted or not, so "
+        "more than 32 unclosed ones in plain text also fail it.",
         fix="Use plain keys and values: remove aliases, tags and duplicate keys.",
         fail="name: [ (a list that is never closed)",
         ok="name: demo",
@@ -650,7 +653,9 @@ _SECURITY: Final = (
             "OWN:D-S01-14",
         ),
         rationale="A .mcp.json or mcp.json file, or an mcpServers key in plugin.json, starts a "
-        "server on install and is banned from skills.",
+        "server on install and is banned from skills. It is reported once for the skill folder "
+        "and once for the plugin root that holds it, so a skill inside a plugin can show it "
+        "twice.",
         fix="Remove the file or the key; document the server in the body instead.",
         fail=".mcp.json at the skill root",
         ok="no mcp.json file",
@@ -692,7 +697,8 @@ _SECURITY: Final = (
         "skill",
         ("OWN:D-S01-12",),
         rationale="A malformed yakiire:ignore comment suppresses nothing, so the finding it was "
-        "meant to silence stays.",
+        "meant to silence stays. A well-formed comment that names an unknown rule, or a rule whose "
+        "finding is an error, is not reported and suppresses nothing either.",
         fix='Write <!-- yakiire:ignore SK-WF-002 reason="3 to 200 characters" -->.',
         fail="<!-- yakiire:ignore SK-WF-002 -->",
         ok='<!-- yakiire:ignore SK-WF-002 reason="user-facing summary" -->',
