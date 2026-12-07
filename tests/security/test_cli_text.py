@@ -18,6 +18,7 @@ import typer
 from typer.testing import Result
 
 from tests.security.cli_helpers import PARTIAL_NOTE, UNSAFE, flat, json_lines, run
+from yakiire.core import safeio
 from yakiire.security import textinput
 from yakiire.security.catalog import rule_by_id
 from yakiire.security.cli import DEFAULT_MAX_CHARS
@@ -247,13 +248,13 @@ def test_a_file_is_read_for_at_most_four_bytes_a_character_and_four_over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[int] = []
-    real = textinput.read_untrusted_prefix
+    real = safeio.read_untrusted_prefix
 
     def spy(path: Path | str, *, n: int) -> bytes:
         asked.append(n)
         return real(path, n=n)
 
-    monkeypatch.setattr(textinput, "read_untrusted_prefix", spy)
+    monkeypatch.setattr("yakiire.security.textinput.read_untrusted_prefix", spy)
     path = tmp_path / "t.md"
     path.write_bytes(b"a" * 1_000)
     assert run("text", str(path), "--max-chars", "7").exit_code == 3
