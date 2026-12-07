@@ -5,7 +5,9 @@ error strings, exit 0 for a valid skill and 1 for an invalid one. What it says o
 written down here from its documented behaviour: the spec's limits (a name of 64 characters, a
 description of 1,024, a compatibility of 500), its six-key allow-list, its name rules (lower case,
 no hyphen at either end or twice in a row, only letters, digits and hyphens, the folder name),
-the two required keys, and a SKILL.md that has a frontmatter block which parses to a mapping. Its
+the two required keys, and a SKILL.md that has a frontmatter block which parses to a mapping. It
+reads that block with strictyaml, which refuses flow style (`[a, b]`, `{a: b}`), so a row that
+needs a list or a mapping writes it in block style. Its
 messages are kept as a kind (`name_too_long`), not as text, because the test needs the meaning of
 a message and not its wording. `KIND_RULES` is the map from a kind to the rule or rules of ours
 that report the same thing.
@@ -182,8 +184,8 @@ CLAUDE_CODE_KEY: Final = _one_skill(
     "key-of-claude-code-only", "x", ("unexpected_field",), (), extra="argument-hint: a file\n"
 )
 METADATA_LIST: Final = _one_skill(
-    "metadata-that-is-a-list", "x", (), ("SK-FM-006",), extra="metadata: [a, b]\n"
-)  # the reference does not look at the value of metadata
+    "metadata-that-is-a-list", "x", (), ("SK-FM-006",), extra="metadata:\n  - a\n  - b\n"
+)  # the reference does not look at the value of metadata; block style, as it refuses flow style
 TOOLS_NUMBER: Final = _one_skill(
     "allowed-tools-that-is-a-number", "x", (), ("SK-FM-006",), extra="allowed-tools: 42\n"
 )  # nor at the format of allowed-tools
