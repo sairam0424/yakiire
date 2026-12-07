@@ -43,7 +43,7 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from itertools import islice
+from itertools import groupby, islice
 from typing import TYPE_CHECKING, Final, Literal
 
 from yakiire.core.lint.rules.common import markdown_tokens
@@ -87,6 +87,7 @@ _TASK_ITEM_RE: Final = re.compile(r"\[[ xX]\](?:\s|$)")
 _GOTCHAS_RE: Final = re.compile(r"(?i)^(?:gotchas?|pitfalls|common mistakes)$")
 _TEXT_TYPES: Final = frozenset({"text", "text_special"})
 _SPACE_TYPES: Final = frozenset({"softbreak", "hardbreak"})
+_PROSE_KINDS: Final = frozenset({"text", "code"})
 
 type PartKind = Literal["text", "code", "fence", "break"]
 type StepKind = Literal["heading", "list"]
@@ -170,16 +171,20 @@ def _lines_of(token: "Token") -> tuple[int, int]:
     return token.map[0], token.map[1]
 
 
+def _inline_parts(inline: "Token") -> Iterator[Part]:
+    for child in inline.children or ():
+        if child.type in _TEXT_TYPES or child.type == "image":
+            yield Part("text", child.content)
+        elif child.type == "code_inline":
+            yield Part("code", child.content)
+        elif child.type in _SPACE_TYPES:
+            yield Part("text", " ")
+
+
 def _plain(inline: "Token") -> str:
     """The words of an inline block as a reader sees them: text, the content of code spans, the
     alt text of images, a space for a line break; no markup, no HTML."""
-    words: list[str] = []
-    for child in inline.children or ():
-        if child.type in _TEXT_TYPES or child.type in ("code_inline", "image"):
-            words.append(child.content)
-        elif child.type in _SPACE_TYPES:
-            words.append(" ")
-    return "".join(words)
+    return "".join(part.text for part in _inline_parts(inline))
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +201,11 @@ class _Heading:
     end_line: int
 
 
+def _heading_text(tokens: "Sequence[Token]", index: int) -> str:
+    """The text of the heading whose token is at `index`, one blank between its words."""
+    return " ".join(_plain(tokens[index + 1]).split())
+
+
 def _headings(tokens: "Sequence[Token]", line_count: int) -> tuple[_Heading, ...]:
     found: list[_Heading] = []
     waiting: list[int] = []  # positions in `found` of the headings that still wait for an end
@@ -206,9 +216,10 @@ def _headings(tokens: "Sequence[Token]", line_count: int) -> tuple[_Heading, ...
         while waiting and found[waiting[-1]].level >= level:
             position = waiting.pop()
             found[position] = replace(found[position], end_index=index, end_line=line)
-        text = " ".join(_plain(tokens[index + 1]).split())
         waiting.append(len(found))
-        found.append(_Heading(index, level, text, line, len(tokens), line_count))
+        found.append(
+            _Heading(index, level, _heading_text(tokens, index), line, len(tokens), line_count)
+        )
     return tuple(found)
 
 
@@ -231,16 +242,6 @@ def _number(digits: str) -> int:
 def _language(info: str) -> str:
     words = info.split()
     return words[0].lower() if words else ""
-
-
-def _inline_parts(inline: "Token") -> Iterator[Part]:
-    for child in inline.children or ():
-        if child.type in _TEXT_TYPES or child.type == "image":
-            yield Part("text", child.content)
-        elif child.type == "code_inline":
-            yield Part("code", child.content)
-        elif child.type in _SPACE_TYPES:
-            yield Part("text", " ")
 
 
 def _parts(tokens: "Sequence[Token]") -> tuple[Part, ...]:
@@ -275,7 +276,7 @@ def _top_level_lists(tokens: "Sequence[Token]") -> tuple[_RawList, ...]:
     while index < len(tokens):
         token = tokens[index]
         if token.level == 0 and token.type == "heading_open":
-            heading = " ".join(_plain(tokens[index + 1]).split())
+            heading = _heading_text(tokens, index)
         elif token.level == 0 and token.type == "ordered_list_open":
             items, index = _items(tokens, index)
             found.append(_RawList(items, heading))
@@ -325,8 +326,8 @@ def _heading_steps(
 
 def _list_steps(tokens: "Sequence[Token]", first_line: int) -> StepExtraction:
     procedures = [found for found in _top_level_lists(tokens) if _is_procedure(found.heading)]
-    chosen = [found for found in procedures if len(found.items) >= 2]
-    chosen = chosen or [found for found in procedures if len(found.items) == 1]
+    # when no list has two items, every list has one
+    chosen = [found for found in procedures if len(found.items) >= 2] or procedures
     steps: list[Step] = []
     runs: list[NumberRun] = []
     for found in chosen:
@@ -347,7 +348,7 @@ def _item_steps(
             _number(tokens[opened].info),
             first_line + start,
             first_line + max(start, end - 1),
-            _parts(tokens[opened + 1 : closed]),
+            _parts(tokens[opened:closed]),
         )
 
 
@@ -372,29 +373,16 @@ def extract_steps(body: str, first_line: int) -> StepExtraction:
 def _paragraphs(parts: Sequence[Part]) -> Iterator[str]:
     """The prose of `parts`, one string for each run of text and code spans that no fence or
     break interrupts, with each code span put away as `SENTINEL`."""
-    current: list[str] = []
-    for part in parts:
-        if part.kind == "text":
-            current.append(part.text)
-        elif part.kind == "code":
-            current.append(SENTINEL)
-        elif current:
-            yield "".join(current)
-            current = []
-    if current:
-        yield "".join(current)
-
-
-def _sentences(paragraph: str) -> Iterator[str]:
-    for sentence in _SENTENCE_END_RE.split(paragraph):
-        stripped = sentence.strip()
-        if stripped:
-            yield stripped
+    for is_prose, run in groupby(parts, key=lambda part: part.kind in _PROSE_KINDS):
+        if is_prose:
+            yield "".join(SENTINEL if part.kind == "code" else part.text for part in run)
 
 
 def _is_action(sentence: str) -> bool:
-    lead = _CONNECTIVE_RE.match(sentence)
-    word = _FIRST_WORD_RE.match(sentence[lead.end() :] if lead else sentence)
+    """Whether the sentence starts, after any connectives, with an action verb."""
+    text = sentence.strip()
+    lead = _CONNECTIVE_RE.match(text)
+    word = _FIRST_WORD_RE.match(text[lead.end() :] if lead else text)
     return word is not None and word.group(1).lower() in ACTION_VERBS
 
 
@@ -403,7 +391,7 @@ def count_actions(step: Step) -> int:
     return sum(
         _is_action(sentence)
         for paragraph in _paragraphs(step.parts)
-        for sentence in _sentences(paragraph)
+        for sentence in _SENTENCE_END_RE.split(paragraph)
     )
 
 
@@ -419,7 +407,7 @@ def has_verify_cue(step: Step) -> bool:
 
 
 def _first_line(text: str) -> str:
-    return text.lstrip().split("\n", 1)[0].strip()
+    return text.lstrip().partition("\n")[0].strip()
 
 
 def _is_command(part: Part) -> bool:
@@ -439,8 +427,9 @@ def find_command(step: Step) -> int | None:
 
 def has_result_check(step: Step, command: int) -> bool:
     """Whether what follows the command at `command` (an index of `step.parts`) holds a cue or an
-    expected-output fence; a cue before the command does not count."""
-    return _has_cue(step.parts[command + 1 :])
+    expected-output fence; a cue before the command does not count. The command itself is code,
+    which holds no cue, so the reading may start at it."""
+    return _has_cue(step.parts[command:])
 
 
 # --- the error-recovery table, the checklist and the Gotchas heading ----------------------------
