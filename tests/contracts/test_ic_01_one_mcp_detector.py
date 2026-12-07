@@ -142,6 +142,12 @@ BAN_CASES: Final = (
         flagged={"plugin.json": "BAN-3"},
     ),
     _case(
+        "manifest-that-does-not-parse-but-names-the-key",
+        "plugin",
+        files={".claude-plugin/plugin.json": '{"name": "plug", "mcpServers": '},
+        flagged={".claude-plugin/plugin.json": "BAN-3"},
+    ),
+    _case(
         "casefold-upper-case-name",
         "skill",
         files={".MCP.JSON": EMPTY_OBJECT},
@@ -163,7 +169,17 @@ BAN_CASES: Final = (
 QUIET_CASES: Final = (
     _case("clean-skill", "skill"),
     _case("clean-plugin", "plugin"),
-    _case("notes-mcp-json-txt", "skill", files={"notes.mcp.json.txt": "just text"}),
+    _case("notes-mcp-json-txt", "skill", files={"notes.mcp.json.txt": '{"mcpServers": {}}'}),
+    _case(
+        "the-key-named-in-a-markdown-file",
+        "plugin",
+        files={"references/servers.md": 'Declare "mcpServers" in plugin.json to add one.'},
+    ),
+    _case(
+        "manifest-that-does-not-parse-and-does-not-name-the-key",
+        "plugin",
+        files={".claude-plugin/plugin.json": '{"name": "plug", "version": '},
+    ),
     _case("backup-of-mcp-json", "skill", files={"references/mcp.json.bak": EMPTY_OBJECT}),
     _case(
         "git-folder-is-skipped",
