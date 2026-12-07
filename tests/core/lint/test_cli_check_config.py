@@ -188,3 +188,14 @@ def test_the_settings_of_a_file_reach_the_json_report_of_each_result(project: Pa
     body = parse(lint("check", "proj/plug-skill", "--json").stdout)
     assert body["tier"] == "core" and body["targets"] == ["claude-ai"]
     assert obj(skills_of(body)[0]["summary"])["gate"] == "fail"
+
+
+def test_a_path_below_a_file_says_no_such_folder_and_not_a_config_error(
+    project: Path,
+) -> None:
+    _config(project, 'tier = "core"\n')
+    (project / "file.txt").write_text("x", encoding="utf-8")
+    result = lint("check", "proj/file.txt/missing")
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert result.stderr.strip() == "error: no such folder: proj/file.txt/missing"
