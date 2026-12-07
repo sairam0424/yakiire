@@ -225,6 +225,41 @@ def test_a_huge_input_with_a_small_cap_is_over_the_cap_without_being_read_whole(
     assert "over_max_chars" in result.stdout
 
 
+def test_standard_input_is_read_for_at_most_four_bytes_a_character_and_four_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Recording(io.BytesIO):
+        given = 0
+
+        def read(self, size: int | None = -1) -> bytes:
+            chunk = super().read(size)
+            self.given += len(chunk)
+            return chunk
+
+    stream = Recording(b"a" * 1_000)
+    monkeypatch.setattr(typer, "get_binary_stream", lambda name: stream)
+    result = run("text", "--max-chars", "5")
+    assert result.exit_code == 3
+    assert stream.given == 4 * 5 + 4
+
+
+def test_a_file_is_read_for_at_most_four_bytes_a_character_and_four_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+    real = textinput.read_untrusted_prefix
+
+    def spy(path: Path | str, *, n: int) -> bytes:
+        asked.append(n)
+        return real(path, n=n)
+
+    monkeypatch.setattr(textinput, "read_untrusted_prefix", spy)
+    path = tmp_path / "t.md"
+    path.write_bytes(b"a" * 1_000)
+    assert run("text", str(path), "--max-chars", "7").exit_code == 3
+    assert asked == [4 * 7 + 4]
+
+
 def test_a_big_file_with_a_small_cap_is_over_the_cap(tmp_path: Path) -> None:
     path = tmp_path / "big.md"
     path.write_bytes(b"a" * (2 * 1024 * 1024))

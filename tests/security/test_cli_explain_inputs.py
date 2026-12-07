@@ -58,3 +58,10 @@ def test_a_long_rule_with_an_escape_is_cut_before_it_is_escaped() -> None:
     result = run("explain", "\x1b" * LONG)
     assert result.stderr.count("\\x1b") == NAME_MAX - 1
     assert UNSAFE.search(result.stderr.replace("\n", "")) is None
+
+
+@pytest.mark.parametrize("padded", [" SCAN-NET-001 ", "\tscan-net-001\n", "\nSCAN-NET-001"])
+def test_blanks_around_a_rule_id_are_ignored(padded: str) -> None:
+    result = run("explain", padded)
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout == run("explain", "SCAN-NET-001").stdout

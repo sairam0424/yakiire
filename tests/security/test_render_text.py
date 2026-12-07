@@ -130,6 +130,11 @@ def test_a_refused_hash_is_said_with_its_reason_and_the_counts_stay() -> None:
     assert first == "skill demo  folder_hash refused (too_many_files)  (10001 files, 136 bytes)"
 
 
+def test_a_refused_hash_with_no_reason_says_unknown() -> None:
+    refused = result(folder_hash=None, hash_refusal=None)
+    assert "folder_hash refused (unknown)  (2 files" in lines_of(render_text(refused))[0]
+
+
 def test_an_incomplete_scan_lists_its_reasons_joined_by_a_comma() -> None:
     partial = result(complete=False, reasons=("file_too_large", "time_budget"))
     second = lines_of(render_text(partial))[1]
@@ -205,6 +210,16 @@ def test_a_column_is_as_wide_as_its_widest_value_over_all_the_rows() -> None:
     assert starts_of(rows[1])[1] == starts_of(rows[0])[1]
 
 
+def test_the_points_column_is_padded_too_so_the_excerpts_line_up() -> None:
+    long_points = finding(points=58.5, excerpt="first excerpt")
+    short_points = finding(
+        "SCAN-NET-001", Severity.MEDIUM, 0.6, line=3, points=5.0, excerpt="second"
+    )
+    rows = rows_of(render_text(result(long_points, short_points)))
+    assert starts_of(rows[0])[-1] == starts_of(rows[1])[-1]
+    assert rows[1].index("+5.0") + len("+5.0") + 3 == rows[1].index("second")
+
+
 @pytest.mark.parametrize(
     ("confidence", "shown"),
     [(0.9, "0.9"), (0.5, "0.5"), (0.95, "0.95"), (1.0, "1"), (0.05, "0.05"), (0.8, "0.8")],
@@ -262,6 +277,14 @@ def test_findings_of_one_severity_are_sorted_by_file() -> None:
     assert order_of(second, first)[0].startswith("a.md")
 
 
+def test_the_file_decides_before_the_line() -> None:
+    """A finding on a later line of an earlier file comes first."""
+    late_line_early_file = finding(file="a.md", line=10)
+    early_line_late_file = finding(file="b.md", line=2)
+    shown = order_of(early_line_late_file, late_line_early_file)
+    assert [row.split(":")[0] for row in shown] == ["a.md", "b.md"]
+
+
 def test_findings_of_one_file_are_sorted_by_the_number_of_the_line_not_by_its_digits() -> None:
     early, late = finding(line=2), finding(line=10)
     assert [row.split(":")[1] for row in order_of(late, early)] == ["2", "10"]
@@ -290,6 +313,13 @@ def test_findings_of_one_rule_and_place_are_sorted_by_the_note_and_the_empty_not
         f"{title_of('SCAN-EXEC-002')} (eval)",
         f"{title_of('SCAN-EXEC-002')} (exec)",
     ]
+
+
+def test_the_rule_decides_before_the_note() -> None:
+    early_rule_late_note = finding("SCAN-INJ-001", Severity.HIGH, note="z")
+    late_rule_early_note = finding("SCAN-INJ-004", Severity.HIGH, note="a")
+    shown = order_of(late_rule_early_note, early_rule_late_note)
+    assert [row.split()[-1] for row in shown] == ["SCAN-INJ-001", "SCAN-INJ-004"]
 
 
 def test_the_order_does_not_depend_on_the_order_the_findings_were_given_in() -> None:
@@ -326,6 +356,11 @@ def test_a_documentation_finding_of_a_capability_without_a_sentence_falls_back_t
 ):
     row = rows_of(render_text(result(doc_finding("exec"))))[0]
     assert cells_of(row)[3] == f"{title_of('SCAN-DOC-001')} (exec)"
+
+
+def test_a_capability_note_has_a_sentence_only_on_the_documentation_rule() -> None:
+    row = rows_of(render_text(result(finding("SCAN-EXEC-001", note="network"))))[0]
+    assert cells_of(row)[3] == f"{title_of('SCAN-EXEC-001')} (network)"
 
 
 def test_the_title_of_every_rule_is_the_message_of_its_finding() -> None:
@@ -373,6 +408,14 @@ def test_a_name_longer_than_the_limit_is_cut_and_ends_with_the_mark() -> None:
     shown = render_text(result(name="n" * 10_000))
     first = lines_of(shown)[0]
     assert first.startswith("skill " + "n" * (NAME_MAX - 1) + ELLIPSIS + "  folder_hash")
+
+
+def test_the_cut_comes_before_the_escapes_so_an_escape_cannot_push_a_name_past_its_limit() -> None:
+    escapes = "\x1b" * 10_000
+    first = lines_of(render_text(result(name=escapes)))[0]
+    assert first.startswith("skill " + "\\x1b" * (NAME_MAX - 1) + ELLIPSIS + "  folder_hash")
+    row = rows_of(render_text(result(finding(file=escapes))))[0]
+    assert cells_of(row)[0] == "\\x1b" * (PATH_SHOWN_MAX - 1) + ELLIPSIS + ":2:1"
 
 
 def test_a_name_of_the_limit_is_not_cut() -> None:
