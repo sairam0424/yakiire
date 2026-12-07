@@ -177,7 +177,7 @@ def scan_text(
     outcome = scan_view(view, ScanContext.start(opts, "skill"), rules=TEXT_RULE_IDS)
     found, capped = cap_findings(escalate_inj_002(outcome.findings))
     reasons = {*outcome.reasons, *([REASON_FINDINGS_CAP] if capped else [])}
-    findings = tuple(_shown(each) for each in score_findings(found).findings)
+    findings = score_findings(found).findings
     return TextScanResult(findings, not reasons, tuple(sorted(reasons)))
 
 
