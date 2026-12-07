@@ -22,6 +22,7 @@ import gzip
 import io
 import json
 import os
+import re
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -607,3 +608,67 @@ def test_known_gap_a_python_file_that_declares_a_rewriting_encoding_is_read_as_i
     assert [each.rule_id for each in result.findings] == []
     assert result.completeness.is_complete
     assert result.completeness.notes == ("scripts/run.py: not parsed (syntax_error)",)
+
+
+# --- names that carry text of the folder ----------------------------------------------------------
+
+DEEP_PART: Final = "d" * 100
+DEEP_PARTS: Final = 6
+SHOWN_PATH_MAX: Final = 512
+CONTROL: Final = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def test_a_file_named_with_one_blank_a_tab_a_newline_an_escape_or_a_long_path_is_shown_safely(
+    tmp_path: Path,
+) -> None:
+    """The gap of a file that is not text is reported under the name the folder gave it. The text
+    report shows a name cut to 512 characters with its controls as escapes; the JSON keeps it."""
+    root = folder(tmp_path / "skill", {})
+    hostile = {" ": " ", "\t": "\\t", "\n": "\\n", "a\x1b[2Jb.md": "a\\x1b[2Jb.md"}
+    for name in hostile:
+        (root / name).write_bytes(b"has a \x00 byte\n")
+    deep = root.joinpath(*[DEEP_PART] * DEEP_PARTS)
+    deep.mkdir(parents=True)
+    (deep / "e.md").write_bytes(b"has a \x00 byte\n")
+    long_name = "/".join([DEEP_PART] * DEEP_PARTS) + "/e.md"
+    assert len(long_name) > SHOWN_PATH_MAX
+
+    as_text = run("skill", str(root))
+    assert as_text.exit_code == 3
+    assert not CONTROL.search(as_text.stdout)
+    rows = as_text.stdout.splitlines()[2:]
+    assert len(rows) == len(hostile) + 1
+    for shown in hostile.values():
+        assert any(row.startswith(f"{shown}:1:1") for row in rows), shown
+    assert any(row.startswith(long_name[: SHOWN_PATH_MAX - 1] + "…:1:1") for row in rows)
+    assert not any(long_name in row for row in rows)
+
+    as_json = json.loads(run("skill", str(root), "--json").stdout)
+    assert {each["file"] for each in as_json["issues"]} == {*hostile, long_name}
+
+
+# --- a Python file over the limit of the syntax tree is read by regex -----------------------------
+
+
+def eval_findings(root: Path) -> list[tuple[float, str, int]]:
+    """(confidence, note, line) of each SCAN-EXEC-002 finding of the folder, in the report."""
+    report = json.loads(run("skill", str(root), "--json").stdout)
+    return [
+        (each["confidence"], each["note"], each["line"])
+        for each in issues_of(report)
+        if each["rule_id"] == EXEC_002
+    ]
+
+
+def test_the_same_call_is_found_by_the_tree_under_the_limit_and_by_regex_over_it(
+    tmp_path: Path,
+) -> None:
+    """Under 256 KiB the tree finds `eval(sys.argv[1])` (confidence 0.8, the note names the call).
+    Over it the file is not parsed, `ast_too_large` is a reason, and the regex form of the rule
+    finds the same call at the same place with the confidence of a regex (0.6) and no note."""
+    call = b"import sys\neval(sys.argv[1])\n"
+    filler = b"# " + b"x" * 98 + b"\n"
+    small = folder(tmp_path / "small", {"scripts/run.py": call})
+    large = folder(tmp_path / "large", {"scripts/run.py": filler * 3_000 + call})
+    assert eval_findings(small) == [(0.8, "eval", 2)]
+    assert eval_findings(large) == [(0.6, "", 3_002)]
