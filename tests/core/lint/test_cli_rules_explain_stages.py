@@ -307,3 +307,11 @@ def test_a_note_of_discovery_is_shown_escaped_on_standard_error(in_tmp: Path) ->
     assert result.exit_code == 0
     assert "\x1b" not in result.stderr
     assert result.stderr.startswith("note: ") and "evil\\\\x1b[2J" in result.stderr
+
+
+def test_the_paths_in_the_nothing_found_message_are_shown_escaped(in_tmp: Path) -> None:
+    (in_tmp / "em\x1b[2Jpty").mkdir()
+    (in_tmp / "other").mkdir()
+    result = lint("stages", "em\x1b[2Jpty", "other")
+    assert result.exit_code == 2 and "\x1b" not in result.stderr
+    assert result.stderr.startswith("error: no SKILL.md found under em\\x1b[2Jpty, other; ")

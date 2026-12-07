@@ -319,3 +319,11 @@ def test_a_stage_entry_has_the_shown_path_and_the_stages_of_the_skill(tmp_path: 
     (ref,) = skills_under([tmp_path / "bad-colon"])[0]
     entry = stage_entry(ref)
     assert entry.path == ref.display and entry.stages.stage1 is None
+
+
+def test_a_home_with_a_control_code_that_cannot_be_expanded_is_shown_escaped(
+    home_env: Path,
+) -> None:
+    with pytest.raises(UsageError) as caught:
+        database_path(Path("~no-such-user-yk\x1b[2J/x"))
+    assert str(caught.value) == "--home cannot be expanded: ~no-such-user-yk\\x1b[2J/x"
