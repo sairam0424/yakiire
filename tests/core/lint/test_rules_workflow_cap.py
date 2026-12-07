@@ -1,8 +1,8 @@
 """The size cap of the workflow rules (S01 5.5, plan S7, HT-20).
 
 markdown-it-py was measured on pathological bodies of 1 MiB before the cap was chosen: `![`
-repeated took 9.3 s, `[` repeated 5.9 s, `[a](` repeated 4.6 s, 100,000 lines of `- x` 3.9 s, and
-the time grows in step with the size. The workflow rules therefore read a body of at most
+repeated took 18 s, `[` repeated 11 s, `[a](` repeated 8.5 s, 262,000 lines of `- x` 7.3 s, and the
+time grows in step with the size. The workflow rules therefore read a body of at most
 `MAX_WORKFLOW_BODY_CHARS` characters, which keeps the worst of those payloads near one second; a
 longer body is no verdict from any of the four rules and the run is partial, exactly as for a rule
 that raises. The sweep that holds the time to the limit is marked slow, like every test that reads a
@@ -41,7 +41,7 @@ from yakiire.core.skillfmt.errors import YakiireLintError
 from yakiire.core.skillfmt.parser import parse_text
 
 FM = "name: demo\ndescription: Use when asked."
-SWEEP_LIMIT_S = 3.0
+SWEEP_LIMIT_S = 2.0
 SWEEP_CHARS = 16_384
 OVER = MAX_WORKFLOW_BODY_CHARS + 1
 FILL = "x" * 40 + "\n"
@@ -60,7 +60,7 @@ def _over_the_cap() -> str:
 
 
 def test_the_limits_are_the_ones_the_module_documents() -> None:
-    assert MAX_WORKFLOW_BODY_CHARS == 131_072
+    assert MAX_WORKFLOW_BODY_CHARS == 65_536
     assert MAX_FOUND_NUMBERS == 50
     assert MAX_NUMBER_DIGITS == 9
     assert WF_LONG_BODY_LINES == 100
@@ -84,7 +84,7 @@ def test_a_body_of_one_character_more_is_refused_with_the_sizes_in_the_message()
     with pytest.raises(WorkflowBodyTooLarge) as caught:
         body_tokens("a" * OVER)
     assert str(caught.value) == (
-        "the body has 131,073 characters; the workflow rules read at most 131,072"
+        "the body has 65,537 characters; the workflow rules read at most 65,536"
     )
 
 
@@ -145,7 +145,7 @@ def test_a_body_over_the_cap_gives_no_verdict_and_makes_the_run_partial() -> Non
     ]
     for item in result.internal_errors:
         assert item.exception.startswith("WorkflowBodyTooLarge: the body has ")
-        assert item.exception.endswith("characters; the workflow rules read at most 131,072")
+        assert item.exception.endswith("characters; the workflow rules read at most 65,536")
 
 
 def test_the_other_rules_still_run_on_a_body_over_the_cap() -> None:

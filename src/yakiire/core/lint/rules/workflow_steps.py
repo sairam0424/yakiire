@@ -19,20 +19,23 @@ parts, so the words of a command are never read as the words of the author: a co
 as a placeholder (`SENTINEL`, a character a decoded file cannot hold), a fence ends the sentence
 before it, and a sentence that starts with a code span has no first word.
 
-The cap. markdown-it-py is not linear on every input. Measured with `MarkdownIt('commonmark')
-.enable('table')` on a body of 1 MiB (Python 3.13, one core, a laptop under load), these took the
-longest: `![` repeated 9.3 s, `[` repeated 5.9 s, `[a](` repeated 4.6 s, 262,000 lines of `- x`
-3.9 s, 210,000 lines of `1. x` 3.0 s, one item followed by 520,000 lazy lines 3.0 s, `*a_` repeated
-2.2 s, ordered items numbered to 131,000 2.1 s, 262,000 lines of `# h` 2.0 s, trailing-space lines
-and `> x` lines 1.6 s, a table of 100,000 rows 1.4 s, reference definitions 1.2 s; the others
-(fences, nested lists, `*`, backticks, `<`, tabs, blank lines) were under 0.9 s. The time grows in
-step with the size, about 9 us a character for the worst. A body of at most
-`MAX_WORKFLOW_BODY_CHARS` characters (131,072: some 32,000 tokens, six times what `SK-BODY-002`
-allows) was then run through all four rules on each payload, parse included: the worst was `![`
-at 1.3 s, `[` at 1.1 s, and every other under 0.7 s, so no rule takes about 2 s on any skill. A
-longer body is not read: every reader raises `WorkflowBodyTooLarge`, the engine records it as the
-internal error of the rule, the rule shows as `skipped` and the run is partial (exit 3), as for
-any rule that cannot give a verdict on its input.
+The cap. markdown-it-py takes time in step with the size, and a lot of it on some inputs. It was
+measured first (`MarkdownIt('commonmark').enable('table')`, markdown-it-py 4.3.0, Python 3.13, CPU
+seconds on one core of a laptop that was running other builds) on bodies of 1 MiB of the payloads of
+HT-20. The worst: `![` repeated 18.4 s, `[` 10.9 s, `[a](` 8.5 s, 262,000 lines of `- x` 7.3 s,
+210,000 lines of `1. x` 5.9 s, `_*` repeated 5.9 s, `*a_` 4.3 s, 349,000 lines of `x` and a
+trailing space 4.2 s, 262,000 lines of `# h` 4.2 s, items numbered 1 to 131,000 4.0 s, a table of
+104,000 rows 3.1 s, 262,000 lines of `> x` 3.2 s, reference definitions 2.4 s, 349,000 lines of a
+bare `1.` 2.4 s, a table with a header of 131,000 cells 2.2 s. Under a second: thousands of fences
+(262,000 lines of three backticks 0.7 s), lists nested as deep as the line allows 0.15 s, a table
+of one row of 1 MiB 0.12 s, `*` and backticks 0.1 s. The worst of them cost about 18 us a character,
+so a body of at most `MAX_WORKFLOW_BODY_CHARS` characters (65,536: some 16,000 tokens, three times
+what `SK-BODY-002` allows) was then run through all four rules on each payload, parse included:
+the worst was `![` at 1.1 s, then `[` at 0.7 s, every other under 0.6 s (at 131,072 characters `![`
+took 2.2 s, which is why the cap is half of that). So no rule takes about 2 s on any skill. A longer
+body is not read: every reader raises `WorkflowBodyTooLarge`, the engine records it as the internal
+error of the rule, the rule shows as `skipped` and the run is partial (exit 3), as for any rule that
+cannot give a verdict on its input.
 
 A lone carriage return is no line break of the file (the other rules count lines by line feeds
 only) but markdown-it would split on it, so it is read as a space; the numbers of the lines of
@@ -66,7 +69,7 @@ from yakiire.core.skillfmt.tokens import count_lines
 if TYPE_CHECKING:
     from markdown_it.token import Token
 
-MAX_WORKFLOW_BODY_CHARS: Final = 131_072
+MAX_WORKFLOW_BODY_CHARS: Final = 65_536
 MAX_FOUND_NUMBERS: Final = 50  # the step numbers a numbering finding lists
 MAX_NUMBER_DIGITS: Final = 9  # CommonMark's own limit for the number of a list item
 OVERFLOW_NUMBER: Final = 10**MAX_NUMBER_DIGITS  # how a number of more digits is shown

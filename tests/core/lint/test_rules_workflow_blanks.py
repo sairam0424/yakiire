@@ -34,6 +34,9 @@ EMPTY_ITEMS = {
     "a tab and a space": "1. \t\n2. \t\n",
 }
 LONG = 10_000
+LONG_FIX = 5_000  # words of one fix: the whole body stays under the cap of the workflow rules
+LONG_RUN = 5_000  # repeats of one word in a step, for the same reason
+MANY_STEPS = 3_000  # items of one list, for the same reason
 HEADER = "| Failure | Fix |\n|---|---|\n"
 
 
@@ -169,7 +172,7 @@ def test_a_heading_step_of_a_very_long_heading_shows_none_of_it() -> None:
 
 
 def test_a_very_long_fix_is_a_fix_and_a_very_long_failure_is_a_failure() -> None:
-    rows_ = [("f" * LONG, "word " * LONG), ("g" * LONG, "z" * LONG + " " + "z" * LONG)]
+    rows_ = [("f" * LONG, "word " * LONG_FIX), ("g" * LONG, "z" * LONG + " " + "z" * LONG)]
     assert _valid(rows_) == 2
     result = run_wf(f"## Troubleshooting\n\n{HEADER}{rows(rows_[:1])}", "SK-WF-003")
     (item,) = result.findings
@@ -178,18 +181,18 @@ def test_a_very_long_fix_is_a_fix_and_a_very_long_failure_is_a_failure() -> None
 
 
 def test_the_numbers_shown_are_cut_however_many_steps_there_are() -> None:
-    body = lines(*(f"{number}. Check it." for number in range(2, 5_000)))
+    body = lines(*(f"{number}. Check it." for number in range(2, MANY_STEPS)))
     result = run_wf(body, "SK-WF-001")
     (item,) = [found for found in result.findings if found.data["reason"] == "numbering"]
     found = dict(item.data)["found"]
     assert isinstance(found, tuple)
     assert found == tuple(range(2, 52))
-    assert dict(item.data)["count"] == 4_998
+    assert dict(item.data)["count"] == MANY_STEPS - 2
     assert len(item.message) < 400
 
 
 def test_a_very_long_run_of_one_word_has_no_sentence_and_no_cue() -> None:
-    result = run_wf(f"1. {'word' * LONG}\n2. {'word ' * LONG}\n", "SK-WF-001", "SK-WF-002")
+    result = run_wf(f"1. {'word' * LONG_RUN}\n2. {'word ' * LONG_RUN}\n", "SK-WF-001", "SK-WF-002")
     assert reasons(result, "SK-WF-001") == ["no_verify_cue", "no_verify_cue"]
     assert reasons(result, "SK-WF-002") == ["no_command", "no_command"]
 
