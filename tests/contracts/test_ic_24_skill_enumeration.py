@@ -16,12 +16,14 @@ A symlinked `skills/x` is built the one way the plan settles for both lanes: the
 the plugin, so the lint check does not enter it (SK-LAY-003, coverage partial) and the scan does
 not follow it (SCAN-AST-003).
 
-Three shapes on which the two lists differ are deliberately not asserted here, because the lanes
-disagree and the contract text does not say which one is right: a link `skills/x` that leads to a
-folder inside the plugin (the lint check follows it, decision D22; `scan plugin` never follows a
-link, S12 step 2), a `skills` folder that is itself a link (the same split), and a plugin whose
-folder is spelled `Skills` (`scan plugin` matches the name in any letter case, the lint check
-exactly). They are reported to the lead as a lane disagreement, with a test that fails on each.
+Reworded by decision of the lead (the plan text is wider than either lane, a plan defect): the
+contract holds for ordinary folders and for a `skills/x` that is a link leading OUT of the plugin,
+which is what this file asserts. Three other shapes differ BY DESIGN and are pinned, not asserted
+equal, in test_ic_24_documented_differences.py: a link `skills/x` that leads to a folder inside the
+plugin (the lint check follows it, decision D22; `scan plugin` never follows a link, S12 step 2,
+and reports it as SCAN-AST-003), a `skills` folder that is itself a link (the same split), and a
+plugin whose folder is spelled `Skills` (`scan plugin` folds the case of the name, the lint check
+compares it exactly).
 """
 
 import os
