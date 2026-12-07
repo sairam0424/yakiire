@@ -15,6 +15,7 @@ import pytest
 
 from tests.security.score_helpers import raw
 from yakiire.security.models import Surface
+from yakiire.security.rules.view import line_digest
 from yakiire.security.score import merge_findings, score_findings
 
 SURFACES: Final[tuple[Surface, ...]] = ("asset", "code", "config", "instruction", "metadata")
@@ -45,3 +46,24 @@ def test_one_finding_on_each_surface_gives_the_same_score_and_report_in_every_or
     baseline = score_findings([raw(surface=surface) for surface in SURFACES])
     assert score_findings([raw(surface=surface) for surface in order]) == baseline
     assert [each.surface for each in baseline.findings] == ["asset"]
+
+
+def test_the_surface_decides_only_what_the_column_the_excerpt_and_the_digest_leave_open() -> None:
+    """The surface is the last tie-break: a finding on a surface that sorts first does not win
+    against one with a lower column, a smaller excerpt or a smaller digest."""
+    lower_column = raw(surface="instruction", col=1, excerpt="b")
+    later_surface = raw(surface="asset", col=5, excerpt="a")
+    for order in permutations([lower_column, later_surface]):
+        (merged,) = merge_findings(order)
+        assert (merged.surface, merged.excerpt, merged.col) == ("instruction", "b", 1)
+    smaller_excerpt = raw(surface="instruction", excerpt="a")
+    larger_excerpt = raw(surface="asset", excerpt="b")
+    for order in permutations([smaller_excerpt, larger_excerpt]):
+        (merged,) = merge_findings(order)
+        assert (merged.surface, merged.excerpt) == ("instruction", "a")
+    smaller_digest, larger_digest = sorted(("one", "two"), key=line_digest)
+    first = raw(surface="instruction", text=smaller_digest)
+    second = raw(surface="asset", text=larger_digest)
+    for order in permutations([first, second]):
+        (merged,) = merge_findings(order)
+        assert (merged.surface, merged.line_digest) == ("instruction", line_digest(smaller_digest))
