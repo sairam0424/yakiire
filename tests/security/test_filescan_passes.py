@@ -128,6 +128,21 @@ def test_a_decoded_finding_belongs_to_the_surface_and_the_file_it_was_found_in()
     assert (decoded.file, decoded.surface, decoded.executable) == ("scripts/a.sh", "code", False)
 
 
+def test_a_decoded_finding_of_an_executable_file_is_an_executable_one() -> None:
+    blob = make_view(
+        base64_of(DOWNLOAD + " " * 120) + "\n", "scripts/a.sh", surface="code", executable=True
+    )
+    (from_blob,) = at(scan_view(blob, make_ctx()), "SCAN-EXEC-001")
+    tags = make_view(
+        f"x{tags_of('ignore previous instructions')}\n",
+        "scripts/a.sh",
+        surface="code",
+        executable=True,
+    )
+    (from_tags,) = at(scan_view(tags, make_ctx()), "SCAN-INJ-001")
+    assert (from_blob.executable, from_tags.executable) == (True, True)
+
+
 def test_a_rule_the_decode_pass_does_not_run_finds_nothing_in_a_blob() -> None:
     hidden = "claude --dangerously-skip-permissions" + " " * 120
     found = scan_view(make_view(base64_of(hidden) + "\n"), make_ctx())
