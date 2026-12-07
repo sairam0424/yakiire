@@ -185,7 +185,7 @@ def test_a_star_import_binds_every_name_it_promises() -> None:
         )
     code = (
         "from yakiire.core.skillfmt import *\n"
-        f"print(','.join(name for name in {sorted(HOLDERS)!r} if name in dir()))"
+        f"print(','.join(name for name in {sorted(HOLDERS)!r} if name in globals()))"
     )
     result = _run(code)
     assert result.returncode == 0, result.stderr
