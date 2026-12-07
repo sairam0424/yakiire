@@ -292,3 +292,10 @@ def test_a_name_with_a_control_code_is_shown_escaped() -> None:
 
 def test_the_stage_lines_have_no_notes() -> None:
     assert render_stages([StageEntry("s", "x", _stages())]).notes == ()
+
+
+@pytest.mark.parametrize("title", ["", " ", "\t", "  "])
+def test_a_row_whose_title_is_blank_ends_at_its_last_column_not_in_blanks(title: str) -> None:
+    blank = dataclasses.replace(TWO_RULES[0], title=title)
+    (row,) = render_rules([blank]).lines[1:]
+    assert row == "SK-TST-001  warn      core       @ours"

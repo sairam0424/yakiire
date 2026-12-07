@@ -430,3 +430,14 @@ def test_the_notes_alone_have_no_cut_note_and_no_notes_when_the_run_has_none() -
 def test_a_negative_limit_is_a_value_error_that_says_so(limit: int) -> None:
     with pytest.raises(ValueError, match=f"max_findings must not be negative, got {limit}"):
         render_report(_one(), max_findings=limit)
+
+
+def test_a_rule_id_with_a_control_code_is_shown_escaped_in_a_finding_and_in_a_note() -> None:
+    hostile = "SK-TST-001\x1b[2J"
+    lines = _lines(_one(rule_finding(hostile, hint=None)))
+    assert lines[0] == "skills/demo/SKILL.md:3:5: warn SK-TST-001\\x1b[2J a message"
+    error = InternalError(hostile, "skills/demo/SKILL.md", "ValueError: boom")
+    notes = render_notes(dataclasses.replace(_one(), internal_errors=(error,)))
+    assert notes == (
+        "note: rule SK-TST-001\\x1b[2J failed on skills/demo/SKILL.md: ValueError: boom",
+    )

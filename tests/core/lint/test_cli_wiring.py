@@ -117,3 +117,12 @@ def test_the_help_of_a_command_loads_none_of_the_lazy_modules() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == ""
+
+
+def test_a_bare_lint_shows_the_help_with_the_four_commands_and_exits_two() -> None:
+    result = lint()
+    shown = plain(result.stdout + result.stderr)
+    assert result.exit_code == 2
+    for name in ("check", "rules", "explain", "stages"):
+        assert re.search(rf"\b{name}\b", shown), name
+    assert "Missing command" not in shown

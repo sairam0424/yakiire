@@ -263,3 +263,12 @@ def test_recording_with_json_output_still_prints_only_the_json(in_tmp: Path) -> 
     )
     assert result.stdout.startswith("{") and "recorded" not in result.stdout
     assert _run_id(result.stderr)
+
+
+def test_the_home_in_the_cannot_open_message_is_shown_escaped(in_tmp: Path) -> None:
+    bad_colon(in_tmp)
+    (in_tmp / "blocker").write_text("a file, not a folder\n", encoding="utf-8")
+    home = in_tmp / "blocker" / "st\x1b[2Jate"
+    result = lint("check", "bad-colon", *SPEC, "--record", "--home", str(home))
+    assert result.exit_code == 2 and "\x1b" not in result.stderr
+    assert "st\\x1b[2Jate" in result.stderr.splitlines()[0]

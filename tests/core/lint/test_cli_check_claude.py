@@ -183,3 +183,14 @@ def test_a_version_that_cannot_be_asked_is_a_note_not_a_crash(
     result = lint("check", "plugin", "--claude-validate", "--json")
     assert parse(result.stdout)["claude_version"] is None
     assert "note: claude --version could not be asked: " in result.stderr
+
+
+def test_the_name_of_a_plugin_root_in_the_skipped_note_is_shown_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy_fixture("plugins/minimal", tmp_path / "pl\x1b[2Jug")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    result = lint("check", "pl\x1b[2Jug", "--claude-validate")
+    assert "\x1b" not in result.stderr
+    assert result.stderr.strip() == f"note: pl\\x1b[2Jug: {MARK}"

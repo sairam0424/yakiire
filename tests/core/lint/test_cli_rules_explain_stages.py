@@ -7,6 +7,7 @@ exit 0, or 2 on a usage error or when nothing is found.
 """
 
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -295,3 +296,14 @@ def test_a_skill_name_with_control_codes_is_shown_escaped(in_tmp: Path) -> None:
     assert text_run.stdout.startswith("evil\\x1b[2J  stage1 ")
     json_run = lint("stages", "demo", "--json")
     assert json_run.stdout.isascii()
+
+
+def test_a_note_of_discovery_is_shown_escaped_on_standard_error(in_tmp: Path) -> None:
+    """The discovery note already escapes the name of the link; the note is escaped once more, so
+    the backslash of that escape shows doubled and no control code can get through."""
+    good_skill(in_tmp / "skills", "demo")
+    os.symlink("nowhere", in_tmp / "skills" / "evil\x1b[2J")
+    result = lint("stages", "skills")
+    assert result.exit_code == 0
+    assert "\x1b" not in result.stderr
+    assert result.stderr.startswith("note: ") and "evil\\\\x1b[2J" in result.stderr

@@ -66,6 +66,11 @@ def test_the_reason_is_the_wording_of_the_system() -> None:
     assert os_reason(FileNotFoundError(2, "gone")) == "gone"
 
 
+def test_the_reason_is_shown_escaped() -> None:
+    assert os_reason(OSError(5, "bad\x1b[2J\n")) == "bad\\x1b[2J\\n"
+    assert os_reason(OSError(5, "ok \\ path")) == "ok \\\\ path"
+
+
 @pytest.mark.parametrize(
     ("error", "name"),
     [
