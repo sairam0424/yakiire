@@ -24,6 +24,10 @@ the absolute path as it was given, never of the resolved one.
 `STAGE1_READ_BYTES` (the frontmatter limit plus room for the two delimiter lines) and never looks
 past them. A prefix that is full and holds no closing line is reported as a frontmatter too large
 to read, because it cannot be told from one that closes later.
+
+`spec_errors` is the one function here that goes through the lint engine: it runs the rules tagged
+`@spec` on a folder and returns their errors as plain strings, the way the reference validator of
+the spec does. The engine imports this module, so the engine is imported inside the function.
 """
 
 import codecs
@@ -47,6 +51,7 @@ SKILL_MD: Final = "SKILL.md"
 STAGE1_PREFIX_MARGIN: Final = 64  # room for the delimiter lines and a few trailing blanks
 STAGE1_READ_BYTES: Final = MAX_FRONTMATTER_BYTES + STAGE1_PREFIX_MARGIN
 
+_SPEC_TAG: Final = "@spec"
 _LAYOUT_RULE: Final = "SK-LAY-001"
 _CONTENT_RULE: Final = "SK-LAY-002"
 _OPENING_RULE: Final = "SK-FM-001"
@@ -155,6 +160,26 @@ def read_stage1(skill_dir: Path) -> Stage1:
 def read_stage2(parsed: ParsedSkill) -> str:
     """The body of the skill (stage 2); empty when the body could not be located."""
     return parsed.body or ""
+
+
+def spec_errors(skill_dir: Path) -> list[str]:
+    """The errors of the Agent Skills spec in the skill of `skill_dir`; an empty list is valid.
+
+    The rules tagged `@spec` run through the lint engine, and each of their error findings gives
+    one string, `<rule id>: <message>`, in the order of the report. A warning of those rules and an
+    error of any other rule are not spec errors. Raises SkillIOError (exit 2) when the folder
+    cannot be listed or the file cannot be read, as `parse_skill` does.
+    """
+    # The engine imports this module, so it is imported here and not at the top.
+    from yakiire.core.lint.engine import lint_skill
+    from yakiire.core.lint.models import LintContext
+
+    parsed = parse_skill(skill_dir)
+    ctx = LintContext(select=(_SPEC_TAG,), cwd=Path(os.sep))
+    result = lint_skill(parsed, ctx, display=parsed.dir_name)
+    return [
+        f"{item.rule_id}: {item.message}" for item in result.findings if item.severity == "error"
+    ]
 
 
 def _text_value(value: object) -> str | None:
