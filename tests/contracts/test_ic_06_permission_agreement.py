@@ -154,6 +154,91 @@ SPELLINGS: Final = (
         None,
         None,
     ),
+    # a closing parenthesis ends a group, so the item after it is still an item
+    Case(
+        "bare-bash-after-a-restricted-one",
+        document(NAME, DESCRIPTION, "allowed-tools: Bash(git status), Bash"),
+        4,
+        None,
+    ),
+    Case(
+        "a-restricted-bash-whose-argument-says-bash",
+        document(NAME, DESCRIPTION, "allowed-tools: Bash(echo Bash done)"),
+        None,
+        None,
+    ),
+    Case(
+        "a-stray-closing-parenthesis-does-not-swallow-the-next-item",
+        document(NAME, DESCRIPTION, "allowed-tools: Read) Bash"),
+        4,
+        None,
+    ),
+    Case(
+        "bare-bash-after-a-star",
+        document(NAME, DESCRIPTION, "allowed-tools: Bash(*) Read"),
+        4,
+        None,
+    ),
+    # where the key sits after text that holds the look of a key, a comment or a quote
+    Case(
+        "after-a-block-scalar-with-a-hash-line",
+        document(
+            NAME,
+            "description: |",
+            "  Demo skill for the permission rules. Use when testing them.",
+            "  # not a comment: it is text of the scalar",
+            "  - hooks: not a list item either",
+            "allowed-tools: Bash",
+        ),
+        7,
+        None,
+    ),
+    Case(
+        "after-a-plain-scalar-that-continues-on-the-next-line",
+        document(
+            NAME,
+            "description: Demo skill for the permission rules.",
+            "  Use when testing them.",
+            "allowed-tools: Bash",
+        ),
+        5,
+        None,
+    ),
+    Case(
+        "after-a-quoted-scalar-that-continues-on-the-next-line",
+        document(
+            NAME,
+            'description: "Demo skill for the permission rules.',
+            '  Use when testing them."',
+            "hooks: {}",
+        ),
+        None,
+        5,
+    ),
+    Case(
+        "after-a-single-quoted-scalar-with-a-doubled-quote",
+        document(NAME, "description: 'it''s a demo: use when testing'", "allowed-tools: Bash"),
+        4,
+        None,
+    ),
+    Case(
+        "after-a-flow-mapping-that-spans-two-lines",
+        document(NAME, DESCRIPTION, "metadata: {a: 1,", "  b: 2}", "allowed-tools: Bash"),
+        6,
+        None,
+    ),
+    Case(
+        "after-a-comment-at-column-zero-and-a-blank-line",
+        document(NAME, DESCRIPTION, "# note", "", "allowed-tools: Bash"),
+        6,
+        None,
+    ),
+    Case(
+        "the-whole-block-indented-by-two-blanks",
+        document("  name: demo", "  " + DESCRIPTION, "  allowed-tools: Bash"),
+        4,
+        None,
+    ),
 )
 
 EVERY_CASE: Final = (*CORPUS, *SPELLINGS)
@@ -214,9 +299,9 @@ def test_the_corpus_holds_12_cases_and_each_key_sits_where_the_case_says() -> No
     for case in EVERY_CASE:
         text_lines = case.text.replace("\r\n", "\n").split("\n")
         if case.bash_line is not None:
-            assert text_lines[case.bash_line - 1].startswith("allowed-tools:"), case.id
+            assert text_lines[case.bash_line - 1].lstrip().startswith("allowed-tools:"), case.id
         if case.hooks_line is not None:
-            assert text_lines[case.hooks_line - 1].lstrip('"').startswith("hooks"), case.id
+            assert text_lines[case.hooks_line - 1].lstrip().lstrip('"').startswith("hooks"), case.id
 
 
 @pytest.mark.parametrize("case", EVERY_CASE, ids=[case.id for case in EVERY_CASE])
