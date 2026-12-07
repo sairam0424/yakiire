@@ -3,9 +3,9 @@
 Findings that share a key `(rule, file, line, note)` become one (`merge_findings`): the highest
 severity, the highest confidence, the lowest column, executable if any of them is, and the
 excerpt, digest and surface of the finding that ranks highest by (severity, confidence), a tie
-going to the executable one and then to the lowest column, so the result does not depend on the
-order they come in. The merge is what makes a load-time command rescanned as code and the line of
-prose that holds it one finding (F09).
+going to the executable one, then to the lowest column, then to the smaller excerpt, digest and
+surface, so the result does not depend on the order they come in. The merge is what makes a
+load-time command rescanned as code and the line of prose that holds it one finding (F09).
 
 Points. A finding is worth `severity points x confidence`, times 1.3 when it is an executable
 component. The findings of one rule weigh 1, 1/2, 1/4 and then nothing, in the order of their
@@ -156,10 +156,11 @@ def _merge_group(group: list[RawFinding]) -> RawFinding:
     )
 
 
-def _winner_order(finding: RawFinding) -> tuple[int, float, bool, int, str, str]:
+def _winner_order(finding: RawFinding) -> tuple[int, float, bool, int, str, str, str]:
     """The member of a group that gives the merged finding its excerpt, digest and surface: the
     highest severity, then the highest confidence, then an executable one, then the lowest column;
-    what is left is told apart by the excerpt and the digest so that no order of input matters."""
+    what is left is told apart by the excerpt, the digest and the surface (every part the merged
+    finding takes from the winner) so that no order of input matters."""
     return (
         _RANK[finding.severity],
         -finding.confidence,
@@ -167,6 +168,7 @@ def _winner_order(finding: RawFinding) -> tuple[int, float, bool, int, str, str]
         finding.col,
         finding.excerpt,
         finding.line_digest,
+        finding.surface,
     )
 
 
