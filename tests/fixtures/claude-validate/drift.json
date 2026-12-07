@@ -1,0 +1,18 @@
+{
+  "_synthetic": "Written by hand for the yakiire tests: valid JSON in a shape a later claude might print, with the manifest block renamed to plugin. It is not the output of the claude program. @ROOT@ stands for the plugin root: the test puts the real path there.",
+  "success": true,
+  "strict": false,
+  "target": "@ROOT@/.claude-plugin/plugin.json",
+  "plugin": {
+    "file": "@ROOT@/.claude-plugin/plugin.json",
+    "type": "plugin",
+    "problems": [
+      {
+        "path": "name",
+        "message": "A problem under a key the adapter does not know.",
+        "code": null
+      }
+    ]
+  },
+  "contents": []
+}

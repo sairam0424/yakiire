@@ -1,0 +1,84 @@
+{
+  "_synthetic": "Written by hand for the yakiire tests, in the shape claude 2.1.337 printed for a plugin that fails validation (the program then exits 1 and still prints JSON). It is not the output of the claude program. @ROOT@ stands for the plugin root: the test puts the real path there.",
+  "success": false,
+  "strict": false,
+  "target": "@ROOT@/.claude-plugin/plugin.json",
+  "manifest": {
+    "file": "@ROOT@/.claude-plugin/plugin.json",
+    "type": "plugin",
+    "errors": [
+      {
+        "path": "name",
+        "message": "Plugin name cannot contain spaces. Use kebab-case (e.g., \"my-plugin\")",
+        "code": null
+      },
+      {
+        "path": "version",
+        "message": "Invalid input: expected string, received number",
+        "code": "invalid_type"
+      }
+    ],
+    "warnings": [
+      {
+        "path": "bogus",
+        "message": "Unknown field 'bogus'. Claude Code ignores it at load time.",
+        "code": null
+      }
+    ],
+    "notes": [],
+    "gatingHooks": [],
+    "wasm": [],
+    "modules": []
+  },
+  "contents": [
+    {
+      "file": "@ROOT@/skills/nofm/SKILL.md",
+      "type": "skill",
+      "errors": [],
+      "warnings": [
+        {
+          "path": "frontmatter",
+          "message": "No frontmatter block found. Add YAML frontmatter between --- delimiters at the top of the file to set description and other metadata.",
+          "code": null
+        }
+      ],
+      "notes": [],
+      "gatingHooks": [],
+      "wasm": [],
+      "modules": []
+    },
+    {
+      "file": "@ROOT@/commands/old.md",
+      "type": "command",
+      "errors": [
+        "Command file is empty"
+      ],
+      "warnings": [],
+      "notes": []
+    }
+  ],
+  "provides": null,
+  "hosts": null,
+  "runs": null,
+  "advice": [],
+  "directory": {
+    "profile": null,
+    "findings": [
+      {
+        "code": "README_MISSING",
+        "title": "README missing",
+        "severity": "error",
+        "blocking": true,
+        "hold": false,
+        "file": "README.md",
+        "field": "",
+        "message": "A synthetic directory finding: the adapter does not read the directory block.",
+        "fix": "Nothing to fix."
+      }
+    ],
+    "undecided": [],
+    "incomplete": false,
+    "failure": null,
+    "notes": []
+  }
+}
