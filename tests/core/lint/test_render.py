@@ -30,6 +30,7 @@ from yakiire.core.lint.models import (
 )
 from yakiire.core.lint.render import (
     RenderedText,
+    render_notes,
     render_report,
 )
 from yakiire.core.skillfmt.constants import Tier
@@ -403,3 +404,20 @@ def test_rendered_text_is_frozen_and_slotted() -> None:
     for name in ("lines", "notes"):
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(made, name, ())
+
+
+# --- the notes alone ---------------------------------------------------------------------------
+
+
+def test_the_notes_alone_are_the_notes_of_the_report_then_its_internal_errors() -> None:
+    error = InternalError("SK-TST-001", "skills/demo/SKILL.md", "ValueError: boom")
+    report = dataclasses.replace(_many(3), notes=("from the run",), internal_errors=(error,))
+    assert render_notes(report) == (
+        "note: from the run",
+        "note: rule SK-TST-001 failed on skills/demo/SKILL.md: ValueError: boom",
+    )
+    assert render_report(report, max_findings=1).notes[:2] == render_notes(report)
+
+
+def test_the_notes_alone_have_no_cut_note_and_no_notes_when_the_run_has_none() -> None:
+    assert render_notes(_many(3)) == ()

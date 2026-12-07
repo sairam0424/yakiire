@@ -74,16 +74,22 @@ def render_report(report: LintReport, *, max_findings: int) -> RenderedText:
     findings = [item for result in report.skills for item in result.findings]
     lines = [text for item in findings[:max_findings] for text in _finding_lines(item, report.tier)]
     lines.append(_summary_line(report))
-    notes = [
-        *(NOTE_PREFIX + printable(text) for text in report.notes),
-        *(_internal_note(error) for error in report.internal_errors),
-    ]
+    notes = list(render_notes(report))
     if len(findings) > max_findings:
         notes.append(
             f"{NOTE_PREFIX}showing the first {max_findings} of {len(findings)} findings "
             f"(--max-findings {max_findings}); the summary counts all of them"
         )
     return RenderedText(tuple(lines), tuple(notes))
+
+
+def render_notes(report: LintReport) -> tuple[str, ...]:
+    """The notes of the run, then one note per internal error: what goes to standard error
+    whatever the format of the report."""
+    return (
+        *(NOTE_PREFIX + printable(text) for text in report.notes),
+        *(_internal_note(error) for error in report.internal_errors),
+    )
 
 
 def _finding_lines(item: Finding, tier: Tier) -> tuple[str, ...]:
