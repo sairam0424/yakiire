@@ -88,7 +88,7 @@ _FIRST_WORD_RE: Final = re.compile(r"[^\w\x00]*(\w+)")
 _NOT_WORD_RE: Final = re.compile(r"[^\w\s]")
 _TASK_ITEM_RE: Final = re.compile(r"\[[ xX]\](?:\s|$)")
 _GOTCHAS_RE: Final = re.compile(r"(?i)^(?:gotchas?|pitfalls|common mistakes)$")
-_TEXT_TYPES: Final = frozenset({"text", "text_special"})
+_TEXT_TYPES: Final = frozenset({"text", "image"})  # an image is read by its alt text
 _SPACE_TYPES: Final = frozenset({"softbreak", "hardbreak"})
 _PROSE_KINDS: Final = frozenset({"text", "code"})
 
@@ -176,7 +176,7 @@ def _lines_of(token: "Token") -> tuple[int, int]:
 
 def _inline_parts(inline: "Token") -> Iterator[Part]:
     for child in inline.children or ():
-        if child.type in _TEXT_TYPES or child.type == "image":
+        if child.type in _TEXT_TYPES:
             yield Part("text", child.content)
         elif child.type == "code_inline":
             yield Part("code", child.content)
@@ -319,7 +319,7 @@ def _heading_steps(
             "heading",
             _number(digits),
             first_line + head.line,
-            first_line + max(head.line, head.end_line - 1),
+            first_line + head.end_line - 1,
             _parts(tokens[head.index : head.end_index]),
         )
         for ordinal, (head, digits) in enumerate(heads, 1)
@@ -350,7 +350,7 @@ def _item_steps(
             "list",
             _number(tokens[opened].info),
             first_line + start,
-            first_line + max(start, end - 1),
+            first_line + end - 1,
             _parts(tokens[opened:closed]),
         )
 
@@ -410,7 +410,7 @@ def has_verify_cue(step: Step) -> bool:
 
 
 def _first_line(text: str) -> str:
-    return text.lstrip().partition("\n")[0].strip()
+    return text.lstrip().partition("\n")[0]
 
 
 def _is_command(part: Part) -> bool:
@@ -503,17 +503,18 @@ def has_checklist(body: str) -> bool:
     """Whether a list item of `body` starts with a box, `[ ]` or `[x]`."""
     tokens = body_tokens(body)
     return any(
-        token.type == "list_item_open" and _starts_with_box(tokens[index + 1 : index + 3])
+        token.type == "list_item_open" and _starts_with_box(tokens, index + 1)
         for index, token in enumerate(tokens)
     )
 
 
-def _starts_with_box(following: "Sequence[Token]") -> bool:
+def _starts_with_box(tokens: "Sequence[Token]", first: int) -> bool:
+    """Whether the token at `first` opens a paragraph that starts with a box. A list item is
+    always followed by its own close, so `first` is a token; a paragraph holds an inline block."""
     return (
-        len(following) == 2
-        and following[0].type == "paragraph_open"
-        and following[1].type == "inline"
-        and _TASK_ITEM_RE.match(following[1].content) is not None
+        tokens[first].type == "paragraph_open"
+        and tokens[first + 1].type == "inline"
+        and _TASK_ITEM_RE.match(tokens[first + 1].content) is not None
     )
 
 
