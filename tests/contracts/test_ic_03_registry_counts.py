@@ -20,7 +20,10 @@ fixture (`rules_applicable` 44, `rules_passed` 44), and the 36 against `scan rul
 """
 
 import json
+from pathlib import Path
 from typing import Final
+
+import pytest
 
 from tests.contracts.helpers_a import (
     as_dict,
@@ -29,6 +32,7 @@ from tests.contracts.helpers_a import (
     as_str,
     flat,
     invoke,
+    isolate,
     lint_report,
     parse_object,
 )
@@ -164,7 +168,12 @@ def test_lint_rules_prints_one_row_for_each_of_the_46() -> None:
     assert [row["blocking_at"] for row in rows].count("always-on") == PLAN_BLOCK_AT_ALWAYS_ON
 
 
-def test_a_clean_skill_at_always_on_has_44_rules_applicable_and_all_pass() -> None:
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    return isolate(monkeypatch, tmp_path / "home", tmp_path / "work")
+
+
+def test_a_clean_skill_at_always_on_has_44_rules_applicable_and_all_pass(work: Path) -> None:
     fixture = FIXTURES / "skills" / "checking-api-health"
     _, report = lint_report(str(fixture), "--tier", "always-on")
     (result,) = [as_dict(item) for item in as_list(report["skills"])]
