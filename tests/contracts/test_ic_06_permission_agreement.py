@@ -118,6 +118,45 @@ CORPUS: Final = (
     ),
 )
 CORPUS_SIZE: Final = 12
+# The same two keys in the other ways a person writes the value of `allowed-tools` or the key
+# `hooks`: the lanes read them with different readers, so each spelling is a place they can part.
+SPELLINGS: Final = (
+    Case("value-in-double-quotes", document(NAME, DESCRIPTION, 'allowed-tools: "Bash"'), 4, None),
+    Case("value-in-single-quotes", document(NAME, DESCRIPTION, "allowed-tools: 'Bash'"), 4, None),
+    Case("comma-list", document(NAME, DESCRIPTION, "allowed-tools: Read, Bash"), 4, None),
+    Case("space-list", document(NAME, DESCRIPTION, "allowed-tools: Read Bash"), 4, None),
+    Case("trailing-comment", document(NAME, DESCRIPTION, "allowed-tools: Bash # needed"), 4, None),
+    Case("extra-blanks", document(NAME, DESCRIPTION, "allowed-tools:    Bash   "), 4, None),
+    Case(
+        "block-list-with-dashes-at-column-zero",
+        document(NAME, DESCRIPTION, "allowed-tools:", "- Read", "- Bash"),
+        4,
+        None,
+    ),
+    Case(
+        "flow-list-with-quotes",
+        document(NAME, DESCRIPTION, "allowed-tools: [\"Read\", 'Bash']"),
+        4,
+        None,
+    ),
+    Case("folded-block-scalar", document(NAME, DESCRIPTION, "allowed-tools: >", "  Bash"), 4, None),
+    Case("star-in-double-quotes", document(NAME, DESCRIPTION, 'allowed-tools: "Bash(*)"'), 4, None),
+    Case(
+        "hooks-with-a-comment",
+        document(NAME, DESCRIPTION, "hooks: # on purpose", "  Stop: []"),
+        None,
+        4,
+    ),
+    Case("hooks-as-an-empty-flow-mapping", document(NAME, DESCRIPTION, "hooks:    {}"), None, 4),
+    Case(
+        "a-restricted-list-is-fine",
+        document(NAME, DESCRIPTION, "allowed-tools: Read, Bash(git status)"),
+        None,
+        None,
+    ),
+)
+
+EVERY_CASE: Final = (*CORPUS, *SPELLINGS)
 
 # Inputs where the lanes may differ in whether they fire: only the direction is pinned.
 ASYMMETRIC: Final = (
@@ -171,8 +210,8 @@ def expected(line: int | None) -> list[int]:
 
 def test_the_corpus_holds_12_cases_and_each_key_sits_where_the_case_says() -> None:
     assert len(CORPUS) == CORPUS_SIZE
-    assert len({case.id for case in CORPUS}) == CORPUS_SIZE
-    for case in CORPUS:
+    assert len({case.id for case in EVERY_CASE}) == len(EVERY_CASE)
+    for case in EVERY_CASE:
         text_lines = case.text.replace("\r\n", "\n").split("\n")
         if case.bash_line is not None:
             assert text_lines[case.bash_line - 1].startswith("allowed-tools:"), case.id
@@ -180,21 +219,21 @@ def test_the_corpus_holds_12_cases_and_each_key_sits_where_the_case_says() -> No
             assert text_lines[case.hooks_line - 1].lstrip('"').startswith("hooks"), case.id
 
 
-@pytest.mark.parametrize("case", CORPUS, ids=[case.id for case in CORPUS])
+@pytest.mark.parametrize("case", EVERY_CASE, ids=[case.id for case in EVERY_CASE])
 def test_lint_anchors_each_finding_to_the_line_of_its_key(case: Case, work: Path) -> None:
     seen = views_of(case.text, work)
     assert lines(seen.lint_bash) == expected(case.bash_line)
     assert lines(seen.lint_hooks) == expected(case.hooks_line)
 
 
-@pytest.mark.parametrize("case", CORPUS, ids=[case.id for case in CORPUS])
+@pytest.mark.parametrize("case", EVERY_CASE, ids=[case.id for case in EVERY_CASE])
 def test_scan_anchors_each_finding_to_the_line_of_its_key(case: Case, work: Path) -> None:
     seen = views_of(case.text, work)
     assert lines(seen.scan_shell) == expected(case.bash_line)
     assert lines(seen.scan_hooks) == expected(case.hooks_line)
 
 
-@pytest.mark.parametrize("case", CORPUS, ids=[case.id for case in CORPUS])
+@pytest.mark.parametrize("case", EVERY_CASE, ids=[case.id for case in EVERY_CASE])
 def test_lint_and_scan_agree_on_the_line_and_the_column(case: Case, work: Path) -> None:
     seen = views_of(case.text, work)
     assert [(each.line, each.col) for each in seen.lint_bash] == [
@@ -205,7 +244,7 @@ def test_lint_and_scan_agree_on_the_line_and_the_column(case: Case, work: Path) 
     ]
 
 
-@pytest.mark.parametrize("case", CORPUS, ids=[case.id for case in CORPUS])
+@pytest.mark.parametrize("case", EVERY_CASE, ids=[case.id for case in EVERY_CASE])
 def test_sec_002_fires_only_where_a_perm_rule_fires_for_the_same_key(
     case: Case, work: Path
 ) -> None:
