@@ -7,12 +7,14 @@ skips the rule: a note on standard error, the coverage stays complete and the ga
 The tests put a stand-in `claude` first on PATH; none of them runs the real program.
 """
 
+import errno
 import os
 import sqlite3
 import tempfile
 from pathlib import Path
 
 import pytest
+from typer.testing import Result
 
 from tests.core.lint.claude_fakes import PRINT_ANSWER, calls, canned, exits_with, install_fake
 from tests.core.lint.cli_helpers import bad_colon, lint
@@ -194,3 +196,56 @@ def test_the_name_of_a_plugin_root_in_the_skipped_note_is_shown_escaped(
     result = lint("check", "pl\x1b[2Jug", "--claude-validate")
     assert "\x1b" not in result.stderr
     assert result.stderr.strip() == f"note: pl\\x1b[2Jug: {MARK}"
+
+
+@pytest.mark.parametrize(
+    ("refusal", "reason"),
+    [
+        (PermissionError(errno.EACCES, "Permission denied"), "Permission denied"),
+        (OSError(errno.ENOSPC, "No space left on device"), "No space left on device"),
+        (OSError(), "OSError"),
+    ],
+)
+def test_a_version_that_cannot_be_asked_for_any_os_reason_is_a_note_not_a_crash(
+    plugin: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: OSError,
+    reason: str,
+) -> None:
+    _with_claude(tmp_path, monkeypatch, answer=canned("ok", plugin.resolve()))
+
+    def no_folder(*args: object, **kwargs: object) -> str:
+        raise refusal
+
+    monkeypatch.setattr(tempfile, "mkdtemp", no_folder)
+    result = lint("check", "plugin", "--claude-validate", "--json")
+    _assert_noted_not_crashed(result, f"note: claude --version could not be asked: {reason}")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can make a folder in a read-only folder")
+def test_a_temporary_folder_that_may_not_be_written_is_a_note_not_a_crash(
+    plugin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_claude(tmp_path, monkeypatch, answer=canned("ok", plugin.resolve()))
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    shut.chmod(0o500)
+    monkeypatch.setattr(tempfile, "tempdir", str(shut))
+    try:
+        result = lint("check", "plugin", "--claude-validate", "--json")
+    finally:
+        shut.chmod(0o700)
+    _assert_noted_not_crashed(
+        result, "note: claude --version could not be asked: Permission denied"
+    )
+
+
+def _assert_noted_not_crashed(result: Result, note: str) -> None:
+    """The report is still printed, the version is null and the note says why; the rule that needed
+    the same folder failed on its own and made the coverage partial (exit 3)."""
+    assert isinstance(result.exception, SystemExit)  # the exit code, not an uncaught error
+    assert note in result.stderr.splitlines()
+    body = parse(result.stdout)
+    assert body["claude_version"] is None and body["coverage"] == "partial"
+    assert result.exit_code == 3
