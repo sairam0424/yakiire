@@ -101,6 +101,12 @@ def say(notes: Iterable[str]) -> None:
         typer.echo(note, err=True)
 
 
+def os_reason(error: OSError) -> str:
+    """Why the system refused, as it words it (`No such file or directory`), or the name of the
+    error when it gave no words."""
+    return error.strerror or type(error).__name__
+
+
 def require_paths(paths: Sequence[Path]) -> None:
     """A path that starts with a hyphen could pass for an option: it is refused before anything
     else is done."""
@@ -190,8 +196,8 @@ def _claude_version() -> tuple[str | None, tuple[str, ...]]:
     try:
         return claude_version(), ()
     except OSError as error:
-        reason = error.strerror or type(error).__name__
-        return None, (f"{NOTE_PREFIX}claude --version could not be asked: {printable(reason)}",)
+        reason = printable(os_reason(error))
+        return None, (f"{NOTE_PREFIX}claude --version could not be asked: {reason}",)
 
 
 def publish(report: LintReport, options: CheckOptions) -> tuple[str, ...]:
@@ -214,9 +220,8 @@ def write_report(path: Path, text: str) -> None:
     try:
         write_private_file(path, text.encode("utf-8"))
     except OSError as error:
-        reason = error.strerror or type(error).__name__
         raise UsageError(
-            f"cannot write {printable(os.fspath(path))}: {printable(reason)}"
+            f"cannot write {printable(os.fspath(path))}: {printable(os_reason(error))}"
         ) from error
 
 
