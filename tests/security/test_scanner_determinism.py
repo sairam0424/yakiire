@@ -72,7 +72,6 @@ def test_the_line_of_a_report_is_the_same_for_every_hash_seed(tmp_path: Path) ->
 def test_a_run_in_this_process_prints_what_a_run_in_a_fresh_one_prints(
     tmp_path: Path, seed: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-
     write_tree(tmp_path / "skill", FILES)
     monkeypatch.chdir(tmp_path)
     assert report_json(scan_skill("skill")) + "\n" == run_with_seed(tmp_path, seed)
