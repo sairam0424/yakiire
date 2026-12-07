@@ -5,7 +5,9 @@ imports or compiles what it reads, uses no network and writes nothing. In order:
 
 1. The folder is listed (`tree.list_tree`, which stops at ceilings of its own instead of refusing)
    and hashed (`tree.hash_tree`: the folder hash and the sha256 of each file, or the reason there
-   is none, which the scan reports and goes on from the listing).
+   is none, which the scan reports and goes on from the listing). A tree that the listing stopped
+   at a ceiling is not hashed at all (`tree.refused_by_listing`): the folder hash has no ceiling
+   for folders, and the scan cannot be complete anyway.
 2. Each file is judged by its first bytes (`classify`): text to scan, an allowed image or PDF that
    is not inspected, a known-bad binary or archive (a finding, never read further), or a file that
    cannot be scanned (too large, not UTF-8, a NUL). Then the structure is looked at (`layout`:
@@ -117,6 +119,7 @@ from yakiire.security.tree import (
     hash_tree,
     list_tree,
     read_member,
+    refused_by_listing,
 )
 
 DEFAULT_OPTIONS: Final = ScanOptions()
@@ -286,7 +289,7 @@ def _scan(root: Path | str, ctx: ScanContext) -> ScanResult:
 
 
 def _scan_listed(root: Path | str, ctx: ScanContext, listing: Listing) -> ScanResult:
-    tree = _Tree(root, ctx, listing, hash_tree(root))
+    tree = _Tree(root, ctx, listing, refused_by_listing(listing) or hash_tree(root))
     classes, stopped_at = _classify(tree)
     collector = _Collector(tree, classes)
     collector.run(stopped_at)

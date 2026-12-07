@@ -9,8 +9,10 @@ instead of raising. A contract test keeps the member set equal to the one of `tr
 
 `hash_tree` asks the folder hash separately, for the folder hash and one sha256 per file, and turns
 a refusal into data (`hash_refusal`): the scan carries on from the listing and reports itself
-incomplete. Each scanned file's bytes are then held against that digest (`TreeHash.confirms`), so a
-file that changes between the hash and the read is noticed.
+incomplete. It does not ask for a tree that the listing stopped at a ceiling
+(`refused_by_listing`), since the hash has no ceiling for folders. Each scanned file's bytes are
+then held against that digest (`TreeHash.confirms`), so a file that changes between the hash and
+the read is noticed.
 
 Files are read one at a time through `core.safeio`, descriptor-verified against the listing
 (`read_member`); one that is not what the listing said is a `MemberUnreadable` value to report,
@@ -37,6 +39,8 @@ MAX_ENTRIES: Final = 200_000  # entries of any kind; the ceiling of the MCP dete
 REASON_TREE_OVER_CAPS: Final = "tree_over_caps"
 REASON_UNLISTABLE: Final = "unlistable"
 REASON_HASH_REFUSED: Final = "hash_refused"
+REASON_TOO_MANY_FILES: Final = "too_many_files"  # the token `core.folderhash` gives for them
+REASON_TOO_MANY_ENTRIES: Final = "too_many_entries"
 REASON_UNREADABLE_MEMBER: Final = "unreadable_member"
 REASON_CHANGED_DURING_SCAN: Final = "changed_during_scan"
 
@@ -131,6 +135,22 @@ def list_tree(root: Path | str) -> Listing:
             if not tally.add(item):
                 break
     return tally.listing()
+
+
+def refused_by_listing(listing: Listing) -> TreeHash | None:
+    """The refusal of a tree that the listing stopped at a ceiling, or None.
+
+    The folder hash walks the tree on its own and has no ceiling for folders and links, so a tree
+    that the listing refused to read to the end (more than `MAX_FILES` files, or `MAX_ENTRIES`
+    entries) is not handed to it: there is no hash, the token is that of the ceiling
+    (`too_many_files`, the one the hash itself gives for files, or `too_many_entries`), and the
+    scan goes on from the listing as it does for any refusal.
+    """
+    if REASON_TREE_OVER_CAPS not in listing.reasons:
+        return None
+    too_many_files = len(listing.members) > MAX_FILES
+    token = REASON_TOO_MANY_FILES if too_many_files else REASON_TOO_MANY_ENTRIES
+    return TreeHash(None, token, MappingProxyType({}))
 
 
 def hash_tree(root: Path | str) -> TreeHash:
