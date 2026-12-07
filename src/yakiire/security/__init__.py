@@ -9,8 +9,7 @@ This is the public surface, standard library only: it compiles no regex and read
 import. The folder-hash names live in `yakiire.core.folderhash` and are re-exported here
 (decision D-S12-3). The scan entry points live in the scanner module and are exported lazily
 (PEP 562), so that importing the command line, or this package, never loads the scanner: asking
-for `scan_skill` or `scan_text` is what imports it. (`scan_plugin` and `PluginScanner` will join
-them with the plugin scan.)
+for `scan_skill`, `scan_plugin`, `PluginScanner` or `scan_text` is what imports it.
 """
 
 from typing import TYPE_CHECKING, Final
@@ -31,12 +30,13 @@ from yakiire.security.models import (
     Recommendation,
     ScanOptions,
     ScanResult,
+    ScanSummary,
     Severity,
     TextScanResult,
 )
 
 if TYPE_CHECKING:  # the names the lazy lookup below gives, for the type checker
-    from yakiire.security.scanner import scan_skill, scan_text
+    from yakiire.security.scanner import PluginScanner, scan_plugin, scan_skill, scan_text
 
 __all__ = [
     "RULESET_VERSION",
@@ -44,27 +44,30 @@ __all__ = [
     "FolderHasher",
     "HashRefused",
     "PluginScanResult",
+    "PluginScanner",
     "Recommendation",
     "ScanInputError",
     "ScanInternalError",
     "ScanOptions",
     "ScanResult",
+    "ScanSummary",
     "SecurityError",
     "Severity",
     "TextScanResult",
     "TreeManifest",
     "folder_hash",
+    "scan_plugin",
     "scan_skill",
     "scan_text",
     "skill_sha256",
     "tree_manifest",
 ]
 
-_SCANNER_EXPORTS: Final = frozenset({"scan_skill", "scan_text"})
+_SCANNER_EXPORTS: Final = frozenset({"PluginScanner", "scan_plugin", "scan_skill", "scan_text"})
 
 
 def __getattr__(name: str) -> object:
-    """The scan functions, imported when first asked for (PEP 562)."""
+    """The scan functions and the plugin scanner, imported when first asked for (PEP 562)."""
     if name in _SCANNER_EXPORTS:
         from yakiire.security import scanner
 

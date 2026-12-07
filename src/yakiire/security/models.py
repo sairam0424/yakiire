@@ -307,6 +307,10 @@ class PluginScanResult:
         }
 
 
+# The name S02's `PluginScanner.scan` annotation uses (S02 4.4): one type, two names (D-S12-3).
+ScanSummary = PluginScanResult
+
+
 @dataclass(frozen=True, slots=True)
 class TextScanResult:
     """`scan_text`: findings on a string, and whether the whole string could be scanned."""

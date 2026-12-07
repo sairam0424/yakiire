@@ -1,4 +1,4 @@
-"""The scanner (S12 5.2): `scan_skill`, `scan_text` and `scan_file_text`.
+"""The scanner (S12 5.2): `scan_skill`, `scan_plugin`, `scan_text` and `scan_file_text`.
 
 `scan_skill` reads a skill folder and returns the scan-report/1 result of it. It never runs,
 imports or compiles what it reads, uses no network and writes nothing. In order:
@@ -28,6 +28,12 @@ incomplete scan is `fail` however low its score (D-S12-10).
 holds. Names and notes that carry text of the folder are shown without lone surrogates and cut
 (`names`), so a result can always be printed and hashed.
 
+`scan_plugin` scans the whole tree of a plugin as a plugin and then each skill folder of it as a
+skill (`plugin` says which folders are skills), all under one deadline, and puts the results
+together: the band is the worst of them and the plugin is complete only when all of them are. A
+skill folder that is not what it was when the tree was listed (moved, or replaced by a link) is not
+scanned and not followed: `changed_during_scan`. `PluginScanner` is S02's name for it.
+
 `scan_text` runs the eight text rules on a string (S12 5.12) and `scan_file_text` runs the rules
 of one file on text that is in memory. Standard library only; nothing is compiled at import.
 """
@@ -41,6 +47,7 @@ from pathlib import Path
 from typing import Final
 
 from yakiire.core.displaypath import display_path
+from yakiire.core.mcpsurfaces import MAX_MANIFEST_BYTES
 from yakiire.core.safeio import UnsafeFile, read_untrusted_prefix
 from yakiire.security.classify import HEAD_BYTES, FileClass, classify
 from yakiire.security.errors import ScanInputError, ScanInternalError
@@ -66,10 +73,12 @@ from yakiire.security.models import (
     MAX_FINDINGS,
     Completeness,
     Finding,
+    PluginScanResult,
     RawFinding,
     RiskAssessment,
     ScanOptions,
     ScanResult,
+    ScanSummary,
     Severity,
     Surface,
     Target,
@@ -77,6 +86,15 @@ from yakiire.security.models import (
     redact_secret_check,
 )
 from yakiire.security.names import display_name, utf8_safe
+from yakiire.security.plugin import (
+    REASON_SKILLS_TRUNCATED,
+    SkillFolders,
+    combine,
+    manifest_members,
+    name_in,
+    renamed,
+    skill_folders,
+)
 from yakiire.security.rules.derived import (
     SkillDoc,
     chain_001,
@@ -137,6 +155,35 @@ def scan_skill(root: Path | str, opts: ScanOptions = DEFAULT_OPTIONS) -> ScanRes
     return scan_target(root, ScanContext.start(opts, "skill"))
 
 
+def scan_plugin(root: Path | str, opts: ScanOptions = DEFAULT_OPTIONS) -> PluginScanResult:
+    """Scan the plugin folder `root`: its whole tree as a plugin, then each of its skill folders as
+    a skill, all under the one deadline of `opts`.
+
+    The band of the result is the worst of all of them and it is complete only when all of them
+    are. Raises ScanInputError when `root` is not a folder that can be listed and
+    ScanInternalError when a rule or the scan itself fails; it raises nothing else, whatever the
+    folder holds.
+    """
+    ctx = ScanContext.start(opts, "plugin")
+    try:
+        return _scan_plugin(root, ctx)
+    except (ScanInputError, ScanInternalError):
+        raise
+    except Exception as error:  # a bug of the scan is an internal error, never a clean result
+        raise _internal_error(root, error) from error
+
+
+@dataclass(frozen=True, slots=True)
+class PluginScanner:
+    """S02's `PluginScanner`: `scan(d)` is `scan_plugin(d, opts)`. It holds the options and
+    nothing else, so one scanner can scan any number of plugins."""
+
+    opts: ScanOptions = DEFAULT_OPTIONS
+
+    def scan(self, d: Path | str) -> ScanSummary:
+        return scan_plugin(d, self.opts)
+
+
 def scan_target(root: Path | str, ctx: ScanContext) -> ScanResult:
     """The scan of the tree `root` under `ctx` (its options, its deadline and the kind of
     target): what `scan_skill` is, for a caller that shares one deadline between several scans."""
@@ -145,8 +192,12 @@ def scan_target(root: Path | str, ctx: ScanContext) -> ScanResult:
     except (ScanInputError, ScanInternalError):
         raise
     except Exception as error:  # a bug of the scan is an internal error, never a clean result
-        shown = display_name(_path_label(root))
-        raise ScanInternalError(INTERNAL_RULE, shown, type(error).__name__) from error
+        raise _internal_error(root, error) from error
+
+
+def _internal_error(root: Path | str, error: Exception) -> ScanInternalError:
+    shown = display_name(_path_label(root))
+    return ScanInternalError(INTERNAL_RULE, shown, type(error).__name__)
 
 
 def scan_text(
@@ -231,7 +282,10 @@ class _Tree:
 
 
 def _scan(root: Path | str, ctx: ScanContext) -> ScanResult:
-    listing = list_tree(root)
+    return _scan_listed(root, ctx, list_tree(root))
+
+
+def _scan_listed(root: Path | str, ctx: ScanContext, listing: Listing) -> ScanResult:
     tree = _Tree(root, ctx, listing, hash_tree(root))
     classes, stopped_at = _classify(tree)
     collector = _Collector(tree, classes)
@@ -462,6 +516,73 @@ class _Collector:
         elif self.name is None and view.rel.casefold() == _SKILL_FILE:
             self.name = (frontmatter.name or "").strip() or None
         return True
+
+
+# --- one scan of a plugin -------------------------------------------------------------------------
+
+
+def _scan_plugin(root: Path | str, ctx: ScanContext) -> PluginScanResult:
+    listing = list_tree(root)
+    tree = _scan_listed(root, ctx, listing)
+    name = _plugin_name(listing)
+    named = tree if name is None else renamed(tree, name)
+    folders = skill_folders(listing)
+    skills, reasons = _scan_skills(root, ctx, folders)
+    if folders.truncated:
+        reasons.add(REASON_SKILLS_TRUNCATED)
+    return combine(named, skills, reasons)
+
+
+def _plugin_name(listing: Listing) -> str | None:
+    """The name the first manifest that gives one gives, or None (a manifest that cannot be read
+    gives none)."""
+    for member in manifest_members(listing):
+        try:
+            raw = read_member(member, MAX_MANIFEST_BYTES)
+        except MemberUnreadable:
+            continue
+        name = name_in(raw)
+        if name is not None:
+            return name
+    return None
+
+
+def _scan_skills(
+    root: Path | str, ctx: ScanContext, folders: SkillFolders
+) -> tuple[list[ScanResult], set[str]]:
+    """The result of each skill folder, in order, and the reasons the plugin level has to add: the
+    budget ran out before a folder (the folders after it are not started), or a folder was not
+    what it was."""
+    skill_ctx = ScanContext(ctx.opts, ctx.deadline, "skill")
+    real = os.path.realpath(root)
+    results: list[ScanResult] = []
+    reasons: set[str] = set()
+    for rel in folders.paths:
+        if ctx.deadline.expired():
+            reasons.add(REASON_TIME_BUDGET)
+            break
+        outcome = _scan_skill_folder(root, real, rel, skill_ctx)
+        if outcome is None:
+            reasons.add(REASON_CHANGED_DURING_SCAN)
+        else:
+            results.append(outcome)
+    return results, reasons
+
+
+def _scan_skill_folder(
+    root: Path | str, real: str, rel: str, ctx: ScanContext
+) -> ScanResult | None:
+    """The scan of the folder `rel` of the plugin, or None when it is not the plain folder it was
+    when the plugin was listed: a link anywhere on its way, or gone. It is the path with no link in
+    it that is scanned, so nothing outside the plugin is ever read."""
+    parts = rel.split("/")
+    path = os.path.join(root, *parts)
+    if os.path.realpath(path) != os.path.join(real, *parts):
+        return None
+    try:
+        return scan_target(path, ctx)
+    except ScanInputError:
+        return None
 
 
 # --- the result -----------------------------------------------------------------------------------
