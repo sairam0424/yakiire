@@ -165,7 +165,7 @@ def test_a_heading_step_of_a_very_long_heading_shows_none_of_it() -> None:
     for item in long.findings:
         assert "hhhh" not in item.message
         assert "hhhh" not in repr(dict(item.data))
-        assert item.hint is None or "hhhh" not in item.hint
+        assert item.hint is None
 
 
 def test_a_very_long_fix_is_a_fix_and_a_very_long_failure_is_a_failure() -> None:

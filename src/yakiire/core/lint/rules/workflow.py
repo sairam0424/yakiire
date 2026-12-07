@@ -16,6 +16,7 @@ its numbered run and only a comment on that line suppresses it; the absence of s
 section, of a checklist and of a Gotchas heading is at line 1, column 1 (WF-003 is file-scoped, so
 a comment anywhere in the body suppresses all of its findings). No finding shows a word of the
 author: a step is named by its place, so a heading or a step of any length changes nothing printed.
+None carries a hint: the report golden of S01 4.2 and the pinned transcripts show none.
 A body over the cap of `workflow_steps` gives no verdict (the rules raise `WorkflowBodyTooLarge`,
 the engine records an internal error and the run is partial).
 """
@@ -51,25 +52,8 @@ KIND_KEY: Final = "yakiire.kind"
 REFERENCE_KIND: Final = "reference"
 
 NO_STEPS: Final = "no numbered steps found"
-NO_STEPS_HINT: Final = "write the procedure as a numbered list or as Step 1, Step 2 headings"
-NUMBERING_HINT: Final = "number the steps 1, 2, 3 in order, with no gaps"
-ACTIONS_HINT: Final = "split the step so that each one asks for a single thing"
-CUE_HINT: Final = "say how to tell the step worked, for example 'Expect ...' or 'Confirm that ...'"
-COMMAND_HINT: Final = "put the command in a bash code block"
-RESULT_HINT: Final = (
-    "after the command, say what the result should be, for example 'Expect exit code 0'"
-)
 SECTION_MESSAGE: Final = "no error-recovery section with a table of failures and fixes"
-SECTION_HINT: Final = (
-    "add an 'Error recovery' heading followed by a table with a Failure and a Fix column"
-)
 NO_TABLE_MESSAGE: Final = "the error-recovery section has no table of failures and fixes"
-NO_TABLE_HINT: Final = "add a table with a Failure and a Fix column under the heading"
-ROWS_HINT: Final = (
-    "give each row a failure and a fix of at least two words; 'try again' does not count"
-)
-CHECKLIST_HINT: Final = "add a checklist the model can tick off, one - [ ] line for each step"
-GOTCHAS_HINT: Final = "add a Gotchas heading for the pitfalls and the mistakes seen so far"
 ELLIPSIS: Final = ", ..."
 
 
@@ -87,7 +71,7 @@ def _steps_of(facts: SkillFacts) -> StepExtraction:
 
 
 def _no_steps(parsed: ParsedSkill, rule_id: str) -> Finding:
-    return file_finding(parsed, rule_id, "warn", NO_STEPS, "no_steps", hint=NO_STEPS_HINT)
+    return file_finding(parsed, rule_id, "warn", NO_STEPS, "no_steps")
 
 
 def _step_finding(
@@ -96,7 +80,6 @@ def _step_finding(
     step: Step,
     message: str,
     reason: str,
-    hint: str,
     count: int | None = None,
 ) -> Finding:
     data: dict[str, object] = {"step": step.ordinal, "reason": reason}
@@ -109,7 +92,6 @@ def _step_finding(
         file=skill_file(parsed),
         line=step.line,
         col=1,
-        hint=hint,
         data=data,
         span=(step.line, step.last_line),
     )
@@ -134,13 +116,9 @@ def _wf_001_findings(parsed: ParsedSkill, found: StepExtraction) -> Iterator[Fin
         actions = count_actions(step)
         if actions > MAX_ACTIONS_PER_STEP:
             message = f"{actions} actions; at most {MAX_ACTIONS_PER_STEP} are allowed"
-            yield _step_finding(
-                parsed, "SK-WF-001", step, message, "too_many_actions", ACTIONS_HINT, actions
-            )
+            yield _step_finding(parsed, "SK-WF-001", step, message, "too_many_actions", actions)
         if not has_verify_cue(step):
-            yield _step_finding(
-                parsed, "SK-WF-001", step, "no soft-verify cue", "no_verify_cue", CUE_HINT
-            )
+            yield _step_finding(parsed, "SK-WF-001", step, "no soft-verify cue", "no_verify_cue")
 
 
 def _numbering_finding(parsed: ParsedSkill, run: NumberRun) -> Finding:
@@ -157,7 +135,6 @@ def _numbering_finding(parsed: ParsedSkill, run: NumberRun) -> Finding:
         file=skill_file(parsed),
         line=run.line,
         col=1,
-        hint=NUMBERING_HINT,
         data=data,
     )
 
@@ -177,12 +154,10 @@ def _wf_002_findings(parsed: ParsedSkill, steps: Iterable[Step]) -> Iterator[Fin
     for step in steps:
         command = find_command(step)
         if command is None:
-            yield _step_finding(
-                parsed, "SK-WF-002", step, "no concrete command", "no_command", COMMAND_HINT
-            )
+            yield _step_finding(parsed, "SK-WF-002", step, "no concrete command", "no_command")
         elif not has_result_check(step, command):
             message = "no result check after the command"
-            yield _step_finding(parsed, "SK-WF-002", step, message, "no_result_check", RESULT_HINT)
+            yield _step_finding(parsed, "SK-WF-002", step, message, "no_result_check")
 
 
 # --- SK-WF-003: an error-recovery table ---------------------------------------------------------
@@ -204,7 +179,6 @@ def wf_003(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
                 "warn",
                 SECTION_MESSAGE,
                 "no_error_recovery_section",
-                hint=SECTION_HINT,
             ),
         )
     if state.kind == "no_table":
@@ -215,7 +189,6 @@ def wf_003(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
                 NO_TABLE_MESSAGE,
                 file=skill_file(parsed),
                 line=state.line,
-                hint=NO_TABLE_HINT,
                 data={"reason": "no_table"},
             ),
         )
@@ -230,7 +203,6 @@ def wf_003(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
             message,
             file=skill_file(parsed),
             line=state.line,
-            hint=ROWS_HINT,
             data={"reason": "too_few_valid_rows", "valid": state.valid, "total": state.total},
         ),
     )
@@ -253,7 +225,6 @@ def wf_004(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
                 "info",
                 f"{len(steps)} steps and no - [ ] checklist",
                 "no_checklist",
-                hint=CHECKLIST_HINT,
                 extra={"steps": len(steps)},
             )
         )
@@ -266,7 +237,6 @@ def wf_004(facts: SkillFacts, ctx: LintContext) -> Iterable[Finding]:
                 "info",
                 f"the body has {lines} lines and no Gotchas section",
                 "no_gotchas",
-                hint=GOTCHAS_HINT,
                 extra={"lines": lines, "limit": WF_LONG_BODY_LINES},
             )
         )

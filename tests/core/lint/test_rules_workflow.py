@@ -45,8 +45,6 @@ from yakiire.core.lint.models import Finding, SkillResult
 from yakiire.core.skillfmt.constants import TIERS, Tier
 
 SECTION_MESSAGE = "no error-recovery section with a table of failures and fixes"
-SECTION_HINT = "add an 'Error recovery' heading followed by a table with a Failure and a Fix column"
-CUE_HINT = "say how to tell the step worked, for example 'Expect ...' or 'Confirm that ...'"
 FIRST_STEP_LINE = 8
 TABLE_LINE = 39
 IGNORE_WF_002 = '<!-- yakiire:ignore SK-WF-002 reason="user-facing summary, no command" -->'
@@ -111,7 +109,7 @@ def test_oracle_1_renumbering_the_steps_to_1_2_4_5_is_a_numbering_finding() -> N
             "the steps are numbered 1, 2, 4, 5; they must be numbered 1 to 4",
             FIRST_STEP_LINE,
             1,
-            "number the steps 1, 2, 3 in order, with no gaps",
+            None,
             {"reason": "numbering", "found": (1, 2, 4, 5)},
         )
     ]
@@ -126,7 +124,7 @@ def test_oracle_2_a_sentence_that_says_nothing_after_the_command_of_step_3() -> 
             "step 3: no soft-verify cue",
             22,
             1,
-            CUE_HINT,
+            None,
             {"step": 3, "reason": "no_verify_cue"},
         ),
         (
@@ -135,7 +133,7 @@ def test_oracle_2_a_sentence_that_says_nothing_after_the_command_of_step_3() -> 
             "step 3: no result check after the command",
             22,
             1,
-            "after the command, say what the result should be, for example 'Expect exit code 0'",
+            None,
             {"step": 3, "reason": "no_result_check"},
         ),
     ]
@@ -151,7 +149,7 @@ def test_oracle_3_four_actions_in_the_intro_of_step_2() -> None:
             "step 2: 4 actions; at most 3 are allowed",
             15,
             1,
-            "split the step so that each one asks for a single thing",
+            None,
             {"step": 2, "reason": "too_many_actions", "count": 4},
         )
     ]
@@ -166,7 +164,7 @@ def test_oracle_4_two_fixes_that_are_only_a_retry_are_zero_valid_rows_of_two() -
             "valid rows in the error-recovery table: 0 of 2; at least 2 are needed",
             TABLE_LINE,
             1,
-            "give each row a failure and a fix of at least two words; 'try again' does not count",
+            None,
             {"reason": "too_few_valid_rows", "valid": 0, "total": 2},
         )
     ]
@@ -188,7 +186,7 @@ def test_oracle_6_deleting_the_section_is_no_error_recovery_section_at_line_1() 
             SECTION_MESSAGE,
             1,
             1,
-            SECTION_HINT,
+            None,
             {"reason": "no_error_recovery_section"},
         )
     ]
@@ -203,7 +201,7 @@ def test_oracle_7_deleting_the_command_block_of_step_4_is_no_command_for_step_4_
             "step 4: no concrete command",
             29,
             1,
-            "put the command in a bash code block",
+            None,
             {"step": 4, "reason": "no_command"},
         )
     ]
@@ -375,7 +373,7 @@ def test_plug_skill_has_the_three_findings_of_the_golden_in_report_order(tmp_pat
             SECTION_MESSAGE,
             1,
             1,
-            SECTION_HINT,
+            None,
             {"reason": "no_error_recovery_section"},
         ),
         (
@@ -384,7 +382,7 @@ def test_plug_skill_has_the_three_findings_of_the_golden_in_report_order(tmp_pat
             "step 1: no soft-verify cue",
             8,
             1,
-            CUE_HINT,
+            None,
             {"step": 1, "reason": "no_verify_cue"},
         ),
         (
@@ -393,11 +391,52 @@ def test_plug_skill_has_the_three_findings_of_the_golden_in_report_order(tmp_pat
             "step 1: no concrete command",
             8,
             1,
-            "put the command in a bash code block",
+            None,
             {"step": 1, "reason": "no_command"},
         ),
     ]
     assert [item.file for item in result.findings] == ["skill/SKILL.md"] * 3
+
+
+def _data_keys(item: Finding) -> list[str]:
+    data = item.to_dict()["data"]
+    assert isinstance(data, dict)
+    return list(data)
+
+
+def test_the_json_of_the_three_findings_is_the_golden_of_the_spec_but_for_the_message(
+    tmp_path: Path,
+) -> None:
+    golden = [
+        ("SK-WF-003", 1, {"reason": "no_error_recovery_section"}),
+        ("SK-WF-001", 8, {"step": 1, "reason": "no_verify_cue"}),
+        ("SK-WF-002", 8, {"step": 1, "reason": "no_command"}),
+    ]
+    result = _plug(tmp_path, "domain")
+    found = [
+        {key: value for key, value in item.to_dict().items() if key != "message"}
+        for item in result.findings
+    ]
+    assert found == [
+        {
+            "rule_id": rule_id,
+            "severity": "warn",
+            "blocking": False,
+            "suppressed": False,
+            "source": "yakiire",
+            "file": "skill/SKILL.md",
+            "line": line,
+            "col": 1,
+            "hint": None,
+            "data": data,
+        }
+        for rule_id, line, data in golden
+    ]
+    assert [_data_keys(item) for item in result.findings] == [
+        ["reason"],
+        ["step", "reason"],
+        ["step", "reason"],
+    ]
 
 
 def test_plug_skill_at_domain_has_the_counts_of_the_golden(tmp_path: Path) -> None:

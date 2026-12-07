@@ -34,7 +34,6 @@ from yakiire.core.skillfmt.constants import Tier
 from yakiire.core.skillfmt.parser import parse_text
 
 NO_STEPS = "no numbered steps found"
-NO_STEPS_HINT = "write the procedure as a numbered list or as Step 1, Step 2 headings"
 IGNORE_WF_001 = '<!-- yakiire:ignore SK-WF-001 reason="optional step, numbered by hand" -->'
 IGNORE_WF_002 = '<!-- yakiire:ignore SK-WF-002 reason="user-facing summary, no command" -->'
 IGNORE_WF_003 = '<!-- yakiire:ignore SK-WF-003 reason="pure how-to, nothing can fail" -->'
@@ -57,7 +56,7 @@ def _numbering(body: str) -> list[tuple[int, object]]:
 def test_a_body_with_no_steps_fails_wf_001_and_wf_002_once_at_line_1(rule_id: str) -> None:
     result = run_wf("Just text.\n", rule_id)
     assert [shape(item) for item in result.findings] == [
-        (rule_id, "warn", NO_STEPS, 1, 1, NO_STEPS_HINT, {"reason": "no_steps"})
+        (rule_id, "warn", NO_STEPS, 1, 1, None, {"reason": "no_steps"})
     ]
     assert result.findings[0].file == "skill/SKILL.md"
     assert result.findings[0].span is None
@@ -297,7 +296,7 @@ def test_no_table_is_at_the_heading_of_the_section() -> None:
             "the error-recovery section has no table of failures and fixes",
             7,
             1,
-            "add a table with a Failure and a Fix column under the heading",
+            None,
             {"reason": "no_table"},
         )
     ]
@@ -354,7 +353,7 @@ def test_five_steps_and_no_checklist_is_an_info_at_line_1() -> None:
             "5 steps and no - [ ] checklist",
             1,
             1,
-            "add a checklist the model can tick off, one - [ ] line for each step",
+            None,
             {"reason": "no_checklist", "steps": 5},
         )
     ]
@@ -392,7 +391,7 @@ def test_a_body_of_more_than_100_lines_wants_a_gotchas_heading(count: int, fails
         f"the body has {count} lines and no Gotchas section",
         1,
         1,
-        "add a Gotchas heading for the pitfalls and the mistakes seen so far",
+        None,
         {"reason": "no_gotchas", "lines": count, "limit": 100},
     )
 
