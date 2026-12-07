@@ -286,6 +286,24 @@ def test_the_budget_can_run_out_at_each_check_and_the_scan_still_returns() -> No
         assert result.reasons in ((), ("time_budget",))
 
 
+class SlowClock:
+    """A clock that reads 0.0 the first time and `elapsed` seconds every time after."""
+
+    def __init__(self, elapsed: float) -> None:
+        self.elapsed = elapsed
+        self.reads = 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        return 0.0 if self.reads == 1 else self.elapsed
+
+
+def test_the_budget_of_a_text_is_sixty_seconds_unless_it_is_given() -> None:
+    assert scan_text(INJECTION, clock=SlowClock(59.0)).is_complete
+    assert scan_text(INJECTION, clock=SlowClock(61.0)).reasons == ("time_budget",)
+    assert scan_text(INJECTION, time_budget_s=120.0, clock=SlowClock(61.0)).is_complete
+
+
 def test_a_budget_is_a_positive_number_of_seconds() -> None:
     with pytest.raises(ValueError, match="time_budget_s must be positive"):
         scan_text("a", time_budget_s=0)

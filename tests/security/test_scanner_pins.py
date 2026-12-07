@@ -48,6 +48,15 @@ def test_a_working_folder_that_is_gone_leaves_the_path_in_full(
     assert scan_skill(root).target.path == root.as_posix()
 
 
+def test_a_working_folder_that_is_gone_shows_the_path_without_dots_and_a_closing_slash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make(tmp_path, {}, "skills/demo")
+    monkeypatch.setattr(Path, "cwd", classmethod(raise_no_folder))
+    asked = f"{tmp_path}/skills/../skills/./demo/"
+    assert scan_skill(asked).target.path == root.as_posix()
+
+
 def test_a_missing_home_folder_leaves_the_path_in_full(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
