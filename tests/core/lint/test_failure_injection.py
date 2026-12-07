@@ -27,6 +27,7 @@ from yakiire.core.lint.claude_validate import run_validate
 from yakiire.core.skillfmt.constants import MAX_SKILL_MD_BYTES
 
 GOOD_FRONT: Final = b"---\nname: x\ndescription: Use when asked.\n---\n"
+GOOD_BODY_START: Final = "---\nname: x\ndescription: Use when asked.\n"
 RULES_OF_A_SKILL: Final = 44
 UNCLOSED: Final = "the frontmatter is never closed: no --- line follows it"
 NOT_OPENED: Final = "the file does not start with a --- line, so it has no frontmatter"
@@ -317,6 +318,74 @@ def test_the_five_level_alias_bomb_is_refused_at_its_first_alias(in_tmp: Path) -
     assert _findings(body) == [
         ("SK-FM-003", "error", 5, 8, "alias", "YAML aliases are not allowed in the frontmatter")
     ]
+
+
+# --- the edge of a limit or of a delimiter ----------------------------------------------------
+
+OPENING_SPACE_MESSAGE: Final = (
+    "SK-FM-001",
+    "error",
+    1,
+    1,
+    "no_opening_delimiter",
+    NOT_OPENED,
+)
+EDGES: Final = {
+    "a line indented by 64 spaces": (
+        f"{GOOD_BODY_START}metadata:\n{' ' * 64}k: v\n---\nbody\n",
+        0,
+        [],
+    ),
+    "a line indented by 65 spaces": (
+        f"{GOOD_BODY_START}metadata:\n{' ' * 65}k: v\n---\nbody\n",
+        1,
+        [
+            (
+                "SK-FM-003",
+                "error",
+                5,
+                1,
+                "indent_too_deep",
+                "a line is indented by more than 64 spaces",
+            )
+        ],
+    ),
+    "a closing delimiter followed by spaces": (f"{GOOD_BODY_START}---   \nbody\n", 0, []),
+    "a closing delimiter followed by a tab": (
+        f"{GOOD_BODY_START}---\t\nbody\n",
+        1,
+        [("SK-FM-002", "error", 1, 1, "unclosed", UNCLOSED)],
+    ),
+    "an opening delimiter followed by a space": (
+        "--- \nname: x\ndescription: Use when asked.\n---\nbody\n",
+        1,
+        [OPENING_SPACE_MESSAGE],
+    ),
+    "an opening delimiter indented by a space": (
+        " ---\nname: x\ndescription: Use when asked.\n---\nbody\n",
+        1,
+        [
+            (
+                "SK-FM-001",
+                "error",
+                1,
+                1,
+                "leading_whitespace",
+                "the opening --- line is indented, so the file has no frontmatter",
+            )
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize(("text", "exit_code", "found"), EDGES.values(), ids=list(EDGES))
+def test_a_limit_or_a_delimiter_is_judged_exactly_at_its_edge(
+    in_tmp: Path, text: str, exit_code: int, found: list[tuple[str, str, int, int, str, str]]
+) -> None:
+    _skill(in_tmp, text.encode())
+    result, body = _checked(["x", "--select", "@spec"])
+    assert result.exit_code == exit_code and result.stderr == ""
+    assert _findings(body) == found
 
 
 # --- links that loop or lead nowhere ------------------------------------------------------------
