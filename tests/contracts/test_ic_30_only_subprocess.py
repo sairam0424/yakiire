@@ -299,7 +299,7 @@ def check_plugin(staged: Stage, *extra: str) -> None:
         "--select",
         "SK-EXT-001",
         *extra,
-    )  # noqa: E501
+    )
     assert run.exit_code == 0, run.stderr
     assert lint_rule_ids(run) == set()
 
