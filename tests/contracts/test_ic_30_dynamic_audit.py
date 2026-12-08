@@ -85,9 +85,11 @@ from tests.contracts.helpers_b import (
 )
 from tests.contracts.starters_b import uses_in_source
 from tests.support.paths import FIXTURES
+from yakiire.core.lint.claude_validate import VALIDATE_TIMEOUT_S
 
 CLEAN_EXITS: Final = (0, 1, 3)
 USAGE_EXIT: Final = 2
+EXPECTED_TIMEOUT_S: Final = 30.0  # the contract's "30 s"
 CURLBASH_EXIT: Final = 1
 MARK: Final = "MARK-"  # what every file that hostile code would write is called
 
@@ -380,6 +382,11 @@ def test_a_command_ends_cleanly_with_pass_gate_or_partial_and_never_with_a_usage
     finding, 3 partial coverage; 2 is a usage error, a run that failed to do what it was asked)."""
     assert Command(("lint", "rules")).exits == (0, 1, 3)
     assert USAGE_EXIT not in Command(("lint", "rules")).exits
+
+
+def test_the_child_gets_the_thirty_seconds_that_the_one_subprocess_of_wave_a_gets() -> None:
+    """The child is a subprocess of the contracts like the one the contract names (30 s)."""
+    assert CHILD_TIMEOUT_S == VALIDATE_TIMEOUT_S == EXPECTED_TIMEOUT_S
 
 
 def test_the_hook_keeps_a_watched_event_with_the_command_that_was_running_and_no_other() -> None:
