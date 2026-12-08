@@ -1,5 +1,6 @@
 """What the contract tests IC-01 to IC-10 share: running the program, reading what it printed,
-building small trees, reading the source with the `ast` module and spying on the one MCP detector.
+building small trees, reading the source with the `ast` module, spying on the one MCP detector and
+raising an exception at a seam of a command in a child process.
 
 Not a test module (pytest collects only `test_*.py`). The other contract lane keeps its own
 `helpers_b.py`; nothing here imports it. A contract derives its expectations from the contract
@@ -18,6 +19,7 @@ import json
 import os
 import pkgutil
 import re
+import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -29,6 +31,7 @@ import pytest
 from typer.testing import CliRunner
 
 import yakiire
+from tests.support.adversarial import CLI_TIMEOUT_S, CliResult, cli_environment
 from tests.support.paths import SRC
 from tests.support.trees import FileSpec, write_tree
 from yakiire.cli import app
@@ -383,3 +386,99 @@ def _is_yakiire_module(module: ModuleType | None) -> bool:
         return False
     name = getattr(module, "__name__", "")
     return name == PACKAGE or name.startswith(PACKAGE + ".")
+
+
+# --- an exception raised at a seam of a command, in a child process -----------------------------
+
+SENTINEL: Final = "SENTINEL-boom /home/someone/secret"
+
+SEAM_DRIVER: Final = """
+import builtins
+import sys
+
+import typer
+
+module_name, function_name, error_name = sys.argv[1:4]
+module = __import__(module_name, fromlist=[function_name])
+original = getattr(module, function_name)
+
+
+def make_error(name):
+    if name == "typed":
+        from yakiire.core.errors import ConfigError
+
+        return ConfigError("typed failure of the seam")
+    if name == "exit-3":
+        return typer.Exit(3)
+    if name == "bad-parameter":
+        return typer.BadParameter("bad value of the seam")
+    if name == "local-class":
+
+        class LocalBoom(Exception):
+            pass
+
+        return LocalBoom("{sentinel}")
+    return getattr(builtins, name)("{sentinel}")
+
+
+def boom(*args, **kwargs):
+    raise make_error(error_name)
+
+
+for loaded in list(sys.modules.values()):
+    if getattr(loaded, "__name__", "").startswith("yakiire"):
+        if vars(loaded).get(function_name) is original:
+            setattr(loaded, function_name, boom)
+
+from yakiire.cli import main
+
+sys.argv = ["yakiire", *sys.argv[4:]]
+main()
+""".replace("{sentinel}", SENTINEL)
+
+
+@dataclass(frozen=True, slots=True)
+class Seam:
+    """A function a command calls, and the command line that reaches it."""
+
+    id: str
+    module: str
+    function: str
+    command: str
+
+
+SCAN_SEAMS: Final = (
+    Seam("scan-skill", "yakiire.security.scanner", "scan_skill", "scan skill {clean}"),
+    Seam("scan-plugin", "yakiire.security.scanner", "scan_plugin", "scan plugin {plugin_clean}"),
+    Seam("scan-text", "yakiire.security.textinput", "scan_text_bytes", "scan text {text_clean}"),
+)
+OTHER_SEAMS: Final = (
+    Seam("lint-check", "yakiire.core.lint.engine", "lint_paths", "lint check {clean}"),
+    Seam("lint-stages", "yakiire.core.lint.commands", "skills_under", "lint stages {clean}"),
+    Seam("scan-hash", "yakiire.core.folderhash", "tree_manifest", "scan hash {clean}"),
+)
+SEAMS: Final = (*SCAN_SEAMS, *OTHER_SEAMS)
+
+
+def run_with_seam(seam: Seam, error: str, command: Sequence[str], home: Path) -> CliResult:
+    """The real `main()` for `command` in a child process (`python -I -c`, 30 s limit, `home` as
+    the working and the home folder) in which `seam` raises the error named `error`.
+
+    `error` is `typed` (a `ConfigError`), `exit-3` (a `typer.Exit`), `bad-parameter` (a click usage
+    error), `local-class` (a class made inside a function) or the name of a builtin exception. In
+    every module of the package that holds the function of the seam, the function is replaced.
+    """
+    argv = [sys.executable, "-I", "-c", SEAM_DRIVER, seam.module, seam.function, error, *command]
+    done = subprocess.run(
+        argv,
+        cwd=home,
+        env=cli_environment(None, home=home),
+        capture_output=True,
+        timeout=CLI_TIMEOUT_S,
+        check=False,
+    )
+    return CliResult(
+        done.returncode,
+        done.stdout.decode("utf-8", "replace"),
+        done.stderr.decode("utf-8", "replace"),
+    )

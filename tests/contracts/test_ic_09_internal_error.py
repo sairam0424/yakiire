@@ -25,8 +25,6 @@ for a typed one alike, and standard error must hold exactly the one line.
 import builtins
 import dataclasses
 import signal
-import subprocess
-import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,63 +32,25 @@ from typing import Final
 
 import pytest
 
-from tests.contracts.helpers_a import write_plugin, write_skill
-from tests.support.adversarial import CLI_TIMEOUT_S, CliResult, cli_environment, run_cli
+from tests.contracts.helpers_a import (
+    SEAMS,
+    SENTINEL,
+    Seam,
+    run_with_seam,
+    write_plugin,
+    write_skill,
+)
+from tests.support.adversarial import CliResult, run_cli
 from tests.support.trees import write_tree
 from yakiire import cli
 from yakiire.core.errors import ConfigError, YakiireError
 
-SENTINEL: Final = "SENTINEL-boom /home/someone/secret"
 TRACEBACK: Final = "Traceback"
 INTERNAL_ERROR: Final = "error: internal error"
 USAGE_EXIT: Final = 2
 INTERRUPT_EXIT: Final = 130
 SEAM_EXIT: Final = 3
 NO_HASH_MATCH: Final = "0" * 64
-
-DRIVER: Final = """
-import builtins
-import sys
-
-import typer
-
-module_name, function_name, error_name = sys.argv[1:4]
-module = __import__(module_name, fromlist=[function_name])
-original = getattr(module, function_name)
-
-
-def make_error(name):
-    if name == "typed":
-        from yakiire.core.errors import ConfigError
-
-        return ConfigError("typed failure of the seam")
-    if name == "exit-3":
-        return typer.Exit(3)
-    if name == "bad-parameter":
-        return typer.BadParameter("bad value of the seam")
-    if name == "local-class":
-
-        class LocalBoom(Exception):
-            pass
-
-        return LocalBoom("{sentinel}")
-    return getattr(builtins, name)("{sentinel}")
-
-
-def boom(*args, **kwargs):
-    raise make_error(error_name)
-
-
-for loaded in list(sys.modules.values()):
-    if getattr(loaded, "__name__", "").startswith("yakiire"):
-        if vars(loaded).get(function_name) is original:
-            setattr(loaded, function_name, boom)
-
-from yakiire.cli import main
-
-sys.argv = ["yakiire", *sys.argv[4:]]
-main()
-""".replace("{sentinel}", SENTINEL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,24 +62,6 @@ class Folders:
     text_clean: str
 
 
-@dataclass(frozen=True, slots=True)
-class Seam:
-    """A function a command calls, and the command line that reaches it."""
-
-    id: str
-    module: str
-    function: str
-    command: str
-
-
-SEAMS: Final = (
-    Seam("scan-skill", "yakiire.security.scanner", "scan_skill", "scan skill {clean}"),
-    Seam("scan-plugin", "yakiire.security.scanner", "scan_plugin", "scan plugin {plugin_clean}"),
-    Seam("scan-text", "yakiire.security.textinput", "scan_text_bytes", "scan text {text_clean}"),
-    Seam("lint-check", "yakiire.core.lint.engine", "lint_paths", "lint check {clean}"),
-    Seam("lint-stages", "yakiire.core.lint.commands", "skills_under", "lint stages {clean}"),
-    Seam("scan-hash", "yakiire.core.folderhash", "tree_manifest", "scan hash {clean}"),
-)
 SEAM_BY_ID: Final = {seam.id: seam for seam in SEAMS}
 UNGUARDED_SEAMS: Final = (SEAM_BY_ID["lint-check"], SEAM_BY_ID["scan-hash"])
 
@@ -136,24 +78,10 @@ def folders(tmp_path_factory: pytest.TempPathFactory) -> Folders:
     )
 
 
-def run_with_seam(seam: Seam, error: str, folders: Folders) -> CliResult:
+def at_seam(seam: Seam, error: str, folders: Folders) -> CliResult:
     """The real `main()` in a child process in which `seam` raises the error named `error`."""
     command = seam.command.format_map(dataclasses.asdict(folders)).split()
-    argv = [sys.executable, "-I", "-c", DRIVER, seam.module, seam.function, error, *command]
-    home = Path(folders.clean).parent
-    done = subprocess.run(
-        argv,
-        cwd=home,
-        env=cli_environment(None, home=home),
-        capture_output=True,
-        timeout=CLI_TIMEOUT_S,
-        check=False,
-    )
-    return CliResult(
-        done.returncode,
-        done.stdout.decode("utf-8", "replace"),
-        done.stderr.decode("utf-8", "replace"),
-    )
+    return run_with_seam(seam, error, command, Path(folders.clean).parent)
 
 
 def assert_nothing_of_the_exception_shows(done: CliResult) -> None:
@@ -171,7 +99,7 @@ def assert_nothing_of_the_exception_shows(done: CliResult) -> None:
 def test_a_plain_exception_leaves_as_exit_2_with_no_traceback_and_none_of_its_text(
     seam: Seam, folders: Folders
 ) -> None:
-    done = run_with_seam(seam, "RuntimeError", folders)
+    done = at_seam(seam, "RuntimeError", folders)
     assert done.returncode == USAGE_EXIT, done.stderr[-2000:]
     assert f"{INTERNAL_ERROR} (RuntimeError)" in done.stderr.splitlines()
     assert INTERNAL_ERROR not in done.stdout
@@ -186,7 +114,7 @@ def test_the_message_names_the_type_of_the_exception_and_nothing_else(
     seam: Seam, error_type: type[Exception], folders: Folders
 ) -> None:
     assert getattr(builtins, error_type.__name__) is error_type
-    done = run_with_seam(seam, error_type.__name__, folders)
+    done = at_seam(seam, error_type.__name__, folders)
     assert done.returncode == USAGE_EXIT, done.stderr[-2000:]
     said = [line for line in done.stderr.splitlines() if INTERNAL_ERROR in line]
     assert said == [f"{INTERNAL_ERROR} ({error_type.__name__})"]
@@ -197,7 +125,7 @@ def test_the_message_names_the_type_of_the_exception_and_nothing_else(
 def test_a_class_made_inside_a_function_is_named_by_its_own_name_alone(
     seam: Seam, folders: Folders
 ) -> None:
-    done = run_with_seam(seam, "local-class", folders)
+    done = at_seam(seam, "local-class", folders)
     assert done.returncode == USAGE_EXIT, done.stderr[-2000:]
     said = [line for line in done.stderr.splitlines() if INTERNAL_ERROR in line]
     assert said == [f"{INTERNAL_ERROR} (LocalBoom)"]
@@ -279,7 +207,7 @@ def test_what_typer_and_the_typed_errors_handle_still_passes_main_untouched(
     row: PassRow, seam: Seam, folders: Folders
 ) -> None:
     _, error, expected_exit, text = row
-    done = run_with_seam(seam, error, folders)
+    done = at_seam(seam, error, folders)
     assert done.returncode == expected_exit, done.stderr[-2000:]
     assert text in done.stderr
     for stream in (done.stdout, done.stderr):
