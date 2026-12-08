@@ -18,7 +18,10 @@ in test_ic_30_starter_scan.py), except one call site, `subprocess.Popen` in `_ex
 that call must be an argument list with `shell=False` and an explicit environment and folder.
 
 The dynamic part starts the real command line against a stand-in for `claude` that records how it
-was started, and checks each property of the sentence on what the stand-in saw.
+was started, and checks each property of the sentence on what the stand-in saw. The 30 s is
+checked twice: as the default of `run_validate`, and as the timeout that reaches the wait when the
+lint rule SK-EXT-001 makes its call (a recording wrapper around `Popen.communicate`, which then
+does what it always does).
 
 Plan ambiguity, recorded in the report of this step: the sentence names `claude plugin validate`
 only, and the adapter starts the program in a second form, `claude --version`, through the same
@@ -251,6 +254,47 @@ def test_the_second_form_is_what_fills_the_version_of_the_report(
     command = ("lint", "check", str(staged.plugin), "--claude-validate", "--json")
     run = staged.box.run(*command, "--select", "SK-EXT-001")
     assert run.document["claude_version"] == FAKE_VERSION_NUMBER
+
+
+@dataclass(frozen=True, slots=True)
+class Wait:
+    """One wait for a program, as the call of `Popen.communicate` that made it was given it."""
+
+    argv: tuple[str, ...]
+    timeout_s: float | None
+
+
+def record_waits(monkeypatch: pytest.MonkeyPatch) -> list[Wait]:
+    """Write down the program and the timeout of every `Popen.communicate` of the test, then do
+    what it always does: the program really is started and really is waited for."""
+    waits: list[Wait] = []
+    original = subprocess.Popen.communicate
+
+    def communicate(
+        self: subprocess.Popen[bytes], input: bytes | None = None, timeout: float | None = None
+    ) -> tuple[bytes, bytes | None]:
+        argv = self.args
+        assert isinstance(argv, list), "the program was not started with an argument list"
+        waits.append(Wait(tuple(str(part) for part in argv), timeout))
+        return original(self, input, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    return waits
+
+
+def test_the_wait_for_the_validation_is_thirty_seconds_at_the_call_the_lint_rule_makes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default of `run_validate` is checked above; this is the timeout that reaches the wait
+    when the rule SK-EXT-001 calls it, so a longer one passed at that call is seen."""
+    staged = stage(tmp_path, monkeypatch)
+    waits = record_waits(monkeypatch)
+    check_plugin(staged)
+    validations = [wait for wait in waits if wait.argv[1:3] == ("plugin", "validate")]
+    assert [wait.timeout_s for wait in validations] == [EXPECTED_TIMEOUT_S]
+    assert all(
+        wait.timeout_s is not None and wait.timeout_s <= EXPECTED_TIMEOUT_S for wait in waits
+    )
 
 
 def test_a_name_full_of_shell_syntax_reaches_the_program_as_it_is(
