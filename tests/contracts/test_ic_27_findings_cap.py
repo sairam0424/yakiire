@@ -8,9 +8,11 @@ Reading. Neither command lists more than 10,000 findings for one skill, and neit
 cap without saying so (decision D10, risk R17): the lint check ends with coverage `partial` and
 exit 3, the scan is incomplete with the reason `findings_cap` and exit 3 (unless the verdict
 itself already decides the exit, as a band that reaches `--fail-on` does). A skill below the cap
-is listed whole and is complete. What the two commands do at exactly 10,000 findings is not part
-of the contract and is not asserted: the lint check can tell that nothing more follows, a scan rule
-that stopped at its own limit cannot, and says so.
+is listed whole and is complete, and so is one at exactly 10,000 findings: a cut is the dropping of
+findings, and nothing is dropped at the cap (the lint check reads one finding more than the cap to
+know that nothing follows; the scan counts the findings of all its rules together, and goes on to
+read the files that follow). The one case left out is a single scan rule that stops at its own
+limit of 10,000 in one file: it cannot tell whether it dropped any, says so, and is not asserted.
 
 Each flood is one file of one repeated line, a few dozen over the cap, so that the cut is not close
 to a boundary: `input()` for SK-SCRIPT-001 (lint, one finding a line), a secret-looking variable
@@ -29,6 +31,7 @@ import pytest
 
 from tests.contracts.helpers_b import (
     CliRun,
+    FileText,
     Sandbox,
     as_int,
     as_list,
@@ -46,6 +49,8 @@ OVER: Final = CAP + 50
 UNDER: Final = CAP - 1
 SPREAD: Final = 3
 SPREAD_LINES: Final = 4_000  # in all more than the cap, in no file near it
+EXACT_FILES: Final = 5
+EXACT_LINES: Final = CAP // EXACT_FILES  # in all exactly the cap, in no file near it
 SKILL: Final = "demo"
 PARTIAL_EXIT: Final = 3
 INPUT_LINE: Final = "input()\n"
@@ -106,6 +111,16 @@ def test_a_skill_below_the_cap_is_listed_whole_and_complete_for_the_lint_check(
     assert (run.exit_code, run.stderr) == (0, "")
 
 
+def test_a_skill_at_exactly_the_cap_is_listed_whole_and_complete_for_the_lint_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is dropped at the cap, so nothing is said: the cut starts above it."""
+    run = lint_flood(Sandbox.create(tmp_path, monkeypatch), CAP)
+    assert len(lint_findings(run)) == CAP
+    assert run.document["coverage"] == "complete"
+    assert (run.exit_code, run.stderr) == (0, "")
+
+
 def test_the_scan_lists_the_cap_and_is_incomplete_for_that_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,6 +141,47 @@ def test_a_skill_below_the_cap_is_listed_whole_and_complete_for_the_scan(
     assert completeness(run)["is_complete"] is True
     assert completeness(run)["reasons"] == []
     assert (run.exit_code, run.stderr) == (0, "")
+
+
+def exact_cap_files() -> dict[str, FileText]:
+    """The files of a skill whose findings add up to exactly the cap (minor ones, in five files
+    that sort after the skill file and before `scripts/`), no rule at its own limit."""
+    files: dict[str, FileText] = {f"{SKILL}/SKILL.md": skill_text(SKILL)}
+    for index in range(EXACT_FILES):
+        files[f"{SKILL}/references/e{index}.md"] = ENV_LINE * EXACT_LINES
+    return files
+
+
+def test_findings_that_add_up_to_exactly_the_cap_across_files_are_listed_whole_and_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control of the next test and of the cut above: the same files, with nothing after them,
+    are not cut."""
+    box = Sandbox.create(tmp_path, monkeypatch)
+    box.write(exact_cap_files())
+    run = box.run("scan", "skill", SKILL, "--json")
+    assert len(scan_issues(run)) == CAP
+    assert completeness(run)["is_complete"] is True
+    assert completeness(run)["reasons"] == []
+    assert (run.exit_code, run.stderr) == (0, "")
+
+
+def test_a_serious_finding_in_the_file_after_the_cap_was_reached_is_still_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap is reached, not passed, when the last file is read: the scan has not cut anything
+    yet, so it reads on. The one finding more is a serious one, which stays in the listing (the
+    cut drops a minor finding for it), so the verdict is not a pass."""
+    box = Sandbox.create(tmp_path, monkeypatch)
+    box.write(
+        {**exact_cap_files(), f"{SKILL}/scripts/z-run.sh": (DOWNLOAD_LINE.encode(), EXECUTABLE)}
+    )
+    run = box.run("scan", "skill", SKILL, "--json")
+    assert len(scan_issues(run)) == CAP
+    assert "SCAN-EXEC-001" in {as_text(issue["rule_id"]) for issue in scan_issues(run)}
+    assert completeness(run)["reasons"] == ["findings_cap"]
+    assert as_object(run.document["risk_assessment"])["recommendation"] == "DO_NOT_INSTALL"
+    assert run.exit_code == 1
 
 
 def test_a_cut_never_turns_a_verdict_into_a_pass(
