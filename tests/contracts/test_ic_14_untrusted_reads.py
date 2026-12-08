@@ -14,11 +14,14 @@ What is pinned:
   `os.fdopen`, `.load` (which takes a file), `mmap`, `shutil.copyfile` and the like). Listing a
   folder and asking for the kind of a file (`scandir`, `stat`, `lstat`, `readlink`, `realpath`)
   is not a read. What is left over is the allow-list below, one line each with its reason, and
-  it is held to be exactly what is found: a call that is not on it fails the contract and an
-  entry that no call matches is stale and fails too. Each of the four places has a module that
-  imports `core.safeio`, so the check looks at code that does read files;
+  it is held to be exactly what is found. An entry is the file, the call and the text of its
+  arguments, and it allows one call: a call that is not on it fails the contract (a second call
+  with the same text in the same file, or the same call given another argument, is such a call)
+  and an entry that no call matches is stale and fails too. Each of the four places has a module
+  that imports `core.safeio`, so the check looks at code that does read files;
 - the reader of the contract is shown to find what it must, on small pieces of source, and to
-  leave alone what it must;
+  leave alone what it must, and the comparison with the allow-list is shown to let through one
+  call for each entry and nothing else;
 - the dynamic half: a named pipe called SKILL.md, a SKILL.md that is a link to `/dev/zero` and a
   sparse 20 GiB SKILL.md (a file whose length is 20 GiB and whose data is nothing) are each put
   into a skill folder, and `lint check`, `scan skill`, `scan plugin`, `lint stages` and
@@ -32,7 +35,7 @@ import ast
 import json
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -79,13 +82,17 @@ READING_QUALIFIED: Final = frozenset(
     {"shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copyfileobj", "shutil.copytree"}
 )
 
-# The allow-list: a call that reads, where, and why it is not a read of an untrusted file.
-ALLOWED_READS: Final[dict[tuple[str, str], str]] = {
-    ("yakiire/security/textinput.py", "stream.read"): (
+# A read is named by the file it is in, the call and the text of its arguments.
+type ReadKey = tuple[str, str, str]
+
+# The allow-list: a call that reads, where, and why it is not a read of an untrusted file. An entry
+# allows exactly one call: a second one with the same text in the same file is not on the list.
+ALLOWED_READS: Final[dict[ReadKey, str]] = {
+    ("yakiire/security/textinput.py", "stream.read", "min(remaining, READ_CHUNK_BYTES)"): (
         "reads standard input, a stream the user opened, in chunks bounded by --max-chars; it is "
         "not a file of the folder under scan"
     ),
-    ("yakiire/core/skillfmt/frontmatter.py", "YAML(typ='safe', pure=True).load"): (
+    ("yakiire/core/skillfmt/frontmatter.py", "YAML(typ='safe', pure=True).load", "block"): (
         "parses a str that safeio already read and decoded; it is given no path and no stream"
     ),
 }
@@ -102,22 +109,38 @@ def is_reading(call: Call) -> bool:
     )
 
 
-def reading_calls(path: Path) -> tuple[Call, ...]:
-    """The calls of a file that read file content other than through safeio."""
-    return tuple(call for call in calls_in(parse(path)) if is_reading(call))
-
-
-def found_reads() -> dict[tuple[str, str], list[int]]:
-    found: dict[tuple[str, str], list[int]] = {}
-    for path in python_files(*AREAS.values()):
-        for call in reading_calls(path):
-            found.setdefault((relative_name(path), call.text), []).append(call.line)
+def reads_in_tree(name: str, tree: ast.AST) -> dict[ReadKey, list[int]]:
+    """The calls of a tree that read file content other than through safeio, by file `name`, call
+    and arguments, each with the lines it is on."""
+    found: dict[ReadKey, list[int]] = {}
+    for call in calls_in(tree):
+        if is_reading(call):
+            found.setdefault((name, call.text, call.args), []).append(call.line)
     return found
 
 
+def found_reads() -> dict[ReadKey, list[int]]:
+    found: dict[ReadKey, list[int]] = {}
+    for path in python_files(*AREAS.values()):
+        found.update(reads_in_tree(relative_name(path), parse(path)))
+    return found
+
+
+def surplus_reads(
+    found: Mapping[ReadKey, Sequence[int]], allowed: Collection[ReadKey]
+) -> dict[ReadKey, list[int]]:
+    """The reads the allow-list does not cover: every line of a read that is not on it and every
+    line after the first of one that is (an entry allows one call)."""
+    surplus: dict[ReadKey, list[int]] = {}
+    for key, lines in found.items():
+        extra = list(lines[1:]) if key in allowed else list(lines)
+        if extra:
+            surplus[key] = extra
+    return surplus
+
+
 def test_no_file_of_the_four_places_reads_a_file_but_through_safeio() -> None:
-    unexpected = {key: lines for key, lines in found_reads().items() if key not in ALLOWED_READS}
-    assert unexpected == {}
+    assert surplus_reads(found_reads(), ALLOWED_READS) == {}
 
 
 def test_every_entry_of_the_allow_list_is_a_call_that_is_still_there() -> None:
@@ -182,6 +205,55 @@ def test_the_reader_of_the_contract_leaves_alone_a_listing_a_kind_and_a_safeio_r
     source: str,
 ) -> None:
     assert [call for call in calls_in(ast.parse(source)) if is_reading(call)] == []
+
+
+# --- the allow-list holds one call for each entry ------------------------------------------------
+
+LISTED_FILE: Final = "yakiire/x.py"
+LISTED_READ: Final = (LISTED_FILE, "YAML(typ='safe', pure=True).load", "block")
+LISTED_SOURCE: Final = "YAML(typ='safe', pure=True).load(block)\n"
+
+
+def _found(source: str, name: str = LISTED_FILE) -> dict[ReadKey, list[int]]:
+    return reads_in_tree(name, ast.parse(source))
+
+
+def test_a_listed_read_alone_leaves_nothing_over() -> None:
+    assert surplus_reads(_found(LISTED_SOURCE), {LISTED_READ}) == {}
+
+
+def test_a_second_call_with_the_text_of_a_listed_one_is_not_allowed() -> None:
+    source = (
+        "def a(block):\n    return "
+        + LISTED_SOURCE
+        + "\ndef b(block):\n    return "
+        + LISTED_SOURCE
+    )
+    assert surplus_reads(_found(source), {LISTED_READ}) == {LISTED_READ: [5]}
+
+
+def test_a_call_with_the_text_of_a_listed_one_and_another_argument_is_not_allowed() -> None:
+    source = "YAML(typ='safe', pure=True).load(path)\n"
+    other = (LISTED_FILE, LISTED_READ[1], "path")
+    assert surplus_reads(_found(source), {LISTED_READ}) == {other: [1]}
+
+
+def test_a_call_with_the_text_of_a_listed_one_in_another_file_is_not_allowed() -> None:
+    found = _found(LISTED_SOURCE, name="yakiire/y.py")
+    assert surplus_reads(found, {LISTED_READ}) == {("yakiire/y.py", LISTED_READ[1], "block"): [1]}
+
+
+def test_a_read_that_is_not_listed_is_all_surplus() -> None:
+    found = _found("a = open(p)\nb = open(p)\n")
+    assert surplus_reads(found, {LISTED_READ}) == {(LISTED_FILE, "open", "p"): [1, 2]}
+
+
+def test_the_reads_of_a_tree_are_keyed_by_file_call_and_arguments() -> None:
+    found = _found("handle.read(10)\nPath(p).read_text(encoding='utf-8')\nsafe(x)\n")
+    assert found == {
+        (LISTED_FILE, "handle.read", "10"): [1],
+        (LISTED_FILE, "Path(p).read_text", "encoding='utf-8'"): [2],
+    }
 
 
 # --- the three files that must not hang the program ----------------------------------------------

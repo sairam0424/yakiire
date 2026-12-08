@@ -21,13 +21,15 @@ SOURCE_SUFFIX: Final = ".py"
 class Call:
     """One call in a tree: its line, the text of what is called (`os.replace`, `Path(p).open`)
     and, when it is simple, the bare name (`eval`), the method name (`replace`) and the dotted
-    name it is called on (`os`)."""
+    name it is called on (`os`). `args` is the text of the arguments as written, the positional
+    ones and then the keyword ones, joined by a comma (`a, key=b`)."""
 
     line: int
     text: str
     bare: str
     attr: str
     base: str
+    args: str
 
 
 def python_files(*parts: Path) -> tuple[Path, ...]:
@@ -83,7 +85,8 @@ def calls_in(tree: ast.AST) -> tuple[Call, ...]:
         bare = func.id if isinstance(func, ast.Name) else ""
         attr = func.attr if isinstance(func, ast.Attribute) else ""
         base = _dotted(func.value) if isinstance(func, ast.Attribute) else ""
-        found.append(Call(node.lineno, ast.unparse(func), bare, attr, base))
+        arguments = [ast.unparse(argument) for argument in (*node.args, *node.keywords)]
+        found.append(Call(node.lineno, ast.unparse(func), bare, attr, base, ", ".join(arguments)))
     return tuple(sorted(found, key=lambda call: (call.line, call.text)))
 
 

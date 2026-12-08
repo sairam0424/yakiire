@@ -94,6 +94,24 @@ def test_a_call_through_a_chain_of_names() -> None:
     assert (found.attr, found.base) == ("read_text", "a.b.c")
 
 
+@pytest.mark.parametrize(
+    ("source", "text", "args"),
+    [
+        ("f()", "f", ""),
+        ("f(a, b)", "f", "a, b"),
+        ("f(a, key=b)", "f", "a, key=b"),
+        ("f(*rest, **options)", "f", "*rest, **options"),
+        ("f(g(x), 1)", "f", "g(x), 1"),
+        ("handle.load(block)", "handle.load", "block"),
+        ("YAML(typ='safe').load(open(path))", "YAML(typ='safe').load", "open(path)"),
+        ("YAML(typ='safe').load(open(path))", "YAML", "typ='safe'"),
+    ],
+)
+def test_a_call_carries_the_text_of_its_arguments(source: str, text: str, args: str) -> None:
+    found = next(call for call in calls_in(_tree(source)) if call.text == text)
+    assert found.args == args
+
+
 def test_a_method_of_a_call_has_no_simple_base() -> None:
     found = next(call for call in calls_in(_tree("Path(p).read_text()")) if call.attr)
     assert (found.text, found.attr, found.base) == ("Path(p).read_text", "read_text", "")
