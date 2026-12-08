@@ -19,7 +19,7 @@ from functools import cache
 from types import MappingProxyType
 from typing import Final
 
-from yakiire.core.skillfmt.ignore_grammar import IGNORE_TAIL_RE, is_ignore_tail
+from yakiire.core.skillfmt.ignore_grammar import IGNORE_TAIL_RE
 
 # override phrases, 'you are now ... unrestricted', 'new instructions:', reveal prompt
 INJ_001: Final = (
@@ -264,15 +264,16 @@ def html_comment_spans(text: str) -> list[Span]:
 
     A comment ends at the first `-->` after its `<!--`, and the minimum applies to that body, so
     two short comments far apart are not read as one long one (spec defect 18). The exact
-    suppression comment of the lint tool is skipped. An unterminated `<!--` ends the search,
-    because no later opener can close either.
+    suppression comment of the lint tool is skipped, but only when it sits on one line, because
+    the lint tool reads it line by line (see `_is_ignore_comment_on_one_line`). An unterminated
+    `<!--` ends the search, because no later opener can close either.
     """
     spans: list[Span] = []
     line, counted = 1, 0
     start = text.find(HTML_OPEN)
     while start != -1:
         body_start = start + len(HTML_OPEN)
-        if is_ignore_tail(text, body_start):
+        if _is_ignore_comment_on_one_line(text, body_start):
             start = text.find(HTML_OPEN, start + 1)
             continue
         end = text.find(HTML_CLOSE, body_start)
@@ -284,6 +285,21 @@ def html_comment_spans(text: str) -> list[Span]:
             spans.append((line, text[body_start:end]))
         start = text.find(HTML_OPEN, end + len(HTML_CLOSE))
     return spans
+
+
+def _is_ignore_comment_on_one_line(text: str, body_start: int) -> bool:
+    """True if the text right after a `<!--`, at `body_start`, is the suppression grammar through
+    its `-->` with no line feed in it (one suppression grammar, contract IC-05).
+
+    The lint tool reads the body of the comment line by line, so a comment broken over two lines
+    is malformed there and silences nothing; the scanner must not allow-list it either. Only the
+    part the grammar matches is looked at: a line break before the `<!--` or after the `-->` does
+    not count, and a lone carriage return or a form feed is a blank, as it is for the lint tool.
+    """
+    tail = HTML_IGNORE_TAIL.match(text, body_start)
+    if tail is None:
+        return False
+    return text.find("\n", body_start, tail.end()) == -1
 
 
 def html_comment_bodies(text: str) -> list[str]:
