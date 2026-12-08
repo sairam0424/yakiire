@@ -181,3 +181,14 @@ def test_a_missing_local_main_is_not_reported_when_the_remote_main_gave_the_base
     assert resolution.base.source == ORIGIN_MAIN
     assert resolution.missing == ()
     assert resolution.reason == ""
+
+
+@pytest.mark.git
+def test_a_bare_repository_has_a_base_because_only_the_git_data_is_read(tmp_path: Path) -> None:
+    source = merged_branch(tmp_path / "source")
+    bare = tmp_path / "bare.git"
+    git(source, "clone", "-q", "--bare", str(source), str(bare))
+    resolution = resolve_diff_base(bare)
+    assert resolution.base is not None
+    assert resolution.base.source == MAIN
+    assert resolution.base.sha == tip(source, "main")
