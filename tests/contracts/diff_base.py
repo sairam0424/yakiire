@@ -5,12 +5,15 @@ The guards used to name the tag `wave-a-base` instead (the state of the reposito
 were forked). Once `origin/main` was merged into the branch, which the pull request does too, that
 tag counts what `main` changed itself (its Windows CI job, its telemetry fix) as the branch's work.
 
-`resolve_diff_base` therefore picks, in this order, the merge base of HEAD and
+`resolve_diff_base` therefore picks the merge base of HEAD and
 
-1. `origin/main`, when it resolves;
-2. else `main`;
-3. else the tag `wave-a-base`, when it exists;
-4. else there is no base, and the callers skip, printing what was missing.
+1. the nearer of `origin/main` and `main`: of the merge bases of HEAD with each of the two that
+   resolve, the one with the fewer commits between it and HEAD (when one is an ancestor of the
+   other, the descendant); the same commit, or a tie, goes to `origin/main`. The remote ref alone
+   is not trusted: when it is the older of the two (nobody fetched since `main` moved on) it would
+   blame what `main` changed itself on the branch, which `git diff main...HEAD` does not;
+2. else the tag `wave-a-base`, when it exists. The tag is a fallback and never competes with a main;
+3. else there is no base, and the callers skip, printing what was missing.
 
 A candidate that is in the repository but shares no history with HEAD (a shallow clone) is passed
 over like a missing one. After `main` has been merged into the branch the merge base is the tip of
@@ -31,11 +34,13 @@ ORIGIN_MAIN: Final = "origin/main"
 MAIN: Final = "main"
 TAG: Final = "wave-a-base"
 # (the name used in messages, the full reference that is looked up), in the order of preference.
-CANDIDATES: Final = (
+# The two mains compete (the nearer to HEAD wins); the tag is looked at only when neither is a base.
+MAIN_CANDIDATES: Final = (
     (ORIGIN_MAIN, "refs/remotes/origin/main"),
     (MAIN, "refs/heads/main"),
-    (TAG, "refs/tags/wave-a-base"),
 )
+TAG_CANDIDATE: Final = (TAG, "refs/tags/wave-a-base")
+CANDIDATES: Final = (*MAIN_CANDIDATES, TAG_CANDIDATE)
 SHA_LABEL_LENGTH: Final = 12
 NO_BASE: Final = "no diff base"
 SHALLOW_HINT: Final = "this is a shallow or foreign checkout"
@@ -85,8 +90,13 @@ def _merge_base(repo: Path, source: str, ref: str) -> DiffBase | str:
     return DiffBase(source, sha)
 
 
+def _commits_since(repo: Path, base: DiffBase) -> int:
+    """How many commits HEAD has that `base` does not: the fewer, the nearer the base is to HEAD."""
+    return int(git(repo, "rev-list", "--count", f"{base.sha}..HEAD").strip())
+
+
 def resolve_diff_base(repo: Path) -> Resolution:
-    """The diff base of `repo` in the order of the module docstring; no base is not an error."""
+    """The diff base of `repo` as the module docstring says; no base is not an error."""
     if shutil.which("git") is None:
         return Resolution(None, ("git is not installed",))
     try:
@@ -94,9 +104,17 @@ def resolve_diff_base(repo: Path) -> Resolution:
     except GuardError:
         return Resolution(None, (f"{repo} is not a git repository",))
     missing: list[str] = []
-    for source, ref in CANDIDATES:
+    mains: list[DiffBase] = []
+    for source, ref in MAIN_CANDIDATES:
         found = _merge_base(repo, source, ref)
         if isinstance(found, DiffBase):
-            return Resolution(found, tuple(missing))
-        missing.append(found)
-    return Resolution(None, (*missing, SHALLOW_HINT))
+            mains.append(found)
+        elif not mains:  # only what was passed over on the way to the base is worth saying
+            missing.append(found)
+    if mains:
+        nearest = min(mains, key=lambda base: _commits_since(repo, base))
+        return Resolution(nearest, tuple(missing))
+    found = _merge_base(repo, *TAG_CANDIDATE)
+    if isinstance(found, DiffBase):
+        return Resolution(found, tuple(missing))
+    return Resolution(None, (*missing, found, SHALLOW_HINT))
