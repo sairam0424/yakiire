@@ -24,12 +24,40 @@ that equals the name of a module of the first list (so `sys.modules["posix"]` is
 `os.name == "posix"`, which the package does not write and a reviewer would have to allow), and
 `eval` or `exec`.
 
-What a static scan does not see: a name that is computed at run time; code read from a file; and
-library code that starts a process from inside without a module of the lists above being named
-(the CGI handler of `http.server`, the forking servers of `socketserver`, the pagers of `pydoc`,
-the probes of `platform`, third-party packages). The package imports none of them, and a reviewer
-reads every new import of the standard library. The scan reads text and never imports or runs any
-of it.
+What a static scan does not see. It follows names (an import, and a copy of a name by a plain
+assignment) and strings that are the name of a module, and it runs nothing, so it cannot follow a
+value. Every blind spot that is known is named here, so that nobody believes the scan sees it. The
+dynamic part of the contract (test_ic_30_dynamic_audit.py) runs the command line under a hook for
+the audit events that start a process (PEP 578), which does not care how the code reached the
+starter, and covers all of them; it runs the forms marked (*) and shows that this scan misses
+them:
+
+* a starter reached through an object that is looked up by a literal that the scan does not file:
+  `sys.modules["os"].system(...)` (*), `os.__dict__["system"]` (*), `vars(os)["system"]` (*),
+  `globals()["os"]`, `operator.methodcaller("system", ...)(os)` (*), `operator.attrgetter`,
+  `builtins.getattr(os, "system")` (*) (the scan files a bare call of `getattr` only, not
+  `functools.partial(getattr, os, "system")` or `type(os).__getattribute__`), and the walk over
+  `object.__subclasses__()` that finds `subprocess.Popen` without naming the module (*);
+* a module named by a string that is computed or held in a variable: `import_module("o" + "s")`
+  (*), a `ctypes` named in two halves (*), `import_module(name)`;
+* a module rebound by anything but an `import` or a plain `name = name`: unpacking (`a, b = os, 1`
+  (*), `[a] = [os]`), the variable of a `for` loop (*) or of a comprehension, a parameter
+  (`def f(m): m.system(...)`, called as `f(os)`) (*), a default value, a lambda, `:=`, an augmented
+  assignment, a store into an attribute (`holder.m = os`), an item (`table["m"] = os`,
+  `[os][0]`, `{"k": os}["k"]`) or `setattr`, a class attribute, the value that a function returns
+  (`get().system(...)`), and a value that is chosen or wrapped (`os if flag else os`, `os or None`,
+  `cast(object, os)`); the scan follows `import`, `from ... import`, `x = os`, `x: T = os`,
+  `a = b = os` and `(os)`;
+* a name that is computed at run time (`getattr(os, name)`); code that is read from a file or built
+  as text (`eval` and `exec` are filed as a use, the text they run is not read); and a process that
+  library code starts from inside without a module of the lists above being named (the CGI handler
+  of `http.server`, the forking servers of `socketserver`, the pagers of `pydoc`, the probes of
+  `platform`, a third-party package, a C extension). The package imports none of them, and a
+  reviewer reads every new import of the standard library. The hook sees what the interpreter
+  itself starts (`os`, `subprocess`, `pty`, `ctypes`); a C extension that calls the C library
+  directly raises no audit event, and is seen by neither part.
+
+The scan reads text and never imports or runs any of it.
 """
 
 import ast

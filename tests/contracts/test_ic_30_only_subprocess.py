@@ -27,6 +27,11 @@ Plan ambiguity, recorded in the report of this step: the sentence names `claude 
 only, and the adapter starts the program in a second form, `claude --version`, through the same
 call site and the same sandbox, to fill the `claude_version` field of the lint report (S01 4.2).
 The test pins exactly those two forms, so a third one, or a different program, fails it.
+
+The static part reads text, and a scan of text cannot follow every route to a starter (its blind
+spots are named in the docstring of `starters_b.py`). test_ic_30_dynamic_audit.py is the part that
+does not read but watches: the whole command line runs in a child interpreter under a hook for the
+audit events that start a process, with and without a `claude` on PATH.
 """
 
 import ast
