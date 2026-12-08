@@ -1,0 +1,265 @@
+"""The scan of a module for the places that start a process (contract IC-30, static part).
+
+A module starts a process through the standard library in a handful of ways: it imports one of the
+modules made for it (`subprocess`, `pty`, `multiprocessing`, `_posixsubprocess`), it calls one of
+the starters of `os` (`system`, `popen`, `fork`, `exec*`, `spawn*`, `posix_spawn*`), or one of
+the starters of the event loop (`create_subprocess_exec` and `create_subprocess_shell` of
+`asyncio`, `subprocess_exec` and `subprocess_shell` of a loop). Which name the code gives the
+module or the function does not matter, so the scan first reads what each local name was bound to
+(`import os as x`, `from os import system as run`, `x = os`) and then looks at every name and
+every chain of attributes by what it stands for. It also files the ways to reach a starter
+without naming it: a star import of `os` or `asyncio`, a module named by a string (`__import__`,
+`import_module`, `getattr(os, "system")`), and `eval` or `exec`.
+
+What a static scan does not see: a name that is computed at run time, and code read from a file.
+The scan reads text and never imports or runs any of it.
+"""
+
+import ast
+from collections.abc import Mapping, Sequence
+from typing import Final
+
+PROCESS_MODULES: Final = frozenset({"subprocess", "pty", "multiprocessing", "_posixsubprocess"})
+SUBPROCESS_STARTERS: Final = frozenset(
+    {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
+)
+OS_STARTERS: Final = frozenset({"system", "popen", "fork", "forkpty"})
+OS_STARTER_PREFIXES: Final = ("exec", "spawn", "posix_spawn")
+LOOP_STARTERS: Final = frozenset(
+    {"create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell"}
+)
+# modules that must not be imported by a string: the ones above, and the two that hold starters
+STRING_IMPORT_MODULES: Final = PROCESS_MODULES | {"os", "asyncio"}
+IMPORT_BY_NAME: Final = frozenset({"import_module", "__import__"})
+IMPORT_NAME_KEYWORD: Final = "name"  # the parameter of both that takes the module
+RUN_TEXT: Final = frozenset({"eval", "exec", "__import__"})
+STAR_IMPORT_SOURCES: Final = frozenset({"os", "asyncio", "asyncio.subprocess"})
+# a copy of a copy of a module (`b = os`, `c = b`, ...) is followed this far
+MAX_COPY_PASSES: Final = 8
+
+MODULE_LEVEL: Final = "<module>"
+SNIPPET_FILE: Final = "snippet.py"
+
+type Use = tuple[str, str, str]  # file, enclosing function, what
+type Origins = Mapping[str, Sequence[str]]  # local name -> the dotted names it was bound to
+
+
+# --- what a name stands for -------------------------------------------------------------------
+
+
+def chain_of(node: ast.expr) -> tuple[str, tuple[str, ...]] | None:
+    """`a.b.c` as `("a", ("b", "c"))`; None for anything that is not a name and attributes."""
+    attributes: list[str] = []
+    while isinstance(node, ast.Attribute):
+        attributes.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return node.id, tuple(reversed(attributes))
+
+
+def resolve(node: ast.expr, bound: Origins) -> tuple[str, ...]:
+    """The dotted names `node` can stand for: `x.system` is `os.system` where `x` was imported as
+    `os`. A name nothing was bound to stands for itself."""
+    chain = chain_of(node)
+    if chain is None:
+        return ()
+    root, attributes = chain
+    return tuple(".".join((origin, *attributes)) for origin in bound.get(root, (root,)))
+
+
+def starter_name(dotted: str) -> str | None:
+    """What a starter is called (`os.system`, `subprocess.run`, `create_subprocess_exec`), or None
+    when the dotted name is not one."""
+    head, *rest = dotted.split(".")
+    if head == "subprocess" and rest and rest[0] in SUBPROCESS_STARTERS:
+        return f"subprocess.{rest[0]}"
+    if (
+        head == "os"
+        and rest
+        and (rest[0] in OS_STARTERS or rest[0].startswith(OS_STARTER_PREFIXES))
+    ):
+        return f"os.{rest[0]}"
+    last = rest[-1] if rest else head
+    return last if last in LOOP_STARTERS else None
+
+
+def _bound_by(alias: ast.alias) -> tuple[str, str]:
+    """(local name, dotted name): `import a.b as c` gives (`c`, `a.b`), `import a.b` (`a`, `a`)."""
+    if alias.asname:
+        return alias.asname, alias.name
+    top = alias.name.split(".")[0]
+    return top, top
+
+
+def _import_bindings(node: ast.AST) -> list[tuple[str, str]]:
+    """(local name, dotted name) of what an import statement binds."""
+    if isinstance(node, ast.Import):
+        return [_bound_by(alias) for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+        return [(alias.asname or alias.name, f"{node.module}.{alias.name}") for alias in node.names]
+    return []
+
+
+def _copies_of(node: ast.AST) -> list[tuple[str, ast.expr]]:
+    """(variable, value) of `variable = value`, `a = b = value` and `variable: T = value`."""
+    if isinstance(node, ast.Assign):
+        return [(t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
+    if isinstance(node, ast.AnnAssign) and node.value and isinstance(node.target, ast.Name):
+        return [(node.target.id, node.value)]
+    return []
+
+
+def _bind(found: dict[str, list[str]], name: str, origin: str) -> bool:
+    origins = found.setdefault(name, [])
+    if origin in origins:
+        return False
+    origins.append(origin)
+    return True
+
+
+def bindings(tree: ast.Module) -> Origins:
+    """What every local name of the module was bound to, in any scope: by an import, or by a copy
+    of a name that was (`_m = os`). A name bound twice keeps both, so nothing is hidden by a
+    second binding."""
+    found: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        for name, origin in _import_bindings(node):
+            _bind(found, name, origin)
+    copies = [pair for node in ast.walk(tree) for pair in _copies_of(node)]
+    for _ in range(MAX_COPY_PASSES):
+        grew = False
+        for variable, value in copies:
+            for origin in resolve(value, found):
+                grew = _bind(found, variable, origin) or grew
+        if not grew:
+            break
+    return {name: tuple(origins) for name, origins in found.items()}
+
+
+def _module_argument(node: ast.Call) -> ast.expr | None:
+    """The module a call of `import_module` or `__import__` names: the first argument, or the one
+    given as `name=`."""
+    if node.args:
+        return node.args[0]
+    return next((kw.value for kw in node.keywords if kw.arg == IMPORT_NAME_KEYWORD), None)
+
+
+# --- the places that start a process ----------------------------------------------------------
+
+
+class Starters(ast.NodeVisitor):
+    """Every place a module starts a process, or could be made to (see the module)."""
+
+    def __init__(self, file: str, bound: Origins) -> None:
+        self.file = file
+        self.bound = bound
+        self.stack: list[str] = []
+        self.uses: list[Use] = []
+        self.calls: list[Use] = []
+
+    def _where(self) -> str:
+        return self.stack[-1] if self.stack else MODULE_LEVEL
+
+    def _record(self, what: str) -> None:
+        self.uses.append((self.file, self._where(), what))
+
+    def _enter(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+        self.stack.append(node.name)
+        self.generic_visit(node)
+        self.stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._enter(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._enter(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._enter(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.name.split(".")[0] in PROCESS_MODULES:
+                suffix = f" as {alias.asname}" if alias.asname else ""
+                self._record(f"import {alias.name}{suffix}")
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.level != 0 or not node.module:
+            return
+        if node.module.split(".")[0] in PROCESS_MODULES:
+            self._record(f"from {node.module} import {', '.join(a.name for a in node.names)}")
+            return
+        for alias in node.names:
+            star = alias.name == "*" and node.module in STAR_IMPORT_SOURCES
+            if star or starter_name(f"{node.module}.{alias.name}") is not None:
+                self._record(f"from {node.module} import {alias.name}")
+
+    def _starters_of(self, node: ast.expr) -> list[str]:
+        found = (starter_name(dotted) for dotted in resolve(node, self.bound))
+        return [name for name in found if name is not None]
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        for name in self._starters_of(node):
+            self._record(name)
+        self.generic_visit(node)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if not isinstance(node.ctx, ast.Load):
+            return
+        for name in self._starters_of(node):
+            self._record(name)
+        if node.id in RUN_TEXT:
+            self._record(f"a use of {node.id}")
+
+    def visit_Call(self, node: ast.Call) -> None:
+        for name in self._starters_of(node.func):
+            if name.startswith("subprocess."):
+                self.calls.append((self.file, self._where(), name))
+        self._note_import_by_name(node)
+        self._note_getattr(node)
+        self.generic_visit(node)
+
+    def _note_import_by_name(self, node: ast.Call) -> None:
+        chain = chain_of(node.func)
+        if chain is None:
+            return
+        root, attributes = chain
+        if (attributes[-1] if attributes else root) not in IMPORT_BY_NAME:
+            return
+        argument = _module_argument(node)
+        if not isinstance(argument, ast.Constant):
+            return
+        module = argument.value
+        if isinstance(module, str) and module.split(".")[0] in STRING_IMPORT_MODULES:
+            self._record(f"the module {module!r} imported by name")
+
+    def _note_getattr(self, node: ast.Call) -> None:
+        """`getattr(os, "system")` names a starter by a string."""
+        if not (isinstance(node.func, ast.Name) and node.func.id == "getattr"):
+            return
+        if len(node.args) < 2 or not isinstance(node.args[1], ast.Constant):
+            return
+        attribute = node.args[1].value
+        if not isinstance(attribute, str):
+            return
+        for dotted in resolve(node.args[0], self.bound):
+            name = starter_name(f"{dotted}.{attribute}")
+            if name is not None:
+                self._record(name)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if isinstance(node.value, str) and node.value in PROCESS_MODULES:
+            self._record(f"the string {node.value!r}")
+
+
+def collect(file: str, tree: ast.Module) -> Starters:
+    """The places of `tree` (the module `file`) that start a process."""
+    collector = Starters(file, bindings(tree))
+    collector.visit(tree)
+    return collector
+
+
+def uses_in_source(source: str) -> list[Use]:
+    """The uses found in a piece of source text, as if it were the module `snippet.py`."""
+    return collect(SNIPPET_FILE, ast.parse(source)).uses

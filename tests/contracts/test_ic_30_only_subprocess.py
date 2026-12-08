@@ -11,8 +11,9 @@ plugin validate <abs-path> --json` (argv list, `shell=False`, 30 s timeout, temp
 `CLAUDE_CONFIG_DIR`, no `--strict`)").
 
 The static part reads the source of the package (everything except the `telemetry` package, which
-predates wave A and starts the user's own hook once to test it): no module starts a process, by
-any of the usual ways, except one call site, `subprocess.Popen` in `_execute` of
+predates wave A and starts the user's own hook once to test it): no module starts a process,
+whatever name it gives the module or the function (the scan, `starters_b.py`, is tested on its own
+in test_ic_30_starter_scan.py), except one call site, `subprocess.Popen` in `_execute` of
 `core/lint/claude_validate.py`. The allow-list below names that site and what belongs to it, and
 that call must be an argument list with `shell=False` and an explicit environment and folder.
 
@@ -51,23 +52,13 @@ from tests.contracts.helpers_b import (
     relative_source,
     source_files,
 )
+from tests.contracts.starters_b import Starters, Use, collect
 from yakiire.core.lint.claude_validate import VALIDATE_TIMEOUT_S, run_validate
 from yakiire.core.skillfmt.errors import UsageError
 
 LEGACY_PACKAGE: Final = "telemetry/"
 ADAPTER: Final = "core/lint/claude_validate.py"
 CALL_SITE_FUNCTION: Final = "_execute"
-PROCESS_MODULES: Final = frozenset({"subprocess", "pty", "multiprocessing", "_posixsubprocess"})
-SUBPROCESS_STARTERS: Final = frozenset(
-    {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
-)
-OS_STARTERS: Final = frozenset({"system", "popen", "fork", "forkpty"})
-OS_STARTER_PREFIXES: Final = ("exec", "spawn", "posix_spawn")
-LOOP_STARTERS: Final = frozenset(
-    {"create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell"}
-)
-
-type Use = tuple[str, str, str]  # file, enclosing function, what
 
 ALLOWED_USES: Final[frozenset[Use]] = frozenset(
     {
@@ -96,80 +87,12 @@ STAND_IN_TIMEOUT_S: Final = 10.0
 # --- the source ---------------------------------------------------------------------------------
 
 
-class _Starters(ast.NodeVisitor):
-    """Every place a module starts a process, or could be made to: imports of the modules that do,
-    the calls of the operating system and of the event loop, and a string that names one of the
-    modules (what `importlib.import_module("subprocess")` would take)."""
-
-    def __init__(self, file: str) -> None:
-        self.file = file
-        self.stack: list[str] = []
-        self.uses: list[Use] = []
-        self.calls: list[Use] = []
-
-    def _record(self, what: str) -> None:
-        self.uses.append((self.file, self.stack[-1] if self.stack else "<module>", what))
-
-    def _enter(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
-        self.stack.append(node.name)
-        self.generic_visit(node)
-        self.stack.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._enter(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._enter(node)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._enter(node)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            if alias.name.split(".")[0] in PROCESS_MODULES:
-                suffix = f" as {alias.asname}" if alias.asname else ""
-                self._record(f"import {alias.name}{suffix}")
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level == 0 and node.module and node.module.split(".")[0] in PROCESS_MODULES:
-            self._record(f"from {node.module} import {', '.join(a.name for a in node.names)}")
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if isinstance(node.value, ast.Name):
-            owner, attr = node.value.id, node.attr
-            if owner == "subprocess" and attr in SUBPROCESS_STARTERS:
-                self._record(f"subprocess.{attr}")
-            if owner == "os" and (attr in OS_STARTERS or attr.startswith(OS_STARTER_PREFIXES)):
-                self._record(f"os.{attr}")
-        if node.attr in LOOP_STARTERS:
-            self._record(node.attr)
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        func = node.func
-        if (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "subprocess"
-            and func.attr in SUBPROCESS_STARTERS
-        ):
-            where = self.stack[-1] if self.stack else "<module>"
-            self.calls.append((self.file, where, f"subprocess.{func.attr}"))
-        self.generic_visit(node)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and node.value in PROCESS_MODULES:
-            self._record(f"the string {node.value!r}")
-
-
 def wave_a_files() -> Iterator[Path]:
     return (path for path in source_files() if not relative_source(path).startswith(LEGACY_PACKAGE))
 
 
-def starters_of(path: Path) -> _Starters:
-    collector = _Starters(relative_source(path))
-    collector.visit(parse_source(path))
-    return collector
+def starters_of(path: Path) -> Starters:
+    return collect(relative_source(path), parse_source(path))
 
 
 def all_uses() -> list[Use]:
