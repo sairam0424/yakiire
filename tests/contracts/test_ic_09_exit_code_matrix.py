@@ -22,14 +22,10 @@ must say `error: internal error`, there must be no traceback and none of the tex
 exception, nowhere. A typed error at the same seam (a `ConfigError`) is the control: it keeps its
 own message and the exit code of its class, 2 as well.
 
-HELD BACK, NOT GREEN: the clause holds for the three seams of `scan` (`scan skill`, `scan plugin`,
-`scan text`: `security/cli.py` prints `error: internal error (RuntimeError)` and exits 2) and
-does NOT hold for `lint check`, `lint stages` and `scan hash`, or any other command: nothing
-between the command and the interpreter catches a plain exception, so Typer prints a full
-traceback with the text of the exception and the exit code is 1. That is a defect of the lanes
-(`core/lint/cli_lint.py` `_finish` and `cli.py` `main` catch only YakiireError; see the stops of
-the report of this step), not of the test. The full file, red on those three seams, is kept in
-/tmp/yk-int-red/IC-09.py and its plain-exception test joins this file when `main()` maps them.
+This file runs that clause at the three seams of `scan`. It holds for every command, because
+`main()` maps a plain exception to that exit and that line: test_ic_09_internal_error.py runs it
+at all six seams (`lint check`, `lint stages` and `scan hash` too), with the control cases and with
+`main()` itself. That pointer is pinned in test_ic_09_docstring_pointers.py.
 """
 
 import importlib
