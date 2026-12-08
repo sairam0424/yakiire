@@ -11,9 +11,13 @@ walked)". The lead pinned the exact reading, and so does this file:
 
 * `SKILL.md`, `.mcp.json` (and `mcp.json`), `__pycache__` and the code extension `.py` are matched
   case-folded, so `skill.md`, `Skill.md`, `.MCP.JSON`, `__PYCACHE__` and `RUN.PY` are what their
-  lower-case spellings are, in both commands.
+  lower-case spellings are, in both commands (the scanner folds the Markdown extension `.md` the
+  same way).
 * `.git` is skipped by its exact name: what is below a folder `.git` is not looked at for an MCP
   configuration and holds no skills, while a folder `.GIT` is walked like any other.
+* what the scanner reports is never laxer than what it skips ("only ever stricter"): SCAN-AST-006
+  names a `.git` folder in any case as left over, and so the system files `.DS_Store` and
+  `Thumbs.db` in any case.
 
 Each spelling is built in a tree of its own (one test, one `tmp_path`), because on a
 case-insensitive disk two spellings of a name cannot sit side by side.
@@ -43,6 +47,8 @@ MCP_LINT_RULE: Final = "SK-SEC-001"
 MCP_SCAN_RULE: Final = "SCAN-AST-001"
 LOAD_TIME_COMMAND: Final = "# Demo\n!`echo hi`\n"
 EVAL_SOURCE: Final = "import sys\neval(sys.argv[1])\n"
+# text for the scanner to read, written to a file and never run: `eval` of a literal is no finding
+LITERAL_EVAL: Final = "eval('1+1')\n"
 SKILL_SPELLINGS: Final = ("SKILL.md", "skill.md", "Skill.md", "SKILL.MD")
 MCP_SPELLINGS: Final = (
     ".mcp.json",
@@ -53,6 +59,13 @@ MCP_SPELLINGS: Final = (
 )
 PYCACHE_SPELLINGS: Final = ("__pycache__", "__PYCACHE__", "__Pycache__")
 PY_SPELLINGS: Final = ("run.py", "RUN.PY", "Run.Py")
+MARKDOWN_NAMES: Final = (
+    ("notes.md", True),
+    ("NOTES.MD", True),
+    ("Notes.Md", True),
+    ("notes.txt", False),
+)
+LONG_COMMENT: Final = "<!-- " + "a" * 400 + " -->\n"
 
 
 def lint_skill(box: Sandbox, *select: str) -> CliRun:
@@ -170,6 +183,32 @@ def test_the_walk_of_the_lint_check_skips_dot_git_by_its_exact_name(
     assert "repo/skills/real" in lint_skill_paths(run)
 
 
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        (".git/config", ".git/"),
+        (".GIT/config", ".GIT/"),
+        (".Git/config", ".Git/"),
+        (".DS_Store", ".DS_Store"),
+        (".ds_store", ".ds_store"),
+        ("THUMBS.DB", "THUMBS.DB"),
+    ],
+)
+def test_the_scanner_reports_a_left_over_repository_or_system_file_in_every_case(
+    path: str, shown: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is skipped is matched by the exact name; what is reported is never laxer (the plan's
+    "only ever stricter"): SCAN-AST-006 names a `.git` folder and the files of a system, whatever
+    the case of the name, as it is spelled on the disk."""
+    box = Sandbox.create(tmp_path, monkeypatch)
+    box.write({f"{SKILL}/SKILL.md": skill_text(SKILL), f"{SKILL}/{path}": "x\n"})
+    run = scan_skill(box)
+    assert [(issue["rule_id"], issue["file"]) for issue in scan_issues(run)] == [
+        ("SCAN-AST-006", shown)
+    ]
+    assert run.exit_code == 0
+
+
 # --- __pycache__ ------------------------------------------------------------------------------
 
 
@@ -228,6 +267,31 @@ def test_a_code_extension_is_one_in_every_case_for_the_scanner(
     )
     assert issue["executable"] is True
     assert as_object(run.document["features"])["has_scripts"] is True
+
+
+@pytest.mark.parametrize("name", PY_SPELLINGS)
+def test_a_code_file_in_every_case_is_read_with_the_syntax_tree_and_a_literal_is_no_finding(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S12 5.2 step 7: a `.py` file is read with the syntax tree, where `eval` of a literal is no
+    finding; a file that is not one is read with the text form of the rule, which flags the call. A
+    spelling of the extension that is not folded would be read the second way and be flagged."""
+    box = Sandbox.create(tmp_path, monkeypatch)
+    box.write({f"{SKILL}/SKILL.md": skill_text(SKILL), f"{SKILL}/scripts/{name}": LITERAL_EVAL})
+    run = scan_skill(box)
+    assert scan_issues(run) == []
+    assert as_object(run.document["features"])["has_scripts"] is True
+
+
+@pytest.mark.parametrize(("name", "is_markdown"), MARKDOWN_NAMES)
+def test_the_markdown_extension_is_one_in_every_case_for_the_scanner(
+    name: str, is_markdown: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """INJ-003 (a long HTML comment) is a rule of Markdown files; a file is one when its name ends
+    in `.md` in any letter case, the way `SKILL.md` is the skill file in any case."""
+    box = Sandbox.create(tmp_path, monkeypatch)
+    box.write({f"{SKILL}/SKILL.md": skill_text(SKILL), f"{SKILL}/references/{name}": LONG_COMMENT})
+    assert ("SCAN-INJ-003" in scan_rule_ids(scan_skill(box))) is is_markdown
 
 
 def test_the_same_text_in_a_file_that_is_no_code_is_not_a_finding(
