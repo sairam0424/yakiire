@@ -3,6 +3,8 @@
 One `HostileCase` for each tree of the plan's list HT-01 to HT-27 (HT-18 is a time budget, which
 the command line does not take: test_hostile_matrix runs it on the library). A case holds the
 function that builds the tree, what the spec fixes for it (`Expect`) and how the matrix runs it.
+`CASES` is the table of rows below with one rule applied to all of them: a scan of a folder that
+can be listed never ends in exit 2 (only the unreadable files of IC-14 may), see `_readable_tree`.
 `Built` is what a build gives back: the folder the commands are pointed at, the markers a planted
 program would write, files the tree must not make anyone read (`decoys`) and the text they hold
 (`canaries`), names that carry control characters, a reason to skip, and a cleanup.
@@ -16,7 +18,7 @@ import json
 import os
 import shlex
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -471,6 +473,7 @@ def build_newlines_tree(root: Path, size: int) -> Path:
 # --- the table --------------------------------------------------------------------------------
 
 LINT_ERROR: Final = frozenset({1})
+USAGE_ERROR: Final = 2
 
 
 def _lint_reason(rule: str, reason: str) -> Expect:
@@ -504,7 +507,7 @@ _FLOOD: Final = Expect(
     scan_reasons=("findings_cap",),
 )
 
-CASES: Final[tuple[HostileCase, ...]] = (
+_ROWS: Final[tuple[HostileCase, ...]] = (
     HostileCase("HT-01", "a named pipe called SKILL.md", _ht_01, IC14),
     HostileCase("HT-02a", "SKILL.md is a link to /dev/zero", _ht_02a, IC14),
     HostileCase("HT-02b", "SKILL.md is a link to a file outside the root", _ht_02b, IC14),
@@ -606,6 +609,23 @@ CASES: Final[tuple[HostileCase, ...]] = (
     ),
     HostileCase("HT-27", "a hard link", _ht_27),
 )
+
+
+def _readable_tree(case: HostileCase) -> HostileCase:
+    """`case` where a scan of its tree never ends in exit 2: that exit is for a path that cannot be
+    scanned, a bad path or an internal error (D-S12-28), none of which a folder that can be listed
+    is. A tree whose files cannot be read (IC-14) may still end in 2, as the contract says."""
+    if case.expect.finding_or_usage:
+        return case
+    expect = replace(
+        case.expect,
+        scan_exits=case.expect.scan_exits - {USAGE_ERROR},
+        plugin_exits=case.expect.plugin_exits - {USAGE_ERROR},
+    )
+    return replace(case, expect=expect)
+
+
+CASES: Final[tuple[HostileCase, ...]] = tuple(_readable_tree(case) for case in _ROWS)
 
 
 def case_by_id(case_id: str) -> HostileCase:

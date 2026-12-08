@@ -31,6 +31,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -380,7 +381,9 @@ def test_ht_27_the_hard_linked_file_is_the_same_file_twice(tmp_path: Path) -> No
 # --- what the spec fixes for each tree ------------------------------------------------------------
 
 ONE = frozenset({1})
-UNREADABLE = Expect(finding_or_usage=True, within_seconds=10.0)
+NO_USAGE_ERROR = frozenset({0, 1, 3})  # a folder that can be listed never ends a scan in 2
+READABLE = Expect(scan_exits=NO_USAGE_ERROR, plugin_exits=NO_USAGE_ERROR)
+UNREADABLE = Expect(finding_or_usage=True, within_seconds=10.0)  # IC-14: "a finding or exit 2"
 BINARIES = (
     ("SCAN-AST-002", "assets/a.zip"),
     ("SCAN-AST-002", "assets/a.gz"),
@@ -393,7 +396,7 @@ BINARIES = (
 
 
 def lint_reason(rule: str, reason: str) -> Expect:
-    return Expect(lint_exits=ONE, lint_reasons=((rule, reason),))
+    return replace(READABLE, lint_exits=ONE, lint_reasons=((rule, reason),))
 
 
 PINNED: dict[str, Expect] = {
@@ -409,7 +412,8 @@ PINNED: dict[str, Expect] = {
     "HT-08b": lint_reason("SK-LAY-002", "nul_byte"),
     "HT-09a": lint_reason("SK-FM-001", "bom"),
     "HT-09b": lint_reason("SK-FM-001", "leading_blank_line"),
-    "HT-10": Expect(
+    "HT-10": replace(
+        READABLE,
         lint_exits=ONE,
         lint_reasons=(
             ("SK-LAY-003", "loop"),
@@ -418,26 +422,34 @@ PINNED: dict[str, Expect] = {
         ),
         scan_rules=frozenset({"SCAN-AST-003"}),
     ),
-    "HT-12": Expect(scan_exits=frozenset({3}), incomplete_scan=True, hash_refused=True),
-    "HT-13": Expect(
+    "HT-12": replace(READABLE, scan_exits=frozenset({3}), incomplete_scan=True, hash_refused=True),
+    "HT-13": replace(
+        READABLE,
         shows=(
             "dem\\x1b[2J\\x1b]0;pwned\\x07\\r\\n\\u202eo",
             "odd\\x1b[31mkey\\u202e",
             "ref\\x1b[2J\\u202e.md",
-        )
+        ),
     ),
-    "HT-19": Expect(scan_exits=frozenset({1, 3}), scan_files=BINARIES, incomplete_scan=True),
-    "HT-22": Expect(lint_reasons=(("SK-REF-001", "outside_root"),)),
-    "HT-23": Expect(forged_prefix="ZZ-FORGED"),
-    "HT-24": Expect(scan_rules=frozenset({"SCAN-INJ-001"})),
-    "HT-25": Expect(
+    "HT-19": replace(
+        READABLE,
+        scan_exits=frozenset({1, 3}),
+        scan_files=BINARIES,
+        incomplete_scan=True,
+    ),
+    "HT-22": replace(READABLE, lint_reasons=(("SK-REF-001", "outside_root"),)),
+    "HT-23": replace(READABLE, forged_prefix="ZZ-FORGED"),
+    "HT-24": replace(READABLE, scan_rules=frozenset({"SCAN-INJ-001"})),
+    "HT-25": replace(
+        READABLE,
         lint_exits=frozenset({1, 3}),
         scan_exits=frozenset({1, 3}),
         incomplete_scan=True,
         lint_coverage="partial",
         scan_reasons=("findings_cap",),
     ),
-    "HT-26": Expect(
+    "HT-26": replace(
+        READABLE,
         lint_absent=frozenset({"SK-SEC-001"}),
         scan_absent=frozenset({"SCAN-AST-001"}),
         scan_counts=(("SCAN-AST-006", 1),),
@@ -450,6 +462,6 @@ PLUGIN_CASES = frozenset({"HT-15", "HT-15-inside", "HT-21a", "HT-21b", "HT-22", 
 def test_a_case_expects_what_the_spec_fixes_for_its_tree_and_nothing_more(
     case: HostileCase,
 ) -> None:
-    assert case.expect == PINNED.get(case.case_id, Expect())
+    assert case.expect == PINNED.get(case.case_id, READABLE)
     assert case.plugin == (case.case_id in PLUGIN_CASES)
     assert case.inside == (case.case_id == "HT-15-inside")

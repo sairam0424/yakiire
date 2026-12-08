@@ -9,8 +9,9 @@ console script; both end the child after 30 s (`TimeoutExpired`, a failure) and 
 `snapshot` lists every entry below a folder with what `lstat` says of it (mode, size, mtime, link
 target) without opening anything, so a file that was created, rewritten, chmod-ed or re-linked
 shows in `changed_paths`. `judge` says what a run must show: the exit code is one of the protocol,
-no traceback and no raw control or bidi character (IC-11) on either stream, nothing printed that a
-file outside the folder held, no forged line, and the statements the spec makes about that tree
+no traceback and no raw control or bidi character (IC-11) on either stream, no `error: internal
+error` line on stderr (a crash that exits in 2 is not a refusal), nothing printed that a file
+outside the folder held, no forged line, and the statements the spec makes about that tree
 (`Expect`): the exit codes and the rules of the report, completeness and its reasons, the coverage
 of the lint check, the refused hash, a finding or a usage error, a time bound.
 """
@@ -34,6 +35,7 @@ TRACEBACK_MARK: Final = "Traceback (most recent call last)"
 TERMINAL_COLUMNS: Final = "200"
 DO_NOT_INSTALL: Final = "DO_NOT_INSTALL"
 CONSOLE_SCRIPT: Final = "yakiire"
+INTERNAL_ERROR_LINE: Final = re.compile(r"^error: internal error", re.MULTILINE)
 _FORBIDDEN: Final = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]"
 )
@@ -202,6 +204,7 @@ class Expect:
 
     lint_exits: frozenset[int] = ALLOWED_EXITS
     scan_exits: frozenset[int] = ALLOWED_EXITS
+    plugin_exits: frozenset[int] = ALLOWED_EXITS
     lint_rules: frozenset[str] = frozenset()
     lint_reasons: tuple[tuple[str, str], ...] = ()
     lint_absent: frozenset[str] = frozenset()
@@ -237,6 +240,7 @@ def judge(command: str, run: TimedRun, expect: Expect, canaries: Sequence[str] =
     """Everything wrong with `run` of `command` (`lint-text`, `lint-json`, `scan-text`,
     `scan-json`, `hash` or `plugin`), in words; empty when it is right."""
     problems = output_problems(run, _allowed(command, expect))
+    problems += _crashed(run)
     problems += [
         f"the output holds {canary!r}, which a file outside the folder held"
         for canary in canaries
@@ -258,7 +262,18 @@ def _allowed(command: str, expect: Expect) -> frozenset[int]:
         return expect.lint_exits
     if command.startswith("scan"):
         return expect.scan_exits
+    if command == "plugin":
+        return expect.plugin_exits
     return ALLOWED_EXITS
+
+
+def _crashed(run: TimedRun) -> list[str]:
+    """A command that says `error: internal error` on stderr crashed on the tree. The protocol
+    lets it end in 2 and keeps the traceback off the screen (IC-09), so the exit code and the
+    absence of a traceback cannot tell a crash from a refusal: the line does."""
+    if INTERNAL_ERROR_LINE.search(run.stderr) is None:
+        return []
+    return ["stderr reports an internal error: the command crashed on this tree"]
 
 
 def _forged(run: TimedRun, prefix: str | None) -> list[str]:
