@@ -15,6 +15,10 @@ neighbouring case of S12 6.5 and is `unreadable_member`: it is not read either. 
 words that were put into the file are no finding, the folder hash is the one of the tree before the
 change, and the files that did not change are scanned as usual (so the gap is the one file's).
 
+The other neighbour is a tree whose hash is refused (a file over the size that the hash reads):
+there are no hashed bytes to be bound to, so no file can be said to have changed; the files are
+read as they are and the report says `hash_refused`.
+
 The override phrase that the hook writes is joined from parts at run time.
 """
 
@@ -36,13 +40,14 @@ from tests.contracts.helpers_b import (
     scan_issues,
     skill_text,
 )
-from yakiire.core.folderhash import skill_sha256
+from yakiire.core.folderhash import MAX_FILE_BYTES, skill_sha256
 from yakiire.security import scanner
 from yakiire.security.tree import TreeHash, hash_tree
 
 SKILL: Final = "demo"
 CHANGED_FILE: Final = "references/a.md"
 UNTOUCHED_FILE: Final = "references/b.md"
+OVERSIZE_FILE: Final = "references/big.dat"  # a sparse file, so it costs no disk
 PARTIAL_EXIT: Final = 3
 OVERRIDE_RULE: Final = "SCAN-INJ-001"
 GAP_RULE: Final = "SCAN-AST-004"
@@ -199,3 +204,26 @@ def test_the_files_that_did_not_change_are_still_scanned(
     run = box.run("scan", "skill", SKILL, "--json")
     totals = completeness(run)
     assert (as_int(totals["scanned_files"]), as_int(totals["total_files"])) == (2, 3)
+
+
+def test_a_tree_whose_hash_is_refused_has_no_hashed_bytes_and_no_file_is_called_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The neighbour of the rewrites: when the hash is refused (here by a file over the size that
+    the hash reads) no bytes were hashed, so none can have changed. The files are read as they
+    are, the folder hash is none, and the report says `hash_refused`, not `changed_during_scan`."""
+    box = Sandbox.create(tmp_path, monkeypatch)
+    root = build(box)
+    with (root / OVERSIZE_FILE).open("wb") as handle:
+        handle.truncate(MAX_FILE_BYTES + 1)
+    run = box.run("scan", "skill", SKILL, "--json")
+    target = as_object(run.document["target"])
+    assert (target["folder_hash"], target["hash_refusal"]) == (None, "file_too_large")
+    reasons = completeness(run)["reasons"]
+    assert isinstance(reasons, list)
+    assert "hash_refused" in reasons
+    assert "changed_during_scan" not in reasons
+    assert "changed_during_scan" not in {note for _, _, note in gaps(run)}
+    assert (UNTOUCHED_FILE, OVERRIDE_RULE) in [
+        (issue["file"], issue["rule_id"]) for issue in scan_issues(run)
+    ]
