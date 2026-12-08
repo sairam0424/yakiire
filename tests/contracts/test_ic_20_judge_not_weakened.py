@@ -48,6 +48,7 @@ import pytest
 from tests.contracts.diff_base import CANDIDATES, TAG, DiffBase, resolve_diff_base
 from tests.contracts.diff_base_repos import A_TEST, README, WORKFLOW, merged_branch
 from tests.contracts.guards_b import commit_all
+from tests.contracts.need_base import need_base
 from tests.support.paths import REPO_ROOT
 
 GUARDED: Final = ("tests", ".github")
@@ -235,10 +236,7 @@ def test_the_instrument_finds_a_file_that_overrides_the_tool_tables(repo: Path) 
 
 @pytest.fixture
 def base() -> DiffBase:
-    resolution = resolve_diff_base(REPO_ROOT)
-    if resolution.base is None:
-        pytest.skip(resolution.reason)
-    return resolution.base
+    return need_base(REPO_ROOT)
 
 
 def test_no_test_and_no_workflow_was_deleted_or_modified(base: DiffBase) -> None:

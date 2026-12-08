@@ -105,3 +105,13 @@ def merged_branch(path: Path) -> Path:
     put(repo, LANE_FILES)
     commit_all(repo, "lanes")
     return repo
+
+
+def tag_only_branch(path: Path) -> Path:
+    """`merged_branch` after `origin/main` was dropped and `main` renamed, so that only the tag
+    `wave-a-base` (an annotated one) is left to be the base."""
+    repo = merged_branch(path)
+    git(repo, "update-ref", "-d", REMOTE_MAIN_REF)
+    git(repo, "branch", "-m", "main", "trunk")
+    git(repo, "tag", "-f", "-a", "-m", "the base of the wave", TAG, f"{TAG}~0")
+    return repo

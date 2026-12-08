@@ -65,6 +65,7 @@ from tests.contracts.guards_b import (
     unavailable,
     unexpected_changes,
 )
+from tests.contracts.need_base import need_base, need_main_base
 from tests.support.paths import REPO_ROOT
 
 # --- the detectors, on a repository made for the test -------------------------------------------
@@ -381,22 +382,6 @@ def test_changes_are_listed_with_their_status_in_path_order(tmp_path: Path) -> N
 # --- the guards, on this repository -------------------------------------------------------------
 
 
-def need_base() -> DiffBase:
-    """The diff base of this checkout, or a skip that says what was missing."""
-    resolution = resolve_diff_base(REPO_ROOT)
-    if resolution.base is None:
-        pytest.skip(resolution.reason)
-    return resolution.base
-
-
-def need_main_base() -> DiffBase:
-    """The diff base when it is `main`, which is what A2 to A4 are written against."""
-    base = need_base()
-    if not base.is_main:
-        pytest.skip(f"A2 to A4 are read against main, and the diff base is {base.label}")
-    return base
-
-
 def allowed_modifications(base: DiffBase) -> frozenset[str]:
     """The files besides the judge's folders that may be modified since `base`: the A2 list of the
     plan against main, the five lane stubs and the four docs against the tag."""
@@ -410,7 +395,7 @@ def protected_paths(base: DiffBase) -> tuple[str, ...]:
 
 
 def test_no_test_or_workflow_file_was_deleted_or_modified_since_the_base() -> None:
-    base = need_base()
+    base = need_base(REPO_ROOT)
     found = [
         change
         for change in unexpected_changes(REPO_ROOT, base.sha, allowed_modifications(base))
@@ -420,34 +405,34 @@ def test_no_test_or_workflow_file_was_deleted_or_modified_since_the_base() -> No
 
 
 def test_only_the_allowed_files_were_modified_since_the_base() -> None:
-    base = need_base()
+    base = need_base(REPO_ROOT)
     found = unexpected_changes(REPO_ROOT, base.sha, allowed_modifications(base))
     assert found == (), f"A2: modified since the diff base {base.label}"
 
 
 def test_the_protected_files_are_untouched_since_the_base() -> None:
-    base = need_base()
+    base = need_base(REPO_ROOT)
     found = protected_changes(REPO_ROOT, base.sha, protected_paths(base))
     assert found == (), f"A3: changed since the diff base {base.label}"
 
 
 def test_pyproject_is_what_the_base_has_but_for_the_two_requirement_lines() -> None:
-    base = need_base()
+    base = need_base(REPO_ROOT)
     assert pyproject_problems(REPO_ROOT, base.sha) == (), f"A4: since the diff base {base.label}"
 
 
 def test_the_a2_list_of_the_plan_holds_against_main() -> None:
-    base = need_main_base()
+    base = need_main_base(REPO_ROOT)
     assert unexpected_changes(REPO_ROOT, base.sha, A2_ALLOWED_VS_MAIN) == ()
 
 
 def test_the_protected_files_are_untouched_since_main() -> None:
-    base = need_main_base()
+    base = need_main_base(REPO_ROOT)
     assert protected_changes(REPO_ROOT, base.sha, A3_PATHS) == ()
 
 
 def test_pyproject_gained_only_the_two_requirement_lines_since_main() -> None:
-    base = need_main_base()
+    base = need_main_base(REPO_ROOT)
     assert pyproject_problems(REPO_ROOT, base.sha, allowed=EXPECTED_DEPENDENCIES_ADDED) == ()
 
 

@@ -31,6 +31,7 @@ import pytest
 from tests.contracts.diff_base import (
     CANDIDATES,
     MAIN,
+    NO_BASE,
     ORIGIN_MAIN,
     SHA_LABEL_LENGTH,
     TAG,
@@ -47,9 +48,11 @@ from tests.contracts.diff_base_repos import (
     WORKFLOW,
     merged_branch,
     put,
+    tag_only_branch,
     tip,
 )
 from tests.contracts.guards_b import changes, commit_all, git, init_repo
+from tests.contracts.need_base import need_base, need_main_base
 
 
 def paths_since(repo: Path, base: DiffBase) -> set[str]:
@@ -112,10 +115,7 @@ def test_the_local_main_is_used_when_there_is_no_remote_main(tmp_path: Path) -> 
 def test_the_tag_is_used_when_neither_main_is_there_and_an_annotated_tag_is_peeled(
     tmp_path: Path,
 ) -> None:
-    repo = merged_branch(tmp_path / "repo")
-    git(repo, "update-ref", "-d", REMOTE_MAIN_REF)
-    git(repo, "branch", "-m", "main", "trunk")
-    git(repo, "tag", "-f", "-a", "-m", "the base", TAG, f"{TAG}~0")
+    repo = tag_only_branch(tmp_path / "repo")
     resolution = resolve_diff_base(repo)
     assert resolution.base is not None
     assert resolution.base.source == TAG
@@ -125,6 +125,27 @@ def test_the_tag_is_used_when_neither_main_is_there_and_an_annotated_tag_is_peel
         f"{ORIGIN_MAIN} is not in this repository",
         f"{MAIN} is not in this repository",
     )
+    assert resolution.reason == (
+        f"{ORIGIN_MAIN} is not in this repository; {MAIN} is not in this repository"
+    )
+
+
+def test_a_base_found_at_once_has_nothing_to_explain(tmp_path: Path) -> None:
+    resolution = resolve_diff_base(merged_branch(tmp_path / "repo"))
+    assert resolution.base is not None
+    assert resolution.missing == ()
+    assert resolution.reason == ""
+
+
+def test_a_base_found_after_a_passed_over_candidate_says_what_was_passed_over(
+    tmp_path: Path,
+) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    git(repo, "update-ref", "-d", REMOTE_MAIN_REF)
+    resolution = resolve_diff_base(repo)
+    assert resolution.base is not None
+    assert resolution.reason == f"{ORIGIN_MAIN} is not in this repository"
+    assert NO_BASE not in resolution.reason
 
 
 def test_a_repository_with_none_of_the_three_has_no_base_and_says_what_was_missing(
@@ -220,15 +241,40 @@ def test_the_base_is_where_the_branch_left_main_when_main_moved_on_without_a_mer
 
 
 def test_the_base_says_which_candidate_it_came_from() -> None:
-    from_the_remote = DiffBase(ORIGIN_MAIN, SOME_SHA)
-    assert from_the_remote.label == f"{ORIGIN_MAIN} (merge base {SOME_SHA[:SHA_LABEL_LENGTH]})"
-    assert len(SOME_SHA) > SHA_LABEL_LENGTH
-    assert SOME_SHA[SHA_LABEL_LENGTH:] not in from_the_remote.label
-    assert DiffBase(MAIN, SOME_SHA).label.startswith(MAIN)
-    assert DiffBase(TAG, SOME_SHA).label.startswith(TAG)
+    assert DiffBase(ORIGIN_MAIN, SOME_SHA).label == "origin/main (merge base 0123456789ab)"
+    assert DiffBase(MAIN, SOME_SHA).label == "main (merge base 0123456789ab)"
+    assert DiffBase(TAG, SOME_SHA).label == "wave-a-base (merge base 0123456789ab)"
+    assert len("0123456789ab") == SHA_LABEL_LENGTH
 
 
 def test_only_the_tag_is_not_a_main_base() -> None:
     assert DiffBase(ORIGIN_MAIN, SOME_SHA).is_main is True
     assert DiffBase(MAIN, SOME_SHA).is_main is True
     assert DiffBase(TAG, SOME_SHA).is_main is False
+
+
+def test_a_checkout_without_a_base_is_skipped_and_the_reason_is_printed(tmp_path: Path) -> None:
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        need_base(tmp_path)
+    assert "no diff base" in str(skipped.value)
+    assert "is not a git repository" in str(skipped.value)
+
+
+def test_a_checkout_with_a_base_is_not_skipped(tmp_path: Path) -> None:
+    base = need_base(merged_branch(tmp_path / "repo"))
+    assert base.source == ORIGIN_MAIN
+
+
+def test_the_readings_written_against_main_are_skipped_when_only_the_tag_is_there(
+    tmp_path: Path,
+) -> None:
+    repo = tag_only_branch(tmp_path / "repo")
+    assert need_base(repo).source == TAG
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        need_main_base(repo)
+    assert "read against main" in str(skipped.value)
+    assert TAG in str(skipped.value)
+
+
+def test_the_readings_written_against_main_run_when_main_is_the_base(tmp_path: Path) -> None:
+    assert need_main_base(merged_branch(tmp_path / "repo")).source == ORIGIN_MAIN
