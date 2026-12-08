@@ -19,7 +19,6 @@ times" is exclusive.
 import ast
 import gc
 import re
-import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +33,7 @@ from tests.contracts.ratio_b import (
     SLOW_RUN_S,
     SMALL_SIZE,
     SPEC_LIMIT_S,
+    Clock,
     RegexTarget,
     Timer,
     Work,
@@ -194,14 +194,21 @@ def test_best_of_runs_the_work_as_often_as_asked_on_the_text_given() -> None:
     assert seen == ["abc"] * 4
 
 
+def run_clock(origin: float, *durations: float) -> Clock:
+    """A clock for `best_of`: it is read twice for each run, at the start and at the end, and the
+    runs follow each other, the n-th one `durations[n]` long. The durations are binary fractions,
+    so every difference is exact and nothing here waits for a real clock."""
+    stamps: list[float] = []
+    now = origin
+    for duration in durations:
+        stamps += [now, now + duration]
+        now += duration
+    return iter(stamps).__next__
+
+
 def test_best_of_is_the_shortest_run_not_the_sum_or_the_last() -> None:
-    delays = iter([0.03, 0.0, 0.03])
-
-    def work(text: str) -> object:
-        time.sleep(next(delays))
-        return None
-
-    assert best_of(3, work, "x") < 0.02
+    clock = run_clock(2.0, 0.125, 0.0625, 0.1875)
+    assert best_of(3, lambda text: None, "x", clock=clock) == 0.0625
 
 
 def test_the_collector_is_off_while_the_work_runs_and_back_on_after() -> None:
@@ -297,11 +304,56 @@ def test_a_run_that_is_not_noise_ends_the_timing() -> None:
 
     def work(text: str) -> object:
         calls.append(text)
-        time.sleep(SLOW_RUN_S)
         return None
 
-    assert best_of(5, work, "x") >= SLOW_RUN_S
-    assert len(calls) == 1
+    clock = run_clock(0.0, *[SLOW_RUN_S] * 5)
+    assert best_of(5, work, "x", clock=clock) == SLOW_RUN_S
+    assert calls == ["x"]
+
+
+def test_a_run_just_under_the_slow_limit_is_noise_and_the_timing_goes_on() -> None:
+    calls: list[str] = []
+
+    def work(text: str) -> object:
+        calls.append(text)
+        return None
+
+    clock = run_clock(0.0, *[0.125] * 5)
+    assert best_of(5, work, "x", clock=clock) == 0.125
+    assert len(calls) == 5
+
+
+def test_the_slow_limit_is_two_tenths_of_a_second() -> None:
+    assert SLOW_RUN_S == 0.2
+    short: list[str] = []
+    long: list[str] = []
+
+    def short_work(text: str) -> object:
+        short.append(text)
+        return None
+
+    def long_work(text: str) -> object:
+        long.append(text)
+        return None
+
+    just_under = run_clock(0.0, *[0.1875] * 5)
+    assert best_of(5, short_work, "x", clock=just_under) == 0.1875
+    assert len(short) == 5
+    at_the_limit = run_clock(0.0, *[0.2] * 5)
+    assert best_of(5, long_work, "x", clock=at_the_limit) == 0.2
+    assert len(long) == 1
+
+
+def test_a_slow_run_after_short_ones_ends_the_timing_and_the_shortest_run_stays() -> None:
+    calls: list[str] = []
+
+    def work(text: str) -> object:
+        calls.append(text)
+        return None
+
+    clock = run_clock(0.0, 0.125, 0.25, 0.0625)
+    assert best_of(5, work, "x", clock=clock) == 0.125
+    assert len(calls) == 2
 
 
 def test_a_run_at_the_spec_limit_at_the_small_size_is_blamed_at_once_and_ends_the_pattern() -> None:

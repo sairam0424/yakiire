@@ -55,6 +55,7 @@ BLAME_AT_ONCE_S: Final = (
 MEASURES_TO_BLAME: Final = 2  # a pattern is blamed only when two measures in a row blame it
 
 type Work = Callable[[str], object]
+type Clock = Callable[[], float]
 
 ANCHOR_OFFSET: Final = 1  # where a call that passes a start offset starts: a few columns in
 DEFAULT_METHOD: Final = "finditer"  # how a pattern the source never calls by name is timed
@@ -178,19 +179,20 @@ def lane_usage() -> Usage:
     return merge_usage(parts, [target.label for target in targets])
 
 
-def best_of(runs: int, work: Work, text: str) -> float:
+def best_of(runs: int, work: Work, text: str, *, clock: Clock = time.perf_counter) -> float:
     """The shortest of `runs` timings of `work(text)`; a run of `SLOW_RUN_S` or more is not noise
     and ends the timing. The collector is run once before and is off while the runs are timed, so
-    that a pause of it cannot land in one."""
+    that a pause of it cannot land in one. `clock` is read twice for each run, at its start and at
+    its end (a test gives a scripted one, so that no test waits for a real clock)."""
     gc.collect()
     was_enabled = gc.isenabled()
     gc.disable()
     try:
         best = float("inf")
         for _ in range(runs):
-            started = time.perf_counter()
+            started = clock()
             work(text)
-            took = time.perf_counter() - started
+            took = clock() - started
             best = min(best, took)
             if took >= SLOW_RUN_S:
                 break
