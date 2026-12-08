@@ -28,6 +28,15 @@ letters). The critical finding must be in the report, the verdict must be DO_NOT
 exit code 1 (IC-27: a cut never turns a verdict into a pass), and the report must still say that
 it cut.
 
+The same cases pin the other side of the rule: only the file of the root is moved to the front,
+and only when its whole name is the skill file's in some case. A rule that matched wider would put
+a flood in front of the skill file as well, and the flood would be read first and push the finding
+out. Three names look like the skill file without being it, and each sorts before the spelling it
+is set against, so that moving it to the front would be seen: `A/skill.md` (a file of that name in
+a folder, which the end of a path would match), `SKILL-flood.md` (a name that starts with the
+name of the skill file, `-` sorting before `.`) and `SKILL.md.bak` against `skill.md` (a name that
+starts with the whole name, capital letters sorting before lower-case ones).
+
 Each spelling is built in a tree of its own, because on a case-insensitive disk two spellings of a
 name cannot sit side by side.
 """
@@ -61,6 +70,9 @@ CASES: Final = (
     ("Skill.md", "A-flood.md"),
     ("SKILL.MD", "A-flood.md"),
     ("skill.md", "a-flood.md"),
+    ("SKILL.md", "A/skill.md"),
+    ("SKILL.md", "SKILL-flood.md"),
+    ("skill.md", "SKILL.md.bak"),
 )
 CASE_IDS: Final = tuple(f"{spelling} behind {flood}" for spelling, flood in CASES)
 
