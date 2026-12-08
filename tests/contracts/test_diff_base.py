@@ -24,6 +24,7 @@ throwaway repository below `tmp_path`; the real checkout is read by the guards t
 """
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -260,8 +261,17 @@ def test_a_checkout_without_a_base_is_skipped_and_the_reason_is_printed(tmp_path
     assert "is not a git repository" in str(skipped.value)
 
 
+def not_skipped(chooser: Callable[[Path], DiffBase], repo: Path) -> DiffBase:
+    """What `chooser` returns for `repo`; a skip there is a failure here, so that a chooser that
+    skips a checkout which has a base cannot hide behind a test that reports itself skipped."""
+    try:
+        return chooser(repo)
+    except pytest.skip.Exception:
+        pytest.fail("the checkout has a diff base and was skipped")
+
+
 def test_a_checkout_with_a_base_is_not_skipped(tmp_path: Path) -> None:
-    base = need_base(merged_branch(tmp_path / "repo"))
+    base = not_skipped(need_base, merged_branch(tmp_path / "repo"))
     assert base.source == ORIGIN_MAIN
 
 
@@ -269,7 +279,7 @@ def test_the_readings_written_against_main_are_skipped_when_only_the_tag_is_ther
     tmp_path: Path,
 ) -> None:
     repo = tag_only_branch(tmp_path / "repo")
-    assert need_base(repo).source == TAG
+    assert not_skipped(need_base, repo).source == TAG
     with pytest.raises(pytest.skip.Exception) as skipped:
         need_main_base(repo)
     assert "read against main" in str(skipped.value)
@@ -277,4 +287,5 @@ def test_the_readings_written_against_main_are_skipped_when_only_the_tag_is_ther
 
 
 def test_the_readings_written_against_main_run_when_main_is_the_base(tmp_path: Path) -> None:
-    assert need_main_base(merged_branch(tmp_path / "repo")).source == ORIGIN_MAIN
+    base = not_skipped(need_main_base, merged_branch(tmp_path / "repo"))
+    assert base.source == ORIGIN_MAIN
