@@ -26,14 +26,15 @@ How each lane's verdict is observed, through the commands and nothing else:
   part of the grammar there: `\\s*-->`).
 
 Each string has the verdict the grammar gives it, written down by hand: the nine valid ones are
-accepted, the 19 others rejected, and the two lanes must say the same about each.
+accepted, the 23 others rejected, and the two lanes must say the same about each.
 
-HELD BACK, NOT GREEN: the contract's corpus also holds four strings with a newline inside. They
-are valid by the letter of the regex (`\\s` and `[^"]` both match a newline), `scan` lets them
-through its hidden-text rule and `lint` reads a comment line by line, rejects them (SK-CFG-001)
-and suppresses nothing, so the two lanes disagree. That is a lane defect (see the stops of the
-report of this step), not a defect of the test: the full 30-string file, red on exactly those
-four, is kept in /tmp/yk-int-red/IC-05.py and joins this file when the lanes agree.
+The four strings with a newline inside are the one place the letter of the regex and the lanes part
+(`\\s` and `[^"]` both match a line feed). The reading pinned here: a suppression comment sits on
+one line, as `lint` reads it (line by line, so a comment broken over two lines is SK-CFG-001 and
+silences nothing), and `scan` does not let such a comment through its hidden-text rule either. The
+contract text names the kind of string and gives no verdict for it (a plan defect, recorded in the
+report of the step), so the verdict of these four is the decided reading, on top of the agreement
+the contract asks for.
 """
 
 from dataclasses import dataclass
@@ -61,8 +62,10 @@ COMMENT_OPEN: Final = "<!--"
 COMMENT_CLOSE: Final = "-->"
 LONG_REASON: Final = "r" * 200
 TOO_LONG_REASON: Final = "r" * 201
-NBSP: Final = " "
-CORPUS_SIZE: Final = 28  # the contract's 30 less the four held back, plus two of ours
+NBSP: Final = "\u00a0"
+CONTRACT_CORPUS_SIZE: Final = 30
+OUR_EXTRA_STRINGS: Final = 2
+CORPUS_SIZE: Final = CONTRACT_CORPUS_SIZE + OUR_EXTRA_STRINGS
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +142,23 @@ REJECTED: Final = (
         False,
     ),
 )
-CORPUS: Final = (*VALID, *REJECTED)
+NEWLINE_INSIDE: Final = (
+    Candidate(
+        "newline-between-rule-id-and-reason",
+        '<!-- yakiire:ignore SK-WF-003\nreason="abc" -->',
+        False,
+    ),
+    Candidate(
+        "newline-inside-the-reason", '<!-- yakiire:ignore SK-WF-003 reason="ab\ncd" -->', False
+    ),
+    Candidate(
+        "newline-right-after-the-opening", '<!--\nyakiire:ignore SK-WF-003 reason="abc" -->', False
+    ),
+    Candidate(
+        "newline-before-the-closing", '<!-- yakiire:ignore SK-WF-003 reason="abc"\n-->', False
+    ),
+)
+CORPUS: Final = (*VALID, *REJECTED, *NEWLINE_INSIDE)
 
 
 def padded(comment: str) -> str:
@@ -190,10 +209,11 @@ def scan_accepts(content: bytes, parent: Path) -> bool:
 
 def test_the_corpus_holds_the_kinds_of_string_the_contract_names() -> None:
     assert len(CORPUS) == CORPUS_SIZE
+    assert len(CORPUS) >= CONTRACT_CORPUS_SIZE
     assert len({candidate.id for candidate in CORPUS}) == CORPUS_SIZE
     assert len({candidate.text for candidate in CORPUS}) == CORPUS_SIZE
     kinds = {candidate.id.split("-")[0] for candidate in CORPUS}
-    assert {"valid", "reason", "uppercase", "missing", "extra"} <= kinds
+    assert {"valid", "reason", "uppercase", "missing", "extra", "newline"} <= kinds
 
 
 def test_the_probes_see_what_they_claim_to_see(work: Path) -> None:
