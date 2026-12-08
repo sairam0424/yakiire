@@ -238,7 +238,8 @@ def _run_driver(
 
 def loaded_modules(statement: str, *, cwd: Path) -> frozenset[str]:
     """The names in `sys.modules` of a fresh interpreter (`-I`: neither `cwd` nor the environment
-    reach its import path) after it ran `statement`, which must succeed."""
+    reach its import path) after it ran `statement`, which must succeed. The statement may print:
+    the names are the last line of the output."""
     code = f"import json, sys\n{statement}\nprint(json.dumps(sorted(sys.modules)))\n"
     done = subprocess.run(
         [sys.executable, "-I", "-c", code],
@@ -249,7 +250,7 @@ def loaded_modules(statement: str, *, cwd: Path) -> frozenset[str]:
         check=False,
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", TEXT_ERRORS)
-    return frozenset(json.loads(done.stdout))
+    return frozenset(json.loads(done.stdout.splitlines()[-1]))
 
 
 # --- a fixed clock ----------------------------------------------------------------------------

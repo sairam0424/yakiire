@@ -243,6 +243,13 @@ def test_a_fresh_interpreter_lists_what_an_import_loads(tmp_path: Path) -> None:
     assert "yakiire" not in found
 
 
+def test_the_import_probe_reads_the_last_line_so_that_earlier_output_does_not_matter(
+    tmp_path: Path,
+) -> None:
+    found = loaded_modules("print('some help text')\nimport json", cwd=tmp_path)
+    assert "json" in found
+
+
 def test_the_import_probe_ignores_the_working_folder(tmp_path: Path) -> None:
     (tmp_path / "json.py").write_text("raise RuntimeError('planted')\n")
     assert "json" in loaded_modules("import json", cwd=tmp_path)
