@@ -269,3 +269,9 @@ def test_the_tool_tables_of_pyproject_are_those_of_the_base(base: str) -> None:
 
 def test_no_file_that_overrides_the_tool_tables_was_added_or_changed(base: str) -> None:
     assert override_changes(REPO_ROOT, base) == []
+
+
+def test_the_base_and_the_guarded_folders_are_the_ones_the_contract_names() -> None:
+    assert BASE_TAG == "wave-a-base"
+    assert GUARDED == ("tests", ".github")
+    assert PYPROJECT == "pyproject.toml"

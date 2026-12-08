@@ -35,6 +35,8 @@ def _tree(source: str) -> ast.Module:
         ("from urllib import request", {"urllib", "urllib.request"}),
         ("from urllib.request import urlopen", {"urllib.request", "urllib.request.urlopen"}),
         ("from . import sibling", set()),
+        ("from .sibling import thing", set()),
+        ("from ..pkg.sibling import thing", set()),
         ("def f():\n    import subprocess\n    return subprocess", {"subprocess"}),
         ("if True:\n    import zlib", {"zlib"}),
     ],
@@ -117,3 +119,14 @@ def test_a_folder_gives_its_python_files_in_name_order_at_every_depth(tmp_path: 
 
 def test_a_source_file_is_named_by_its_path_below_the_source_folder() -> None:
     assert relative_name(SRC / "yakiire" / "core" / "safeio.py") == "yakiire/core/safeio.py"
+
+
+def test_the_calls_come_in_the_order_of_their_lines_and_then_of_their_text() -> None:
+    source = "a(b())\nc()\nd(\n    e()\n)\n"
+    assert [(call.line, call.text) for call in calls_in(_tree(source))] == [
+        (1, "a"),
+        (1, "b"),
+        (2, "c"),
+        (3, "d"),
+        (4, "e"),
+    ]

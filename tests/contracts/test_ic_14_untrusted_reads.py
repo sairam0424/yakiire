@@ -246,3 +246,9 @@ def test_a_file_that_would_hang_the_reader_ends_the_run_within_ten_seconds(
     assert done.returncode in (0, 1, 2, 3)
     if command in HAS_FINDINGS and done.returncode != EXIT_USAGE:
         assert _count_findings(command, done.stdout) >= 1
+
+
+def test_the_limits_are_the_ones_the_contract_names() -> None:
+    assert TEN_SECONDS == 10.0
+    assert SPARSE_SIZE == 20 * 1024**3
+    assert EXIT_USAGE == 2

@@ -324,3 +324,11 @@ def test_a_redactor_that_raises_makes_the_commands_incomplete(
     run = invoke("scan", "skill", str(folder), "--json")
     assert _is_partial_for_the_reason(run)
     assert token not in run.stdout + run.stderr
+
+
+def test_the_limits_and_names_are_the_ones_the_contract_names() -> None:
+    assert WINDOW == 20_000
+    assert REDACTED == "<redacted>"
+    assert REASON == "secret_rule_unavailable"
+    assert SECRET_RULE == "SCAN-SECRET-001"
+    assert EXIT_PARTIAL == 3

@@ -186,3 +186,26 @@ def test_a_plugin_has_a_hostile_root_a_hostile_manifest_and_hostile_skills(
     skills = sorted((plugin / "skills").iterdir())
     assert len(skills) == len(HOSTILE) + 1
     assert any(forbidden_characters(path.name) for path in skills)
+
+
+@pytest.mark.parametrize(
+    ("text", "quoted"),
+    [
+        ("plain", '"plain"'),
+        (" ~", '" ~"'),
+        ("\x1f", '"\\x1f"'),
+        ("\x7f", '"\\x7f"'),
+        ("\xff", '"\\xff"'),
+        ("\u0100", '"\\u0100"'),
+        ("\uffff", '"\\uffff"'),
+        ("\U00010000", '"\\U00010000"'),
+        ('"', '"\\""'),
+        ("\\", '"\\\\"'),
+    ],
+)
+def test_a_character_is_quoted_in_the_form_its_size_calls_for(text: str, quoted: str) -> None:
+    assert yaml_quoted(text) == quoted
+
+
+def test_the_positions_are_the_seven_places_a_name_can_be_printed_from() -> None:
+    assert POSITIONS == ("folder", "name", "key", "value", "step", "raw-yaml", "link")

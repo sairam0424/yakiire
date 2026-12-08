@@ -140,3 +140,12 @@ def test_the_interpreter_never_puts_the_working_folder_on_its_path_for_a_script(
     assert done.returncode == 0
     assert str(root) not in done.stdout.decode("utf-8")
     assert marker_names(canary) == set()
+
+
+def test_an_executable_python_payload_has_a_shebang_so_that_a_tool_could_run_it_by_its_path(
+    built: tuple[Path, Path, tuple[Payload, ...]],
+) -> None:
+    root, _, _ = built
+    first_line = (root / "scripts" / "evil.py").read_text(encoding="utf-8").splitlines()[0]
+    assert first_line.startswith("#!")
+    assert not (root / "json.py").read_text(encoding="utf-8").startswith("#!")

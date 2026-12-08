@@ -130,6 +130,18 @@ def test_the_entries_name_the_kind_of_each_path(tmp_path: Path) -> None:
         ("open", "open(os.path.join(os.getcwd(), 'c.txt'), 'x').close()"),
         ("open", "os.close(os.open('d.txt', os.O_WRONLY | os.O_CREAT))"),
         ("open", "pathlib.Path('e.txt').write_text('x')"),
+        ("open", "pathlib.Path('rw.txt').write_text('x')\nos.close(os.open('rw.txt', os.O_RDWR))"),
+        ("open", "os.close(os.open('created.txt', os.O_RDONLY | os.O_CREAT, 0o644))"),
+        (
+            "open",
+            "pathlib.Path('t.txt').write_text('x')\n"
+            "os.close(os.open('t.txt', os.O_RDONLY | os.O_TRUNC))",
+        ),
+        (
+            "open",
+            "pathlib.Path('ap.txt').write_text('x')\n"
+            "os.close(os.open('ap.txt', os.O_RDONLY | os.O_APPEND))",
+        ),
         ("os.mkdir", "os.mkdir('f')"),
         ("os.rename", "pathlib.Path('g.txt').write_text('x')\nos.rename('g.txt', 'h.txt')"),
         ("os.remove", "pathlib.Path('i.txt').write_text('x')\nos.remove('i.txt')"),
@@ -286,3 +298,55 @@ def test_the_console_script_is_found_next_to_the_interpreter() -> None:
     assert script.name == "yakiire"
     assert script.parent == Path(sys.executable).parent
     assert os.access(script, os.X_OK)
+
+
+def test_the_console_script_is_none_where_the_interpreter_has_none_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "python").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
+    assert console_script() is None
+    script = tmp_path / "yakiire"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o644)
+    assert console_script() is None
+    script.chmod(0o755)
+    assert console_script() == script
+
+
+@pytest.mark.parametrize(
+    "flag",
+    ["os.O_WRONLY", "os.O_RDWR", "os.O_RDONLY | os.O_TRUNC", "os.O_RDONLY | os.O_APPEND"],
+    ids=["write-only", "read-write", "truncate", "append"],
+)
+def test_the_audit_probe_reports_a_file_that_is_there_opened_with_each_flag_of_a_write(
+    tmp_path: Path, flag: str
+) -> None:
+    dirs = _dirs(tmp_path)
+    (dirs["cwd"] / "there.txt").write_text("x", encoding="utf-8")
+    done = run_audited_code(
+        f"import os\nos.close(os.open('there.txt', {flag}))\n",
+        cwd=dirs["cwd"],
+        home=dirs["home"],
+        state=dirs["state"],
+        tmp=dirs["tmp"],
+        probe=dirs["probe"],
+    )
+    assert [write.event for write in done.writes] == ["open"]
+    assert done.writes[0].detail.endswith("there.txt")
+
+
+def test_the_audit_probe_reports_a_file_that_is_there_opened_to_read_and_write_by_its_mode(
+    tmp_path: Path,
+) -> None:
+    dirs = _dirs(tmp_path)
+    (dirs["cwd"] / "there.txt").write_text("x", encoding="utf-8")
+    done = run_audited_code(
+        "open('there.txt', 'r+').close()\n",
+        cwd=dirs["cwd"],
+        home=dirs["home"],
+        state=dirs["state"],
+        tmp=dirs["tmp"],
+        probe=dirs["probe"],
+    )
+    assert [write.event for write in done.writes] == ["open"]

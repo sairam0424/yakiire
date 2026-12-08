@@ -387,3 +387,9 @@ def test_the_scanner_package_never_refers_to_the_database() -> None:
         if any(matching_import(name, DATABASE_MODULES) for _, name in imports_in(parse(path)))
     ]
     assert users == []
+
+
+def test_the_mode_and_the_exit_code_are_the_ones_the_contract_names() -> None:
+    assert PRIVATE_MODE == 0o600
+    assert EXIT_USAGE == 2
+    assert DB_NAME == "yakiire.db"

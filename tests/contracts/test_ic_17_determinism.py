@@ -306,3 +306,14 @@ def test_the_rules_that_could_not_run_are_listed_in_the_order_of_rule_and_file(
     assert [rule_id for rule_id, _ in found] == ["SK-TST-001"] * 2 + ["SK-TST-002"] * 2
     assert found == sorted(found)
     assert len({file for _, file in found}) == 2
+
+
+def test_the_sort_ranks_are_the_order_of_the_severities() -> None:
+    assert sorted(SEVERITY_RANK, key=SEVERITY_RANK.__getitem__) == [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info",
+    ]
+    assert len(set(MOVED_S)) == len(MOVED_S) == 3

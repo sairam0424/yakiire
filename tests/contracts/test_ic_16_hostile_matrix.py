@@ -282,3 +282,10 @@ def test_the_markdown_bodies_are_built_at_the_size_the_plan_names(tmp_path: Path
         folder = case.make(tmp_path / case.id, tmp_path)
         size = (folder / "SKILL.md").stat().st_size
         assert 900_000 <= size <= MIB, case.id
+
+
+def test_the_limits_are_the_ones_the_contract_and_the_plan_name() -> None:
+    assert THIRTY_SECONDS == 30.0
+    assert EXIT_CODES == (0, 1, 2, 3)
+    assert (BUDGET_S, BUDGET_LIMIT_S) == (2.0, 4.0)
+    assert EXPECTED_CASES == 27
