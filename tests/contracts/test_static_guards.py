@@ -24,6 +24,7 @@ a changed test fails here and not only on someone else's machine.
 """
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -391,3 +392,36 @@ def test_the_protected_files_are_untouched_since_main() -> None:
 def test_pyproject_gained_only_the_two_requirement_lines_since_main() -> None:
     need(MAIN)
     assert pyproject_problems(REPO_ROOT, MAIN, allowed=EXPECTED_DEPENDENCIES_ADDED) == ()
+
+
+def test_a_test_or_workflow_is_seen_even_when_the_allowed_list_names_it(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    write(repo, "tests/test_a.py", "def test_a() -> None:\n    assert 1\n")
+    write(repo, ".github/workflows/ci.yml", "name: other\n")
+    commit_all(repo, "weaken and change ci")
+    allowed = frozenset({"tests/test_a.py", ".github/workflows/ci.yml"})
+    found = unexpected_changes(repo, TAG, allowed)
+    assert {change.path for change in found} == set(allowed)
+
+
+def test_a_base_that_names_something_other_than_a_commit_is_not_available(tmp_path: Path) -> None:
+    reason = unavailable(seed(tmp_path), "HEAD^{tree}")
+    assert reason is not None
+    assert "is not in this repository" in reason
+
+
+def test_a_machine_without_git_reports_why_instead_of_passing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert unavailable(tmp_path, TAG) == "git is not installed"
+
+
+def test_a_base_that_shares_no_history_with_head_reports_why(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    git(repo, "checkout", "-q", "--orphan", "elsewhere")
+    write(repo, "other.txt", "x\n")
+    commit_all(repo, "a root of its own")
+    reason = unavailable(repo, TAG)
+    assert reason is not None
+    assert "share no history" in reason

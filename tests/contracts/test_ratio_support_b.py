@@ -329,3 +329,7 @@ def test_a_run_at_the_spec_limit_at_the_small_size_is_blamed_at_once_and_ends_th
 
 def test_a_run_just_under_the_spec_limit_is_timed_the_usual_way() -> None:
     assert blames([0.24, 1.0]) == []
+
+
+def test_a_small_run_exactly_at_the_floor_is_not_followed_by_a_large_one() -> None:
+    assert blames([FLOOR_S]) == []

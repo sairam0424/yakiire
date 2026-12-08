@@ -284,8 +284,9 @@ def test_the_environment_of_a_run_points_every_default_folder_into_the_arena(
     assert Path(env["HOME"]) == arena.home
     assert Path(env["YAKIIRE_HOME"]) == arena.home / ".yakiire"
     assert Path(env["TMPDIR"]) == arena.scratch
-    for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-        assert Path(env[key]).is_relative_to(arena.home)
+    assert Path(env["XDG_CONFIG_HOME"]) == arena.home / ".config"
+    assert Path(env["XDG_DATA_HOME"]) == arena.home / ".local" / "share"
+    assert Path(env["XDG_CACHE_HOME"]) == arena.home / ".cache"
     assert env["COLUMNS"] == "200"
 
 
@@ -546,3 +547,17 @@ def test_an_escaped_name_must_be_shown_by_a_text_report() -> None:
         judge("lint-json", run_of(1, lint_json(findings=[lint_finding("SK-A-001")])), expect) == []
     )
     assert judge("hash", run_of(0, "x"), expect) == []
+
+
+def test_the_console_script_is_the_one_next_to_the_interpreter_when_there_is_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setattr("sys.executable", str(bin_dir / "python"))
+    assert console_script() is None
+    (bin_dir / "yakiire").write_text("#!/bin/sh\n", encoding="utf-8")
+    assert console_script() == bin_dir / "yakiire"
+    (bin_dir / "yakiire").unlink()
+    (bin_dir / "yakiire").mkdir()
+    assert console_script() is None
