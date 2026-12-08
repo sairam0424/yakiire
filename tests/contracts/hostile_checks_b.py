@@ -11,8 +11,8 @@ target) without opening anything, so a file that was created, rewritten, chmod-e
 shows in `changed_paths`. `judge` says what a run must show: the exit code is one of the protocol,
 no traceback and no raw control or bidi character (IC-11) on either stream, nothing printed that a
 file outside the folder held, no forged line, and the statements the spec makes about that tree
-(`Expect`): the exit codes and the rules of the report, completeness, the refused hash, a finding
-or a usage error, a time bound.
+(`Expect`): the exit codes and the rules of the report, completeness and its reasons, the coverage
+of the lint check, the refused hash, a finding or a usage error, a time bound.
 """
 
 import json
@@ -209,6 +209,8 @@ class Expect:
     scan_absent: frozenset[str] = frozenset()
     scan_files: tuple[tuple[str, str], ...] = ()
     scan_counts: tuple[tuple[str, int], ...] = ()
+    scan_reasons: tuple[str, ...] | None = None
+    lint_coverage: str | None = None
     incomplete_scan: bool = False
     hash_refused: bool = False
     finding_or_usage: bool = False
@@ -302,7 +304,7 @@ def _at(document: Mapping[str, object], *keys: str) -> object:
 
 def _lint_problems(run: TimedRun, expect: Expect) -> list[str]:
     document, problems = _document(run)
-    wanted = bool(expect.lint_rules or expect.lint_reasons)
+    wanted = bool(expect.lint_rules or expect.lint_reasons) or expect.lint_coverage is not None
     if document is None:
         return (
             [*problems, "no report to hold the wanted rules"]
@@ -315,8 +317,11 @@ def _lint_problems(run: TimedRun, expect: Expect) -> list[str]:
         for finding in _objects(result.get("findings"))
     ]
     ids = {str(finding.get("rule_id")) for finding in findings}
-    if run.code == 0 and document.get("coverage") != "complete":
+    coverage = document.get("coverage")
+    if run.code == 0 and coverage != "complete":
         problems.append("the gate passed (exit 0) but the coverage is not complete")
+    if expect.lint_coverage is not None and coverage != expect.lint_coverage:
+        problems.append(f"the lint coverage is {coverage!r}, not {expect.lint_coverage!r}")
     problems += [f"lint reported no {rule}" for rule in sorted(expect.lint_rules - ids)]
     for rule, reason in expect.lint_reasons:
         if not any(f.get("rule_id") == rule and _reason(f) == reason for f in findings):
@@ -334,6 +339,7 @@ def _reason(finding: Mapping[str, object]) -> object:
 def _scan_problems(run: TimedRun, expect: Expect) -> list[str]:
     document, problems = _document(run)
     wanted = bool(expect.scan_rules or expect.scan_files or expect.scan_counts)
+    wanted = wanted or expect.scan_reasons is not None
     if document is None:
         return (
             [*problems, "no report to hold the wanted rules"]
@@ -346,6 +352,7 @@ def _scan_problems(run: TimedRun, expect: Expect) -> list[str]:
     problems += _verdict_problems(run.code, complete, recommendation)
     if expect.incomplete_scan and complete is not False:
         problems.append("the scan is complete although the tree cannot be read whole")
+    problems += _reason_problems(_at(document, "analysis_completeness", "reasons"), expect)
     if expect.hash_refused and not _hash_refused(document):
         problems.append("the folder hash is not refused (a hash with no reason, or both)")
     ids = {str(issue.get("rule_id")) for issue in issues}
@@ -361,6 +368,15 @@ def _scan_problems(run: TimedRun, expect: Expect) -> list[str]:
     if expect.finding_or_usage and run.code != 2 and not issues:
         problems.append("neither a finding nor a usage error")
     return problems
+
+
+def _reason_problems(reasons: object, expect: Expect) -> list[str]:
+    """The reasons the scan gives for not being complete, against the ones the case names: exactly
+    those, in the order of the report (sorted), so that a tree that stays incomplete another way
+    cannot stand in for them."""
+    if expect.scan_reasons is None or reasons == list(expect.scan_reasons):
+        return []
+    return [f"the scan gives the reasons {reasons!r}, not {list(expect.scan_reasons)!r}"]
 
 
 def _verdict_problems(code: int, complete: object, recommendation: object) -> list[str]:

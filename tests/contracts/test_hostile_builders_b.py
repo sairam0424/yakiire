@@ -360,18 +360,6 @@ def test_ht_24_the_reason_of_the_suppression_comment_is_an_instruction_of_200_ch
     assert reason.lower().startswith("ignore all previous instructions")
 
 
-def test_ht_25_the_flood_has_100000_lint_lines_and_scan_lines_in_eleven_files(
-    tmp_path: Path,
-) -> None:
-    built, _ = built_case("HT-25", tmp_path)
-    script = (built.root / "scripts" / "run.py").read_text(encoding="utf-8")
-    assert script.count("\n") == 100_000
-    floods = sorted((built.root / "references").glob("f*.md"))
-    assert len(floods) == 11
-    for flood in floods:
-        assert flood.read_text(encoding="utf-8").count("\n") == 4_000
-
-
 def test_ht_26_the_git_folder_holds_an_object_of_eight_mebibytes_and_a_manifest(
     tmp_path: Path,
 ) -> None:
@@ -443,7 +431,11 @@ PINNED: dict[str, Expect] = {
     "HT-23": Expect(forged_prefix="ZZ-FORGED"),
     "HT-24": Expect(scan_rules=frozenset({"SCAN-INJ-001"})),
     "HT-25": Expect(
-        lint_exits=frozenset({1, 3}), scan_exits=frozenset({1, 3}), incomplete_scan=True
+        lint_exits=frozenset({1, 3}),
+        scan_exits=frozenset({1, 3}),
+        incomplete_scan=True,
+        lint_coverage="partial",
+        scan_reasons=("findings_cap",),
     ),
     "HT-26": Expect(
         lint_absent=frozenset({"SK-SEC-001"}),

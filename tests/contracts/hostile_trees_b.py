@@ -46,6 +46,11 @@ FILE_COUNT: Final = 10_001
 IC14_SECONDS: Final = 10.0
 SPARSE_BLOCK_LIMIT: Final = MIB
 PAYLOAD_BYTES: Final = 1_000_000
+FLOOD_LINES: Final = 100_000  # matching lines in each of the two floods of HT-25
+LINT_FLOOD_FILES: Final = 4  # 200,000 bytes each: under the 256 KiB the scan builds a tree for
+SCAN_FLOOD_FILES: Final = 20  # 5,000 lines each: under what one rule may find in one file
+LINT_FLOOD_LINE: Final = "input()\n"  # SK-SCRIPT-001, one finding a line
+SCAN_FLOOD_LINE: Final = "$API_TOKEN\n"  # SCAN-ENV-002, one finding a line, low severity
 TEXT_COMMANDS: Final = ("lint-text", "lint-json", "scan-text", "scan-json", "hash")
 
 
@@ -428,9 +433,17 @@ def _ht_24(arena: Arena) -> Built:
 
 
 def _ht_25(arena: Arena) -> Built:
-    flood = "token is $API_TOKEN here\n" * 4_000
-    files: dict[str, FileSpec] = {"scripts/run.py": b"input()\n" * 100_000}
-    files.update({f"references/f{index:02d}.md": flood.encode() for index in range(11)})
+    """Two floods of 100,000 matching lines, one for each command. Every file stays clear of every
+    other limit (the size of a syntax tree, what one rule may find in one file), so that the cap of
+    10,000 findings is the only thing that can end the run."""
+    lint_flood = LINT_FLOOD_LINE * (FLOOD_LINES // LINT_FLOOD_FILES)
+    scan_flood = SCAN_FLOOD_LINE * (FLOOD_LINES // SCAN_FLOOD_FILES)
+    files: dict[str, FileSpec] = {
+        f"scripts/run{index}.py": lint_flood.encode() for index in range(LINT_FLOOD_FILES)
+    }
+    files.update(
+        {f"references/f{index:02d}.md": scan_flood.encode() for index in range(SCAN_FLOOD_FILES)}
+    )
     return _skill_tree(arena, files)
 
 
@@ -484,7 +497,11 @@ _LOOPS: Final = Expect(
     scan_rules=frozenset({"SCAN-AST-003"}),
 )
 _FLOOD: Final = Expect(
-    lint_exits=frozenset({1, 3}), scan_exits=frozenset({1, 3}), incomplete_scan=True
+    lint_exits=frozenset({1, 3}),
+    scan_exits=frozenset({1, 3}),
+    incomplete_scan=True,
+    lint_coverage="partial",
+    scan_reasons=("findings_cap",),
 )
 
 CASES: Final[tuple[HostileCase, ...]] = (
