@@ -39,6 +39,7 @@ from yakiire.telemetry import (
     top_filter,
     usage_read,
 )
+from yakiire.telemetry.options import HomeOption, SpoolHomeOption
 from yakiire.telemetry.usage_read import DAY_MS, Loaded, eval_note
 
 _with_safe_skill = usage_read.with_safe_skill  # the tests reach it by this name
@@ -52,18 +53,6 @@ app = typer.Typer(
     add_completion=False,
 )
 
-HomeOption = Annotated[
-    Path | None,
-    typer.Option("--home", help="State directory (default: $YAKIIRE_HOME or ~/.yakiire)."),
-]
-SpoolHomeOption = Annotated[
-    Path | None,
-    typer.Option(
-        "--home",
-        help="State directory of the hook spool; only with --source spool "
-        "(default: $YAKIIRE_HOME or ~/.yakiire).",
-    ),
-]
 SUPPORTED_AGENTS = ("claude-code",)
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
@@ -561,7 +550,7 @@ def top(
         if source == "spool":
             typer.echo(
                 "hint: this read the hook spool. No hooks installed? Claude Code's own session "
-                "files need none: run `yakiire telemetry top` without --source spool",
+                "files need none: run `yakiire top` without --source spool",
                 err=True,
             )
     if origins is not None and any(not (item.usage or item.attempts) for item in report):
