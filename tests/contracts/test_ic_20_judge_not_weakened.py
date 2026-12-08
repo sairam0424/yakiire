@@ -11,9 +11,12 @@ build may delete or modify are `pyproject.toml`, `uv.lock`, `src/yakiire/cli.py`
 path under tests/ or .github/ is a failure"; and the change to `pyproject.toml` is "only the two
 added requirement lines, no [tool.*] change".
 
-What is pinned, against the tag `wave-a-base` (the state of the repository when the lanes were
-forked) and against the merge base with `main` (the contract's own words), in this checkout as it
-is, committed or not:
+What is pinned, against the diff base that `tests/contracts/diff_base.py` resolves (the contract's
+own words, `main...HEAD`: the merge base of HEAD and `origin/main`, else of HEAD and `main`, else
+of HEAD and the tag `wave-a-base`, the state of the repository when the lanes were forked; with
+none of the three the tests are skipped and say what was missing), in this checkout as it is,
+committed or not. The tag alone is not the base: once `main` is merged into the branch, what `main`
+changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the branch's change:
 
 - no path under `tests/` or `.github/` is deleted or modified. A rename counts as the deletion of
   the old name (`--no-renames`), so a test cannot leave by changing its path; a file that is only
@@ -29,7 +32,9 @@ is, committed or not:
 The instrument is shown to see what it is meant to see in a throwaway repository: a modified test,
 a deleted test, a test renamed, a modified workflow, a changed `[tool.*]` table and an added
 `pytest.ini` are each found; a test added, a document changed and a dependency added are not. The
-real checkout is skipped, with the reason printed, where git or the base is missing.
+same is shown on a repository shaped like this branch after `main` was merged into it: what `main`
+changed is not blamed, a test or a workflow changed after the merge is. The real checkout is
+skipped, with the reason printed, where git or the base is missing.
 """
 
 import shutil
@@ -40,9 +45,11 @@ from typing import Final
 
 import pytest
 
+from tests.contracts.diff_base import CANDIDATES, TAG, DiffBase, resolve_diff_base
+from tests.contracts.diff_base_repos import A_TEST, README, WORKFLOW, merged_branch
+from tests.contracts.guards_b import commit_all
 from tests.support.paths import REPO_ROOT
 
-BASE_TAG: Final = "wave-a-base"
 GUARDED: Final = ("tests", ".github")
 OVERRIDES: Final = (
     "pytest.ini",
@@ -82,18 +89,6 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
 def _path() -> str:
     found = shutil.which("git")
     return str(Path(found).parent) if found else ""
-
-
-def has_ref(repo: Path, ref: str) -> bool:
-    done = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-        cwd=repo,
-        env={"PATH": _path(), "HOME": str(repo), "GIT_CONFIG_GLOBAL": "/dev/null"},
-        capture_output=True,
-        check=False,
-        timeout=GIT_TIMEOUT_S,
-    )
-    return done.returncode == 0
 
 
 def guarded_changes(repo: Path, base: str) -> list[Change]:
@@ -238,40 +233,106 @@ def test_the_instrument_finds_a_file_that_overrides_the_tool_tables(repo: Path) 
 # --- the real checkout ----------------------------------------------------------------------------
 
 
-def _base_for(ref: str) -> str:
-    return ref if ref == BASE_TAG else git(REPO_ROOT, "merge-base", ref, "HEAD").strip()
+@pytest.fixture
+def base() -> DiffBase:
+    resolution = resolve_diff_base(REPO_ROOT)
+    if resolution.base is None:
+        pytest.skip(resolution.reason)
+    return resolution.base
 
 
-@pytest.fixture(params=[BASE_TAG, "main"])
-def base(request: pytest.FixtureRequest) -> str:
-    if shutil.which("git") is None or not (REPO_ROOT / ".git").exists():
-        pytest.skip("the folder is not a git checkout, or git is not installed")
-    ref: str = request.param
-    if not has_ref(REPO_ROOT, ref):
-        pytest.skip(f"the checkout has no {ref!r} to compare with")
-    return _base_for(ref)
-
-
-def test_no_test_and_no_workflow_was_deleted_or_modified(base: str) -> None:
+def test_no_test_and_no_workflow_was_deleted_or_modified(base: DiffBase) -> None:
     found = [
-        (status, path) for status, path in guarded_changes(REPO_ROOT, base) if path not in ALLOWED
+        (status, path)
+        for status, path in guarded_changes(REPO_ROOT, base.sha)
+        if path not in ALLOWED
     ]
-    assert found == []
+    assert found == [], f"IC-20: the judge was touched since the diff base {base.label}"
 
 
 def test_the_allow_list_is_empty_because_the_stubs_of_the_plan_are_all_under_src() -> None:
     assert ALLOWED == {}
 
 
-def test_the_tool_tables_of_pyproject_are_those_of_the_base(base: str) -> None:
-    assert tool_tables_differ(REPO_ROOT, base) is False
+def test_the_tool_tables_of_pyproject_are_those_of_the_base(base: DiffBase) -> None:
+    assert tool_tables_differ(REPO_ROOT, base.sha) is False, f"a [tool.*] change since {base.label}"
 
 
-def test_no_file_that_overrides_the_tool_tables_was_added_or_changed(base: str) -> None:
-    assert override_changes(REPO_ROOT, base) == []
+def test_no_file_that_overrides_the_tool_tables_was_added_or_changed(base: DiffBase) -> None:
+    assert override_changes(REPO_ROOT, base.sha) == [], f"an override since {base.label}"
 
 
 def test_the_base_and_the_guarded_folders_are_the_ones_the_contract_names() -> None:
-    assert BASE_TAG == "wave-a-base"
+    assert [name for name, _ref in CANDIDATES] == ["origin/main", "main", "wave-a-base"]
     assert GUARDED == ("tests", ".github")
     assert PYPROJECT == "pyproject.toml"
+
+
+# --- a branch that has main merged into it -------------------------------------------------------
+
+
+def merged_base(repo: Path) -> str:
+    resolved = resolve_diff_base(repo).base
+    assert resolved is not None
+    return resolved.sha
+
+
+@pytest.mark.git
+def test_what_main_changed_and_the_branch_merged_is_not_a_weakening(tmp_path: Path) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    sha = merged_base(repo)
+    assert guarded_changes(repo, sha) == []
+    assert tool_tables_differ(repo, sha) is False
+    assert override_changes(repo, sha) == []
+    assert guarded_changes(repo, TAG) == [("M", WORKFLOW)], "the tag would blame main"
+
+
+@pytest.mark.git
+def test_a_document_changed_after_the_merge_is_not_a_weakening(tmp_path: Path) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    (repo / README).write_text("changed again\n", encoding="utf-8")
+    commit_all(repo, "docs")
+    assert guarded_changes(repo, merged_base(repo)) == []
+
+
+@pytest.mark.git
+def test_a_test_modified_after_the_merge_is_found(tmp_path: Path) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    (repo / A_TEST).write_text("def test_a() -> None:\n    pass\n", encoding="utf-8")
+    commit_all(repo, "weaken")
+    assert guarded_changes(repo, merged_base(repo)) == [("M", A_TEST)]
+
+
+@pytest.mark.git
+def test_a_test_deleted_after_the_merge_is_found(tmp_path: Path) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    git(repo, "rm", "-q", A_TEST)
+    commit_all(repo, "drop")
+    assert guarded_changes(repo, merged_base(repo)) == [("D", A_TEST)]
+
+
+@pytest.mark.git
+def test_a_workflow_changed_again_on_top_of_the_change_of_main_is_found(tmp_path: Path) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    (repo / WORKFLOW).write_text("name: weaker\n", encoding="utf-8")
+    commit_all(repo, "ci")
+    assert guarded_changes(repo, merged_base(repo)) == [("M", WORKFLOW)]
+
+
+@pytest.mark.git
+def test_a_tool_table_changed_after_the_merge_is_found(tmp_path: Path) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    text = (repo / PYPROJECT).read_text(encoding="utf-8")
+    (repo / PYPROJECT).write_text(text.replace("100", "120"), encoding="utf-8")
+    commit_all(repo, "loosen")
+    assert tool_tables_differ(repo, merged_base(repo)) is True
+
+
+@pytest.mark.git
+def test_a_file_that_overrides_the_tool_tables_added_after_the_merge_is_found(
+    tmp_path: Path,
+) -> None:
+    repo = merged_branch(tmp_path / "repo")
+    (repo / "pytest.ini").write_text("[pytest]\naddopts = --lf\n", encoding="utf-8")
+    commit_all(repo, "override")
+    assert override_changes(repo, merged_base(repo)) == ["pytest.ini"]

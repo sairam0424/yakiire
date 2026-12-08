@@ -1,9 +1,11 @@
 """Reading git for the diff-hygiene guards A2 to A4 (and IC-20) of the acceptance script.
 
 Every function takes the repository and the base to compare with, and reads `git diff
-BASE...HEAD` (the changes of this branch since it left BASE). Nothing here writes to the repository
-it is asked about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which build a
-throwaway repository below `tmp_path`.
+BASE...HEAD` (the changes of this branch since it left BASE). Which base that is for this checkout
+is decided by `tests/contracts/diff_base.py` (the merge base with `origin/main`, else `main`, else
+the tag `wave-a-base`); nothing here names a base. Nothing here writes to the repository it is asked
+about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which build a throwaway
+repository below `tmp_path`.
 
 Git is started with the user and system configuration switched off, so the diff does not depend on
 the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test
@@ -19,8 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-TAG: Final = "wave-a-base"
-MAIN: Final = "main"
 GIT_TIMEOUT_S: Final = 60
 JUDGE_PREFIXES: Final = ("tests/", ".github/")
 
@@ -58,6 +58,14 @@ PROTECTED: Final = (
     "pyproject.toml",
     "uv.lock",
     ".gitattributes",
+)
+# What the base of the wave itself changed against main (the two requirement lines of
+# pyproject.toml, a new uv.lock, a new .gitattributes). A2 and A4 allow that, so against main these
+# are not "untouched".
+CHANGED_BY_THE_BASE_OF_THE_WAVE: Final = frozenset({"pyproject.toml", "uv.lock", ".gitattributes"})
+# The protected paths that the branch may not change at all when the base is main.
+PROTECTED_VS_MAIN: Final = tuple(
+    path for path in PROTECTED if path not in CHANGED_BY_THE_BASE_OF_THE_WAVE
 )
 # A3 of the acceptance script as written: the four files that no branch may touch.
 A3_PATHS: Final = (
