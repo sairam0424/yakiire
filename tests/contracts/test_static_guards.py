@@ -13,9 +13,10 @@ Contract text (plan, exit criteria, FINAL ACCEPTANCE SCRIPT, and IC-20):
     .github/ and no [tool.*] change (High)."
 
 Reading. The acceptance script reads `git diff main...HEAD`, so the guards are held to the diff base
-that `tests/contracts/diff_base.py` resolves: the merge base of HEAD and `origin/main`, else of HEAD
-and `main`, else of HEAD and the tag `wave-a-base` (the state of the repository when the lanes were
-forked), else none. Since the base, no path under tests/ or .github/ was deleted, modified or
+that `tests/contracts/diff_base.py` resolves: the merge base of HEAD and the nearer of `origin/main`
+and `main` (the one with the fewer commits to HEAD), else of HEAD and the tag `wave-a-base` (the
+state of the repository when the lanes were forked), else none. Since the base, no path under
+tests/ or .github/ was deleted, modified or
 changed in type (a rename counts as a delete and an add, so a moved test is seen). What else may
 be modified depends on the base: against `main` the A2 list of the plan (the base of the wave
 itself changed pyproject.toml, uv.lock, clock.py and core/__init__.py, and added .gitattributes,

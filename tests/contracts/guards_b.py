@@ -2,10 +2,10 @@
 
 Every function takes the repository and the base to compare with, and reads `git diff
 BASE...HEAD` (the changes of this branch since it left BASE). Which base that is for this checkout
-is decided by `tests/contracts/diff_base.py` (the merge base with `origin/main`, else `main`, else
-the tag `wave-a-base`); nothing here names a base. Nothing here writes to the repository it is asked
-about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which build a throwaway
-repository below `tmp_path`.
+is decided by `tests/contracts/diff_base.py` (the merge base with the nearer of `origin/main` and
+`main`, else the tag `wave-a-base`); nothing here names a base. Nothing here writes to the
+repository it is asked about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which
+build a throwaway repository below `tmp_path`.
 
 Git is started with the user and system configuration switched off, so the diff does not depend on
 the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test

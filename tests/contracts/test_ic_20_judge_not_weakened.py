@@ -12,9 +12,10 @@ path under tests/ or .github/ is a failure"; and the change to `pyproject.toml` 
 added requirement lines, no [tool.*] change".
 
 What is pinned, against the diff base that `tests/contracts/diff_base.py` resolves (the contract's
-own words, `main...HEAD`: the merge base of HEAD and `origin/main`, else of HEAD and `main`, else
-of HEAD and the tag `wave-a-base`, the state of the repository when the lanes were forked; with
-none of the three the tests are skipped and say what was missing), in this checkout as it is,
+own words, `main...HEAD`: the merge base of HEAD and the nearer of `origin/main` and `main` (the
+one with the fewer commits to HEAD), else of HEAD and the tag `wave-a-base`, the state of the
+repository when the lanes were forked; with none of the three the tests are skipped and say what
+was missing), in this checkout as it is,
 committed or not. The tag alone is not the base: once `main` is merged into the branch, what `main`
 changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the branch's change:
 
