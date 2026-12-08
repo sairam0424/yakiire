@@ -567,6 +567,8 @@ _ROWS: Final[tuple[HostileCase, ...]] = (
             scan_exits=frozenset({1, 3}),
             scan_files=_BINARIES,
             incomplete_scan=True,
+            scan_reasons=("file_too_large", "hash_refused"),
+            hash_refused=True,
         ),
     ),
     HostileCase("HT-20a", "a mebibyte of nested quotes", _ht_20("a")),

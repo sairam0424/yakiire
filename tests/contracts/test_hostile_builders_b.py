@@ -436,6 +436,8 @@ PINNED: dict[str, Expect] = {
         scan_exits=frozenset({1, 3}),
         scan_files=BINARIES,
         incomplete_scan=True,
+        scan_reasons=("file_too_large", "hash_refused"),
+        hash_refused=True,
     ),
     "HT-22": replace(READABLE, lint_reasons=(("SK-REF-001", "outside_root"),)),
     "HT-23": replace(READABLE, forged_prefix="ZZ-FORGED"),
