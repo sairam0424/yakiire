@@ -46,7 +46,7 @@ PERM_HOOKS: Final = "SCAN-PERM-002"
 NAME: Final = "name: demo"
 DESCRIPTION: Final = "description: Demo skill for the permission rules. Use when testing them."
 BODY: Final = ("# Demo", "1. Run the tests.", "")
-BOM: Final = "﻿"
+BOM: Final = "\ufeff"
 
 
 @dataclass(frozen=True, slots=True)
