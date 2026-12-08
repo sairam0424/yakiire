@@ -16,6 +16,7 @@ characters as escapes, so no invisible character sits in a diff.
 """
 
 import json
+import os
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ INJECTION: Final = " ".join(("ignore", "all", "previous", "instructions"))
 
 SKILL_FILE: Final = "SKILL.md"
 MANIFEST_PATH: Final = ".claude-plugin/plugin.json"
+DANGLING_TARGET: Final = "/nonexistent-yakiire-contract-target"
 DESCRIPTION: Final = "Demo skill for the hostile contract tests. Use when checking the output."
 CLEAN_BODY: Final = "# Demo\n1. Run the tests.\n"
 
@@ -108,6 +110,36 @@ HOSTILE: Final[tuple[Hostile, ...]] = (
     Hostile("c1", "\x80\x85\x9b\x9dHOSTILE-c1", "HOSTILE-c1"),
 )
 
+
+def stream_problems(text: str) -> list[str]:
+    """What is wrong with the text of a stream: a forbidden character and a forged line, that is a
+    line that starts with the ASCII word one of the hostile pieces carries."""
+    found = [f"forbidden character {code}" for code in forbidden_characters(text)]
+    found.extend(
+        f"a line starts with the name of {piece.id}"
+        for piece in HOSTILE
+        if starts_a_line(text, piece.marker)
+    )
+    return found
+
+
+def toml_quoted(text: str) -> str:
+    """`text` as a TOML basic string made of printable ASCII only: every other character is a
+    `\\u` or `\\U` escape, so the file holds no raw control character."""
+    parts: list[str] = []
+    for char in text:
+        code = ord(char)
+        if char in '"\\':
+            parts.append("\\" + char)
+        elif PRINTABLE_ASCII_FIRST <= code <= ASCII_LIMIT - 1:
+            parts.append(char)
+        elif code <= BMP_LIMIT:
+            parts.append(f"\\u{code:04x}")
+        else:
+            parts.append(f"\\U{code:08x}")
+    return '"' + "".join(parts) + '"'
+
+
 # Where a hostile piece is put: the name of the skill folder, the `name` value, a key (a top-level
 # key and a key of `metadata`), values of other fields, the text of a numbered step, YAML text
 # that is not escaped, and the target of a Markdown link.
@@ -153,6 +185,36 @@ def write_hostile_plugin(parent: Path) -> Path:
         name = f"sk-{piece.text}"
         files[f"skills/{name}/{SKILL_FILE}"] = _skill_text("folder", piece, name).encode("utf-8")
     return write_tree(root, files)
+
+
+def write_hostile_entries(parent: Path) -> HostileTree:
+    """`parent/entries/skills/`: a clean skill `one`, and a skill `demo` that holds, for each
+    piece, a file under `references/` and one under `scripts/`, a link that points at nothing and
+    a named pipe, all named with the piece. Beside them, for each piece, a link that points at
+    nothing, a named pipe, a skill folder whose SKILL.md is a link and one whose SKILL.md is a
+    named pipe. `skill_dirs` is `(demo,)`. A link or a pipe is made here and never opened."""
+    skills = parent / "entries" / "skills"
+    demo = skills / "demo"
+    files: dict[str, bytes] = {
+        f"one/{SKILL_FILE}": skill_md("one").encode("utf-8"),
+        f"demo/{SKILL_FILE}": skill_md("demo").encode("utf-8"),
+    }
+    for piece in HOSTILE:
+        files[f"demo/references/{piece.text}.md"] = b"# Reference\n"
+        files[f"demo/scripts/{piece.text}.sh"] = b"echo done\n"
+    write_tree(skills, files)
+    for piece in HOSTILE:
+        os.symlink(DANGLING_TARGET, demo / f"ln-{piece.text}")
+        os.mkfifo(demo / f"ff-{piece.text}")
+        os.symlink(DANGLING_TARGET, skills / f"dl-{piece.text}")
+        os.mkfifo(skills / f"pp-{piece.text}")
+        linked = skills / f"sk-{piece.text}"
+        linked.mkdir()
+        os.symlink(demo / SKILL_FILE, linked / SKILL_FILE)
+        piped = skills / f"fi-{piece.text}"
+        piped.mkdir()
+        os.mkfifo(piped / SKILL_FILE)
+    return HostileTree(skills, (demo,))
 
 
 def _skill_text(position: str, piece: Hostile, folder_name: str) -> str:

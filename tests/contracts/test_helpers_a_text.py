@@ -8,6 +8,8 @@ is checked here against a table written from the contract text (IC-11: no charac
 """
 
 import json
+import stat
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,9 @@ from tests.contracts.helpers_a_text import (
     Hostile,
     forbidden_characters,
     starts_a_line,
+    stream_problems,
+    toml_quoted,
+    write_hostile_entries,
     write_hostile_plugin,
     write_hostile_skills,
     yaml_quoted,
@@ -209,3 +214,125 @@ def test_a_character_is_quoted_in_the_form_its_size_calls_for(text: str, quoted:
 
 def test_the_positions_are_the_seven_places_a_name_can_be_printed_from() -> None:
     assert POSITIONS == ("folder", "name", "key", "value", "step", "raw-yaml", "link")
+
+
+@pytest.mark.parametrize("piece", HOSTILE, ids=lambda piece: piece.id)
+def test_a_toml_key_and_value_load_back_as_the_text_they_were_made_from(piece: Hostile) -> None:
+    quoted = toml_quoted(piece.text)
+    assert tomllib.loads(f"{quoted} = {quoted}\n") == {piece.text: piece.text}
+
+
+def test_a_toml_string_keeps_a_quote_and_a_backslash() -> None:
+    text = 'say "hi" \\ done'
+    assert tomllib.loads(f"key = {toml_quoted(text)}\n") == {"key": text}
+
+
+@pytest.mark.parametrize(
+    ("text", "quoted"),
+    [
+        ("plain", '"plain"'),
+        (" ~", '" ~"'),
+        ("\x1f", '"\\u001f"'),
+        ("\x1b", '"\\u001b"'),
+        ("\x7f", '"\\u007f"'),
+        ("\xff", '"\\u00ff"'),
+        ("\u0100", '"\\u0100"'),
+        ("\u202e", '"\\u202e"'),
+        ("\uffff", '"\\uffff"'),
+        ("\U00010000", '"\\U00010000"'),
+        ('"', '"\\""'),
+        ("\\", '"\\\\"'),
+    ],
+)
+def test_a_character_is_quoted_for_toml_in_the_form_its_size_calls_for(
+    text: str, quoted: str
+) -> None:
+    assert toml_quoted(text) == quoted
+
+
+def test_a_toml_string_is_printable_ascii_only() -> None:
+    quoted = toml_quoted("".join(piece.text for piece in HOSTILE))
+    assert quoted.isascii() and quoted.isprintable()
+
+
+def test_a_clean_stream_has_no_problem() -> None:
+    assert stream_problems("error: no skill found\n\tindented\n") == []
+
+
+def test_a_raw_escape_in_a_stream_is_a_problem() -> None:
+    assert stream_problems("a \x1b[31mred\x1b[0m word") == ["forbidden character U+001B"]
+
+
+def test_a_name_that_starts_a_line_is_a_forged_line() -> None:
+    assert stream_problems("one\nHOSTILE-newline:1:1: error forged\n") == [
+        "a line starts with the name of newline"
+    ]
+
+
+def test_a_name_escaped_on_one_line_is_no_problem() -> None:
+    assert stream_problems("error: a\\nHOSTILE-newline:1:1: error forged\n") == []
+
+
+def test_both_kinds_of_problem_are_reported_together() -> None:
+    assert stream_problems("\u202e\rHOSTILE-cr") == [
+        "forbidden character U+000D",
+        "forbidden character U+202E",
+        "a line starts with the name of cr",
+    ]
+
+
+def _kind(path: Path) -> str:
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        return "link"
+    if stat.S_ISFIFO(mode):
+        return "pipe"
+    return "file" if stat.S_ISREG(mode) else "folder" if stat.S_ISDIR(mode) else "other"
+
+
+def test_the_entries_tree_has_a_clean_skill_and_a_skill_whose_entries_are_hostile(
+    tmp_path: Path,
+) -> None:
+    tree = write_hostile_entries(tmp_path)
+    assert (tree.skills_dir / "one" / SKILL_FILE).is_file()
+    (demo,) = tree.skill_dirs
+    assert demo == tree.skills_dir / "demo"
+    assert (demo / SKILL_FILE).is_file()
+
+
+@pytest.mark.parametrize(
+    ("folder", "prefix", "suffix", "kind"),
+    [
+        ("demo/references", "", ".md", "file"),
+        ("demo/scripts", "", ".sh", "file"),
+        ("demo", "ln-", "", "link"),
+        ("demo", "ff-", "", "pipe"),
+        ("", "dl-", "", "link"),
+        ("", "pp-", "", "pipe"),
+    ],
+)
+def test_the_entries_tree_holds_one_entry_of_each_kind_for_each_piece(
+    tmp_path: Path, folder: str, prefix: str, suffix: str, kind: str
+) -> None:
+    tree = write_hostile_entries(tmp_path)
+    for piece in HOSTILE:
+        assert _kind(tree.skills_dir / folder / f"{prefix}{piece.text}{suffix}") == kind
+
+
+@pytest.mark.parametrize(("prefix", "kind"), [("sk-", "link"), ("fi-", "pipe")])
+def test_the_entries_tree_has_skill_folders_whose_skill_file_is_not_a_file(
+    tmp_path: Path, prefix: str, kind: str
+) -> None:
+    tree = write_hostile_entries(tmp_path)
+    for piece in HOSTILE:
+        assert _kind(tree.skills_dir / f"{prefix}{piece.text}" / SKILL_FILE) == kind
+
+
+def test_every_link_of_the_entries_tree_points_at_nothing(tmp_path: Path) -> None:
+    tree = write_hostile_entries(tmp_path)
+    links = [path for path in tree.skills_dir.rglob("*") if path.is_symlink()]
+    assert len(links) == 3 * len(HOSTILE)
+    skill_links = [path for path in links if path.name == SKILL_FILE]
+    others = [path for path in links if path.name != SKILL_FILE]
+    assert all(not path.exists() for path in others)
+    assert all(path.resolve().is_relative_to(tmp_path.resolve()) for path in skill_links)
