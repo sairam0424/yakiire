@@ -1,39 +1,79 @@
 """The scan of a module for the places that start a process (contract IC-30, static part).
 
-A module starts a process through the standard library in a handful of ways: it imports one of the
-modules made for it (`subprocess`, `pty`, `multiprocessing`, `_posixsubprocess`), it calls one of
-the starters of `os` (`system`, `popen`, `fork`, `exec*`, `spawn*`, `posix_spawn*`), or one of
-the starters of the event loop (`create_subprocess_exec` and `create_subprocess_shell` of
-`asyncio`, `subprocess_exec` and `subprocess_shell` of a loop). Which name the code gives the
-module or the function does not matter, so the scan first reads what each local name was bound to
-(`import os as x`, `from os import system as run`, `x = os`) and then looks at every name and
-every chain of attributes by what it stands for. It also files the ways to reach a starter
-without naming it: a star import of `os` or `asyncio`, a module named by a string (`__import__`,
-`import_module`, `getattr(os, "system")`), and `eval` or `exec`.
+A module starts a process through the standard library in a handful of ways, and the scan files
+each of them:
 
-What a static scan does not see: a name that is computed at run time, and code read from a file.
-The scan reads text and never imports or runs any of it.
+* it imports one of the modules made for it or built on it: `subprocess`, `pty`, `multiprocessing`
+  and `_posixsubprocess`; `posix` and `nt` (the modules `os` is built on, so `posix.system` is
+  `os.system`) and `_winapi`; `ctypes` and `_ctypes` (a function loaded from the C library, such
+  as `system`); `webbrowser` (it starts the browser); `venv` (it runs `ensurepip`) and `pipes` (a
+  shell pipeline); and `concurrent.futures.process`;
+* it calls one of the starters of `os` (`system`, `popen`, `startfile`, `fork`, `exec*`, `spawn*`,
+  `posix_spawn*`);
+* it takes `concurrent.futures.ProcessPoolExecutor` (`ThreadPoolExecutor` of the same package
+  starts no process and is left alone);
+* it calls one of the starters of the event loop (`create_subprocess_exec` and
+  `create_subprocess_shell` of `asyncio`, `subprocess_exec` and `subprocess_shell` of a loop).
+
+Which name the code gives the module or the function does not matter, so the scan first reads what
+each local name was bound to (`import os as x`, `from os import system as run`, `x = os`) and then
+looks at every name and every chain of attributes by what it stands for. It also files the ways to
+reach a starter without naming it: a star import of `os`, `asyncio` or `concurrent.futures`, a
+module named by a string (`__import__`, `import_module`, `getattr(os, "system")`), a bare string
+that equals the name of a module of the first list (so `sys.modules["posix"]` is seen, and so is
+`os.name == "posix"`, which the package does not write and a reviewer would have to allow), and
+`eval` or `exec`.
+
+What a static scan does not see: a name that is computed at run time; code read from a file; and
+library code that starts a process from inside without a module of the lists above being named
+(the CGI handler of `http.server`, the forking servers of `socketserver`, the pagers of `pydoc`,
+the probes of `platform`, third-party packages). The package imports none of them, and a reviewer
+reads every new import of the standard library. The scan reads text and never imports or runs any
+of it.
 """
 
 import ast
 from collections.abc import Mapping, Sequence
 from typing import Final
 
-PROCESS_MODULES: Final = frozenset({"subprocess", "pty", "multiprocessing", "_posixsubprocess"})
+# modules whose import is a use, and whose name as a bare string is one too
+PROCESS_MODULES: Final = frozenset(
+    {
+        "subprocess",
+        "pty",
+        "multiprocessing",
+        "_posixsubprocess",
+        "posix",
+        "nt",
+        "_winapi",
+        "ctypes",
+        "_ctypes",
+        "webbrowser",
+        "venv",
+        "pipes",
+    }
+)
+# the module of a package that holds threads too (`concurrent.futures`): the module is the use
+PROCESS_SUBMODULES: Final = frozenset({"concurrent.futures.process"})
+# packages that hold a starter among other things: named by a string they are a use
+STARTER_PACKAGES: Final = frozenset({"os", "asyncio", "concurrent.futures"})
 SUBPROCESS_STARTERS: Final = frozenset(
     {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 )
-OS_STARTERS: Final = frozenset({"system", "popen", "fork", "forkpty"})
+OS_STARTERS: Final = frozenset({"system", "popen", "startfile", "fork", "forkpty"})
 OS_STARTER_PREFIXES: Final = ("exec", "spawn", "posix_spawn")
+PROCESS_POOL_NAMES: Final = frozenset(
+    {"concurrent.futures.ProcessPoolExecutor", "concurrent.futures.process.ProcessPoolExecutor"}
+)
 LOOP_STARTERS: Final = frozenset(
     {"create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell"}
 )
-# modules that must not be imported by a string: the ones above, and the two that hold starters
-STRING_IMPORT_MODULES: Final = PROCESS_MODULES | {"os", "asyncio"}
 IMPORT_BY_NAME: Final = frozenset({"import_module", "__import__"})
 IMPORT_NAME_KEYWORD: Final = "name"  # the parameter of both that takes the module
 RUN_TEXT: Final = frozenset({"eval", "exec", "__import__"})
-STAR_IMPORT_SOURCES: Final = frozenset({"os", "asyncio", "asyncio.subprocess"})
+STAR_IMPORT_SOURCES: Final = frozenset(
+    {"os", "asyncio", "asyncio.subprocess", "concurrent.futures"}
+)
 # a copy of a copy of a module (`b = os`, `c = b`, ...) is followed this far
 MAX_COPY_PASSES: Final = 8
 
@@ -68,6 +108,19 @@ def resolve(node: ast.expr, bound: Origins) -> tuple[str, ...]:
     return tuple(".".join((origin, *attributes)) for origin in bound.get(root, (root,)))
 
 
+def is_below(dotted: str, package: str) -> bool:
+    """True when `dotted` is the package or a module inside it (`os.path` is below `os`)."""
+    return dotted == package or dotted.startswith(f"{package}.")
+
+
+def is_process_module(dotted: str) -> bool:
+    """True when importing the module `dotted` is a use: it is one of the modules that start
+    processes, or inside one."""
+    if dotted.split(".")[0] in PROCESS_MODULES:
+        return True
+    return any(is_below(dotted, module) for module in PROCESS_SUBMODULES)
+
+
 def starter_name(dotted: str) -> str | None:
     """What a starter is called (`os.system`, `subprocess.run`, `create_subprocess_exec`), or None
     when the dotted name is not one."""
@@ -80,6 +133,8 @@ def starter_name(dotted: str) -> str | None:
         and (rest[0] in OS_STARTERS or rest[0].startswith(OS_STARTER_PREFIXES))
     ):
         return f"os.{rest[0]}"
+    if dotted in PROCESS_POOL_NAMES:
+        return "concurrent.futures.ProcessPoolExecutor"
     last = rest[-1] if rest else head
     return last if last in LOOP_STARTERS else None
 
@@ -180,19 +235,20 @@ class Starters(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            if alias.name.split(".")[0] in PROCESS_MODULES:
+            if is_process_module(alias.name):
                 suffix = f" as {alias.asname}" if alias.asname else ""
                 self._record(f"import {alias.name}{suffix}")
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level != 0 or not node.module:
             return
-        if node.module.split(".")[0] in PROCESS_MODULES:
+        if is_process_module(node.module):
             self._record(f"from {node.module} import {', '.join(a.name for a in node.names)}")
             return
         for alias in node.names:
             star = alias.name == "*" and node.module in STAR_IMPORT_SOURCES
-            if star or starter_name(f"{node.module}.{alias.name}") is not None:
+            member = f"{node.module}.{alias.name}"
+            if star or starter_name(member) is not None or is_process_module(member):
                 self._record(f"from {node.module} import {alias.name}")
 
     def _starters_of(self, node: ast.expr) -> list[str]:
@@ -231,7 +287,9 @@ class Starters(ast.NodeVisitor):
         if not isinstance(argument, ast.Constant):
             return
         module = argument.value
-        if isinstance(module, str) and module.split(".")[0] in STRING_IMPORT_MODULES:
+        if not isinstance(module, str):
+            return
+        if is_process_module(module) or any(is_below(module, pkg) for pkg in STARTER_PACKAGES):
             self._record(f"the module {module!r} imported by name")
 
     def _note_getattr(self, node: ast.Call) -> None:
