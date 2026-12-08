@@ -27,7 +27,6 @@ import pytest
 from tests.contracts.ratio_b import (
     BLAME_AT_ONCE_S,
     FLOOR_S,
-    KNOWN_RED,
     LANE_PACKAGES,
     LARGE_SIZE,
     MEASURES_TO_BLAME,
@@ -303,19 +302,6 @@ def test_a_run_that_is_not_noise_ends_the_timing() -> None:
 
     assert best_of(5, work, "x") >= SLOW_RUN_S
     assert len(calls) == 1
-
-
-def test_the_regexes_known_to_be_quadratic_are_the_six_the_stop_reports() -> None:
-    assert set(KNOWN_RED) == {
-        "yakiire.core.skillfmt.ignore_grammar.IGNORE_TAIL_RE",
-        "yakiire.core.lint.rules.links._SCHEME_RE",
-        "yakiire.core.lint.rules.workflow_steps._FIRST_WORD_RE",
-        "yakiire.security.frontmatter._KEY_RE",
-        "yakiire.security.frontmatter._MAPPING_RE",
-        "yakiire.security.frontmatter._PROPERTIES_RE",
-    }
-    labels = {target.label for target in TARGETS}
-    assert set(KNOWN_RED) <= labels
 
 
 def test_a_run_at_the_spec_limit_at_the_small_size_is_blamed_at_once_and_ends_the_pattern() -> None:

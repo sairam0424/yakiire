@@ -1,4 +1,5 @@
-"""Finding the regular expressions of the two lanes and timing them (IC-16, S12 6.2).
+"""Finding the regular expressions of the two lanes and timing them the way the source calls them
+(IC-16, S12 6.2).
 
 `discover_patterns` imports every module of the two lanes (`LANE_PACKAGES`: the shared leaves and
 the linter, and the scanner) and collects the compiled patterns they hold: a module attribute that
@@ -6,24 +7,36 @@ is a pattern, or a tuple, list, set or mapping of them (at any depth), and the p
 factory without arguments returns (the lazily built ones), and the patterns of the scanner's
 catalogue by name. Every pattern is listed once, under the first module that holds it.
 
-`ratio_problems` times the work a rule does with a pattern (all its matches over a text, as one
-window) on each input of two sets of texts and blames a pattern for which four times the text took
-eight times as long or more, where the small run took over `FLOOR_S` (below that a timer
-reads noise).
+`lane_usage` reads how the source calls each of them (`usage_b`: an AST scan; a key is the method,
+and `@offset` when the call passes a start offset, and `indirect` is any other mention). `work_of`
+is the work one key stands for, at the anchor the source uses: one `match` at a fixed position is
+not one `finditer` over every start. `ratio_problems` times that work on each input of two sets of
+texts, for each way a pattern is called, and blames a pattern for which four times the text took
+eight times as long or more, where the small run took over `FLOOR_S` (below that a timer reads
+noise).
 """
 
+import ast
 import gc
 import importlib
 import inspect
 import pkgutil
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 from types import ModuleType
 from typing import Final
 
+from tests.contracts.usage_b import (
+    INDIRECT,
+    Usage,
+    merge_usage,
+    split_key,
+    usage_in_tree,
+)
 from tests.support.adversarial import B_INPUT_IDS, b_inputs
 
 LANE_PACKAGES: Final = ("yakiire.core.skillfmt", "yakiire.core.lint", "yakiire.security")
@@ -43,31 +56,8 @@ MEASURES_TO_BLAME: Final = 2  # a pattern is blamed only when two measures in a 
 
 type Work = Callable[[str], object]
 
-# Regexes of the two lanes that are quadratic on the cost inputs (found by this suite: three of the
-# scanner lane in src/yakiire/security/frontmatter.py, the reader of the frontmatter of SKILL.md,
-# and three of the linter lane and its shared leaf). Each is measured
-# at 5,000 and at 20,000 characters, four times the length, of the input named. The ratio test is
-# marked as an expected failure for these and does not run them: each takes seconds on one input.
-_QUADRATIC: Final = (
-    "four times the length took {ratio} times as long ({small} s at 5,000, {large} s at 20,000)"
-)
-KNOWN_RED: Final[Mapping[str, str]] = {
-    "yakiire.core.skillfmt.ignore_grammar.IGNORE_TAIL_RE": "quadratic on ` ` x n then `x` "
-    "(the shared leaf of the base, src/yakiire/core/skillfmt/ignore_grammar.py): "
-    + _QUADRATIC.format(ratio="16.0", small="0.033", large="0.528"),
-    "yakiire.core.lint.rules.links._SCHEME_RE": "quadratic on `A` x n (lane S01, "
-    "src/yakiire/core/lint/rules/links.py): "
-    + _QUADRATIC.format(ratio="16.0", small="0.030", large="0.481"),
-    "yakiire.core.lint.rules.workflow_steps._FIRST_WORD_RE": "quadratic on a run of spaces or "
-    "line breaks (lane S01, src/yakiire/core/lint/rules/workflow_steps.py): "
-    + _QUADRATIC.format(ratio="14.3", small="0.288", large="4.107"),
-    "yakiire.security.frontmatter._KEY_RE": "quadratic on `A` x n: "
-    + _QUADRATIC.format(ratio="16.7", small="0.187", large="3.117"),
-    "yakiire.security.frontmatter._MAPPING_RE": "quadratic on `curl ` then `a ` x n: "
-    + _QUADRATIC.format(ratio="16.0", small="0.458", large="7.337"),
-    "yakiire.security.frontmatter._PROPERTIES_RE": "quadratic on ` ` x n then `x`: "
-    + _QUADRATIC.format(ratio="16.0", small="0.150", large="2.404"),
-}
+ANCHOR_OFFSET: Final = 1  # where a call that passes a start offset starts: a few columns in
+DEFAULT_METHOD: Final = "finditer"  # how a pattern the source never calls by name is timed
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,13 +138,44 @@ def inputs_of(size: int) -> Mapping[str, str]:
     return dict(zip(B_INPUT_IDS, b_inputs(size), strict=True))
 
 
-def every_match(pattern: re.Pattern[str]) -> Work:
-    """The work a rule does with a pattern: all its matches over a text, as one window."""
+type Maker = Callable[[re.Pattern[str], int], Work]
 
-    def work(text: str) -> object:
-        return sum(1 for _ in pattern.finditer(text))
+# The work of each method of a pattern, from the offset a call passes (0 when it passes none).
+_MAKERS: Final[Mapping[str, Maker]] = {
+    "match": lambda pattern, start: lambda text: pattern.match(text, start),
+    "fullmatch": lambda pattern, start: lambda text: pattern.fullmatch(text, start),
+    "search": lambda pattern, start: lambda text: pattern.search(text, start),
+    "finditer": lambda pattern, start: lambda text: sum(1 for _ in pattern.finditer(text, start)),
+    "findall": lambda pattern, start: lambda text: pattern.findall(text, start),
+    "sub": lambda pattern, start: lambda text: pattern.sub("", text),
+    "split": lambda pattern, start: lambda text: pattern.split(text),
+}
 
-    return work
+
+def work_of(pattern: re.Pattern[str], key: str) -> Work:
+    """The work a call of the way `key` names does with `pattern` over one text: the method of the
+    key, from `ANCHOR_OFFSET` when the key passes a start offset. `indirect` is `finditer`, the
+    conservative way."""
+    method, has_offset = split_key(key)
+    maker = _MAKERS.get(DEFAULT_METHOD if method == INDIRECT else method)
+    if maker is None:
+        raise ValueError(f"no work is known for the way of calling a pattern named {key!r}")
+    return maker(pattern, ANCHOR_OFFSET if has_offset else 0)
+
+
+def _tree_of(module: ModuleType) -> ast.Module:
+    assert module.__file__ is not None, module.__name__
+    return ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+
+
+@cache
+def lane_usage() -> Usage:
+    """The ways the source of the two lanes calls each pattern of `discover_patterns()`, by label
+    (sorted keys; `indirect` for a pattern no line calls by name)."""
+    targets = discover_patterns()
+    labels = {id(target.pattern): target.label for target in targets}
+    parts = [usage_in_tree(_tree_of(module), vars(module), labels) for module in _lane_modules()]
+    return merge_usage(parts, [target.label for target in targets])
 
 
 def best_of(runs: int, work: Work, text: str) -> float:
@@ -223,19 +244,18 @@ def _at_once_blame(label: str, input_id: str, took_s: float, size: int) -> str:
     )
 
 
-def ratio_problems(
+def _problems_of_work(
     label: str,
-    pattern: re.Pattern[str],
+    work: Work,
     small_inputs: Mapping[str, str],
     large_inputs: Mapping[str, str],
     *,
-    floor_s: float = FLOOR_S,
-    timer: Timer = best_of,
+    floor_s: float,
+    timer: Timer,
 ) -> list[str]:
-    """The blames of `pattern` over the inputs. A ratio blame must hold twice: a first measure that
-    blames is taken again, so that a busy moment of the machine is not mistaken for growth. A
-    small run of `BLAME_AT_ONCE_S` is blamed at once and ends the pattern."""
-    work = every_match(pattern)
+    """The blames of one way of calling a pattern over the inputs. A ratio blame must hold twice: a
+    first measure that blames is taken again, so that a busy moment of the machine is not mistaken
+    for growth. A small run of `BLAME_AT_ONCE_S` is blamed at once and ends the way."""
     problems: list[str] = []
     for input_id, small_text in small_inputs.items():
         large_text = large_inputs[input_id]
@@ -261,4 +281,38 @@ def ratio_problems(
                 break
         if blame is not None:
             problems.append(blame)
+    return problems
+
+
+def _distinct_ways(usage: Sequence[str]) -> tuple[str, ...]:
+    """The keys of `usage` that are not the same work as an earlier one (`indirect` is finditer)."""
+    first: dict[str, str] = {}
+    for key in usage:
+        first.setdefault(DEFAULT_METHOD if key == INDIRECT else key, key)
+    return tuple(first.values())
+
+
+def ratio_problems(
+    label: str,
+    pattern: re.Pattern[str],
+    small_inputs: Mapping[str, str],
+    large_inputs: Mapping[str, str],
+    *,
+    floor_s: float = FLOOR_S,
+    timer: Timer = best_of,
+    usage: Sequence[str] = (INDIRECT,),
+) -> list[str]:
+    """The blames of `pattern` over the inputs, for each way of calling it in `usage` (the keys of
+    `lane_usage`; a way that is the same work as an earlier one is timed once). A blame names the
+    way, as `label [key]`."""
+    problems: list[str] = []
+    for key in _distinct_ways(usage):
+        problems += _problems_of_work(
+            f"{label} [{key}]",
+            work_of(pattern, key),
+            small_inputs,
+            large_inputs,
+            floor_s=floor_s,
+            timer=timer,
+        )
     return problems
