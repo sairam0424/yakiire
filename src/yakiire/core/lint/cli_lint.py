@@ -4,13 +4,15 @@ This module only declares the commands: the options, their choices and their hel
 does is in `commands.py`, imported inside the command body, so that `import yakiire.cli` loads
 neither the engine nor the YAML and Markdown libraries. A `YakiireError` raised inside a command
 is turned into `error: <message>` on standard error and the exit code of the error (the test
-runner bypasses `main()`, so it is done here, as `cli_common` asks).
+runner bypasses `main()`, so it is done here, as `cli_common` asks). A PATH is read as text, so
+that an empty one is seen and refused before anything else is done (`Path("")` is `.`: an unset
+shell variable would lint the working folder).
 
 Exit codes of `check`: 0 the gate passes and the coverage is complete, 1 a gate fails (per
 `--fail-on`), 2 a usage error, 3 the coverage is partial or a rule failed to run; 1 wins over 3.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, NoReturn
@@ -19,6 +21,7 @@ import typer
 
 from yakiire.cli_common import FormatOption, JsonOption, resolve_format
 from yakiire.core.errors import YakiireError
+from yakiire.core.exitcodes import ExitCode
 
 DEFAULT_MAX_FINDINGS: Final = 200
 
@@ -48,8 +51,9 @@ class FailOnChoice(StrEnum):
 
 
 _PATH_HELP: Final = "A skill folder, a folder named skills, a plugin root or a repository."
+_EMPTY_PATH: Final = "error: empty path: name a folder to {verb} (use . for the working folder)"
 
-PathsArgument = Annotated[list[Path], typer.Argument(metavar="PATH...", help=_PATH_HELP)]
+PathsArgument = Annotated[list[str], typer.Argument(metavar="PATH...", help=_PATH_HELP)]
 TierOption = Annotated[
     TierChoice | None, typer.Option("--tier", help="The gate to apply (default: domain).")
 ]
@@ -151,6 +155,16 @@ def _finish(action: Callable[[], int]) -> NoReturn:
     raise typer.Exit(code)
 
 
+def _folders(paths: Sequence[str], verb: str) -> tuple[Path, ...]:
+    """The folders a command is told to work on. An empty argument is refused, whatever else is
+    given: `Path("")` is `.`, so a shell variable that was never set would make the command read
+    the working folder and pass."""
+    if "" in paths:
+        typer.echo(_EMPTY_PATH.format(verb=verb), err=True)
+        raise typer.Exit(int(ExitCode.USAGE))
+    return tuple(Path(each) for each in paths)
+
+
 @lint_app.command("check")
 def check(
     paths: PathsArgument,
@@ -175,10 +189,11 @@ def check(
     every note to standard error. Exit codes: 0 the gate passes and the coverage is complete,
     1 a gate fails, 2 a usage error, 3 the coverage is partial or a rule failed to run.
     """
+    folders = _folders(paths, "check")
     from yakiire.core.lint.commands import CheckOptions, run_check
 
     options = CheckOptions(
-        paths=tuple(paths),
+        paths=folders,
         tier=None if tier is None else tier.value,
         targets=tuple(item.value for item in target or ()),
         select=tuple(select or ()),
@@ -220,7 +235,8 @@ def stages(paths: PathsArgument, fmt: FormatOption = None, as_json: JsonOption =
     the skill runs, stage 3 the files read on demand. Reads the files under each PATH and never
     runs any of them.
     """
+    folders = _folders(paths, "measure")
     from yakiire.core.lint.commands import run_stages
 
     chosen = resolve_format(fmt, as_json)
-    _finish(lambda: run_stages(tuple(paths), chosen))
+    _finish(lambda: run_stages(folders, chosen))
