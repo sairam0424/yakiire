@@ -17,4 +17,8 @@ R_LITERAL: Final = "a literal at a call site or in a pattern, with no constant t
 R_ITEM: Final = "the number of an item of the numbered list that the sentence gives"
 R_PLACES: Final = "the three places of the list, tied by the named test of test_docs_ledger"
 R_MIME: Final = "the usual line width of MIME, a standard, not a limit of yakiire"
+R_RULE_LINE: Final = (
+    "the rule reads one physical line at a time: shown by the continued-line tests of "
+    "test_docs_gap_exec_reads"
+)
 R_ONE_IN: Final = "the 1 of '1 in N': the N is tied to a measurement in the same sentence"

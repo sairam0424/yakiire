@@ -35,6 +35,7 @@ class Cause:
 
 LINT_CAUSES: Final = (
     Cause("no `PATH`", ("lint", "check")),
+    Cause("an empty `PATH`", ("lint", "check", "")),
     Cause("a path that does not exist", ("lint", "check", "missing")),
     Cause("starts with a hyphen", ("lint", "check", "--", "-demo")),
     Cause("no `SKILL.md` found under it", ("lint", "check", "empty")),

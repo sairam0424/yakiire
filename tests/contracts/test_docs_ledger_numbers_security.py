@@ -21,6 +21,7 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_ONE_IN,
     R_ORDINARY,
     R_PLACES,
+    R_RULE_LINE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 
@@ -187,18 +188,33 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("more than [60] characters from", R_LITERAL),
     tie("longer than [512] characters that", t.WINDOW_OVERLAP_CHARS),
     prose("longer than [one] window; a", R_DET),
+    prose("(see the [two] entries on", R_COUNT),
     # line 66
+    prose("`SCAN-EXEC-001` reads.** [One] line at", R_RULE_LINE),
+    prose("handed to [one] of them,", R_DET),
+    prose("handed to [one] of them", R_DET),
+    prose("applied to [one]. Each is", R_DET),
+    tie("status is [1] at the", t.EXIT_NEGATIVE),
+    prose("goes past [one] is not", R_DET),
+    # line 67
+    prose("read as [one]: the rule", R_DET),
+    prose("rule sees [one] line, so", R_RULE_LINE),
+    prose("and no [second] pipe on", R_ORDINARY),
+    prose("with a [second] pipe (the", R_ORDINARY),
+    tie("exit status [0]. `eval` of", t.EXIT_OK),
+    tie("exit status [0] unless you", t.EXIT_OK),
+    # line 68
     prose("`SCAN-NET-001`, matches [one] common form", R_DET),
     prose("does only [one] of these", R_DET),
     tie("exit status [0]. `exec` and", t.EXIT_OK),
-    # line 67
+    # line 69
     prose("shows), reports [zero]-width and bidirectional", R_ORDINARY),
     prose("line a [second] time, folded", R_ORDINARY),
     prose("and a [zero]-width character inside", R_ORDINARY),
     prose("has only [one] spelling can", R_DET),
     prose("written with [one] Cyrillic letter", R_DET),
     prose("joiner is [one]), is not", R_DET),
-    # line 68
+    # line 70
     prose("- **Base[64] beyond the", R_NAME),
     prose("beyond the [first] layers.** Only", R_ORDINARY),
     tie("blobs of [200] or more", t.BLOB_MIN_CHARS),
@@ -208,19 +224,19 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("at least [80] percent of", t.PRINTABLE_PERCENT),
     prose("printable. A [third] layer, another", R_ORDINARY),
     prose("alphabet, hexadecimal, rot[13]), a compressed", R_NAME),
-    # line 69
+    # line 71
     prose("and whose [first] bytes are", R_ORDINARY),
     prose("after a [first] line that", R_ORDINARY),
-    # line 70
+    # line 72
     prose("ends in [one] of 15", R_DET),
     tie("one of [15] extensions (`.py`,", t.N_CODE_EXTENSIONS),
     prose("a high [one] (`SCAN-CRED-001`), and", R_DET),
     tie("not weighted [1.3] times as", t.EXEC_FACTOR),
-    # line 71
+    # line 73
     prose("*`, a [first] argument inside", R_ORDINARY),
     prose("unicode_escape`, PEP [263]) is read", R_NAME),
     prose("read as UTF-[8], so the", R_NAME),
-    # line 72
+    # line 74
     tie("file over [8] MiB, a", t.SCAN_FILE_MIB),
     tie("file over [256] KiB (for", t.SCAN_AST_KIB),
     tie("tree), the [60] seconds and", t.SCAN_SECONDS),
@@ -232,10 +248,10 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("findings, or [one] of blank", R_DET),
     prose('happens at [one]"), can keep', R_DET),
     tie("exit status [3] as a", t.EXIT_PARTIAL),
-    # line 73
+    # line 75
     prose("comment silences [one] `lint` finding", R_DET),
     prose("the same [one]-line grammar through", R_DET),
-    # line 74
+    # line 76
     tie("about a [third] of random", t.SHORT_MISS_THIRD),
     tie("of random [32]-character tokens, or", t.REDACT_MIN_CHARS),
     prose("or about [1] in 64", R_ONE_IN),
@@ -244,7 +260,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("secrets of [45] or more", t.LONG_TOKEN_CHARS),
     tie("shorter than [32] characters is", t.REDACT_MIN_CHARS),
     tie("starts at [32] characters. The", t.REDACT_MIN_CHARS),
-    # line 78
+    # line 80
     tie("score of [20] or less,", t.BAND_SAFE_MAX),
     tie("score of [21] or more)", t.FLOOR_HIGH),
     tie("critical finding ([51] or more)", t.FLOOR_CRITICAL),
@@ -254,12 +270,12 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("1, a [half], a quarter,", t.WEIGHT_SECOND),
     tie("half, a [quarter], then nothing,", t.WEIGHT_THIRD),
     prose("the largest [first]), and the", R_ORDINARY),
-    # line 82
+    # line 84
     prose("current folder [first] on its", R_ORDINARY),
     prose("`tests/contracts/test_ic_15_never_execute.py` shows [both].", R_ORDINARY),
-    # line 86
-    prose("report that [one] of them", R_DET),
     # line 88
+    prose("report that [one] of them", R_DET),
+    # line 90
     prose("the field ([32] to 128", R_LITERAL),
     tie("(32 to [128] characters; 64", t.TOKEN_MAX),
     prose("128 characters; [64] for a", R_LITERAL),
@@ -276,10 +292,10 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("a shorter [one]). Its entropy", R_DET),
     tie("starts at [32] characters, so", t.REDACT_MIN_CHARS),
     tie("shorter than [32] characters is", t.REDACT_MIN_CHARS),
-    # line 89
+    # line 91
     tie("growing at [64] MiB (further", t.SPOOL_DAY_MIB),
     tie("stops at [1] MiB (later", t.ERROR_LOG_MIB),
-    # line 91
+    # line 93
     prose("are checked [first] (anything that", R_ORDINARY),
     prose("up to [64] characters (letters,", R_LITERAL),
     prose("naming the [first] three session", R_ORDINARY),
@@ -287,14 +303,14 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("as a [zero]-width joiner) and", R_ORDINARY),
     prose("its kind [first], and a", R_ORDINARY),
     tie("cut to [80] characters and", t.EXCERPT_CHARS),
-    # line 92
+    # line 94
     prose("names the [first] three (`--json`", R_ORDINARY),
     tie("the first [three] (`--json` gives", t.HASH_NOTE_NAMES),
     tie("Its caps ([10,000] files, 20", t.HASH_MAX_FILES),
     tie("(10,000 files, [20] MiB per", t.HASH_MAX_FILE_MIB),
     tie("per file, [100] MiB in", t.HASH_MAX_TOTAL_MIB),
     prose("whole (about [1.2] KB per", R_MEASURED),
-    # line 94
+    # line 96
     prose("bounded, newest [first].** `top` and", R_ORDINARY),
     prose("day files [first] and stop", R_ORDINARY),
     tie("a limit ([200,000] events, 2,000,000", t.SPOOL_ROWS),
@@ -313,9 +329,9 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("200,000 lines, [65] KB lines", R_MEASURED),
     tie("values, and [128] MiB of", t.SPOOL_FILE_MIB),
     prose("MiB of [one]-byte lines. Nothing", R_EXAMPLE),
-    # line 95
+    # line 97
     prose("event reaching [two] hook groups)", R_EXAMPLE),
-    # line 96
+    # line 98
     prose("with a [single] name (a", R_ORDINARY),
     prose("above them [one] at a", R_DET),
     prose("folder costs [both], silently. The", R_ORDINARY),
@@ -332,11 +348,11 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("of mode [0600], and refuse", t.MODE_FILE),
     prose("to write [one] the hook", R_DET),
     tie("read (over [64] KiB). Directories", t.IDENTITY_KIB),
-    # line 97
+    # line 99
     prose("path, or [one] relative to", R_DET),
     prose("that repeats [one] `installPath` under", R_DET),
     prose("that folder [once] per key", R_ORDINARY),
     tie("limited to [8] MiB), so", t.SETTINGS_MIB),
-    # line 99
+    # line 101
     tie("with Python [3.12] or newer.", t.PY_MIN),
 )

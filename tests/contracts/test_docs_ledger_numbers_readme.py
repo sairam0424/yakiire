@@ -133,40 +133,45 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("reason of [3] to 200", t.IGNORE_REASON_MIN),
     tie("3 to [200] characters). Where", t.IGNORE_REASON_MAX),
     prose("broken over [two] lines suppresses", R_EXAMPLE),
-    # line 159
+    # line 161
     prose("report is [one] line for", R_FORMAT),
     prose("rule has [one], and a", R_DET),
     prose("a silenced [one] with `[suppressed]`.", R_DET),
     tie("`--max-findings` findings ([200]; the last", t.LINT_MAX_FINDINGS),
     prose("json`) prints [one] JSON document", R_FORMAT),
     prose("stamp, so [two] runs differ", R_EXAMPLE),
-    # line 163
-    tie("| [0] | the", t.EXIT_OK),
-    # line 164
-    tie("| [1] | a", t.EXIT_NEGATIVE),
     # line 165
+    tie("| [0] | the", t.EXIT_OK),
+    # line 166
+    tie("| [1] | a", t.EXIT_NEGATIVE),
+    # line 167
     tie("| [2] | a", t.EXIT_USAGE),
     prose("`yakiire-lint.toml` (or [one] over 64", R_DET),
     tie("one over [64] KiB), an", t.CONFIG_KIB),
-    # line 166
+    # line 168
     tie("| [3] | the", t.EXIT_PARTIAL),
     tie("more than [500] skill folders,", t.LINT_FOLDERS_LISTED),
     tie("longer than [60] seconds, more", t.LINT_SECONDS),
     tie("more than [10,000] findings for", t.LINT_FINDINGS_PER_SKILL),
     prose("findings for [one] skill, or", R_DET),
-    # line 168
+    # line 170
     tie("status is [1], not 3.", t.EXIT_NEGATIVE),
     tie("1, not [3]. `--fail-on` changes", t.EXIT_PARTIAL),
-    # line 170
+    # line 172
     tie("(up to [1] MiB) or", t.SKILL_MD_MIB),
     tie("status is [2] and no", t.EXIT_USAGE),
     prose("not even [one] that was", R_DET),
-    # line 172
+    # line 174
     tie("body.** The [four] workflow rules", t.N_WORKFLOW_RULES),
     tie("at most [65,536] characters. For", t.WORKFLOW_BODY_CHARS),
     prose("a longer [one] each of", R_DET),
     tie("with status [3], and the", t.EXIT_PARTIAL),
-    # line 192
+    # line 176
+    tie("status is [2], nothing is", t.EXIT_USAGE),
+    prose("is written. [One] empty path", R_DET),
+    prose("an empty [one]: it is", R_DET),
+    tie("exist (status [2] as well).", t.EXIT_USAGE),
+    # line 196
     tie("It applies [36] static rules", t.N_SCAN_RULES),
     tie("of ruleset [1.0.0] (`yakiire scan", t.RULESET),
     prose("shows what [one] detects, its", R_DET),
@@ -189,14 +194,14 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("(at least [51] with a", t.FLOOR_CRITICAL),
     tie("at least [21] with a", t.FLOOR_HIGH),
     prose("a high [one]). The risk", R_DET),
-    # line 199
+    # line 203
     tie("with the [eight] text rules:", t.N_TEXT_RULES),
     prose("FILE when [one] is given.", R_DET),
-    # line 200
+    # line 204
     prose("where each [one] looks. |", R_DET),
-    # line 201
+    # line 205
     prose("| Explain [one] scan rule:", R_DET),
-    # line 203
+    # line 207
     prose("score of [0] to 20,", R_RANGE),
     tie("0 to [20], and a", t.BAND_SAFE_MAX),
     tie("that the [36] rules found", t.N_SCAN_RULES),
@@ -205,7 +210,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("so those [two] are never", R_COUNT),
     tie("Exit status [0] means even", t.EXIT_OK),
     tie("result exits [0] by default.", t.EXIT_OK),
-    # line 205
+    # line 209
     prose("the folder, [one] at a", R_DET),
     prose("is the [one] that was", R_DET),
     prose("from the [first] 512 bytes", R_ORDINARY),
@@ -228,24 +233,24 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("more than [200,000] entries of", t.TREE_MAX_ENTRIES),
     prose("listed; the [first] line of", R_ORDINARY),
     tie("exit status [3]), so it", t.EXIT_PARTIAL),
-    # line 207
+    # line 211
     prose("ruleset), then [one] line for", R_FORMAT),
     tie("at most [80] characters that", t.EXCERPT_CHARS),
     prose("json`) prints [one] compact JSON", R_FORMAT),
     prose("folder scanned [twice] from the", R_ORDINARY),
-    # line 211
+    # line 215
     tie("| [0] | no", t.EXIT_OK),
-    # line 212
+    # line 216
     tie("| [1] | some", t.EXIT_NEGATIVE),
     tie("still exits [0] unless you", t.EXIT_OK),
-    # line 213
+    # line 217
     tie("| [2] | a", t.EXIT_USAGE),
     prose("`PATH` is [one]: write `.`", R_DET),
-    # line 214
+    # line 218
     tie("| [3] | nothing", t.EXIT_PARTIAL),
     tie("scanned (the [six] kinds above:", t.N_UNSCANNED_KINDS),
     tie("or the [60] seconds a", t.SCAN_SECONDS),
-    # line 216
+    # line 220
     tie("precedence is [2], then 1,", t.EXIT_USAGE),
     tie("2, then [1], then 3,", t.EXIT_NEGATIVE),
     tie("1, then [3], then 0.", t.EXIT_PARTIAL),
@@ -254,7 +259,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("complete text, [1] for any", t.EXIT_NEGATIVE),
     tie("any finding, [3] for an", t.EXIT_PARTIAL),
     tie("no finding, [2] for a", t.EXIT_USAGE),
-    # line 218
+    # line 222
     tie("**Exit status [3] is not", t.EXIT_PARTIAL),
     prose("the files [one] after the", R_ORDINARY),
     prose("other, `SKILL.md` [first] and the", R_ORDINARY),
@@ -262,11 +267,11 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("or the [60] seconds stops", t.SCAN_SECONDS),
     prose("noisy, or [one] of nothing", R_DET),
     tie("treat status [3] as a", t.EXIT_PARTIAL),
-    # line 220
+    # line 224
     prose("dot, the [first] 500 by", R_ORDINARY),
     tie("the first [500] by name.", t.SKILLS_PER_PLUGIN),
     prose("therefore give [two] different lists.", R_COUNT),
-    # line 222
+    # line 226
     tie("runs the [eight] text rules", t.N_TEXT_RULES),
     prose("whitespace padding, base[64] blobs, external", R_NAME),
     tie("at most [4] x `--max-chars`", t.TEXT_BYTES_PER_CHAR),
@@ -274,34 +279,34 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("(`--max-chars` is [1,048,576] by default);", t.TEXT_DEFAULT_MAX_CHARS),
     prose("limit, or [one] that is", R_DET),
     prose("is not UTF-[8], is not", R_NAME),
-    # line 224
+    # line 228
     prose("sit on [one] line (see", R_ONE_LINE),
     prose("exactly that [one]-line grammar through", R_ONE_LINE),
     prose("broken over [two] lines is", R_EXAMPLE),
-    # line 226
-    prose("current folder [first] on its", R_ORDINARY),
     # line 230
+    prose("current folder [first] on its", R_ORDINARY),
+    # line 234
     prose("says version [2.1.252] or later;", R_EXTERNAL),
     prose("it in [2.1.261]). The documentation", R_EXTERNAL),
     prose("on a [third]-party provider such", R_ORDINARY),
     prose("so the [two] can disagree;", R_COUNT),
     prose("you, read [both]. yakiire reads", R_ORDINARY),
-    # line 236
+    # line 240
     prose("parsed whole ([one] over 8", R_DET),
     tie("(one over [8] MiB is", t.SETTINGS_MIB),
-    # line 237
+    # line 241
     prose("note; the [second] file is", R_ORDINARY),
-    # line 238
+    # line 242
     prose("path, or [one] relative to", R_DET),
-    # line 240
+    # line 244
     prose("What each [one] reads, and", R_DET),
     tie("cut to [80] characters and", t.EXCERPT_CHARS),
-    # line 242
+    # line 246
     tie("up to [64] characters, with", t.NAME_PART_MAX),
     prose("see [SECURITY.md](SECURITY.md). [One] note does", R_DET),
     prose("names the [first] three, relative", R_ORDINARY),
     tie("the first [three], relative to", t.NAMED_PATHS),
-    # line 244
+    # line 248
     prose("`--json` is [one] clean JSON", R_FORMAT),
     prose("count of [zero] rows (count", R_VALUE),
     tie("On exit [2] `top` and", t.EXIT_USAGE),
@@ -315,34 +320,34 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("with 0, [1], 2 or", t.EXIT_NEGATIVE),
     tie("0, 1, [2] or 3,", t.EXIT_USAGE),
     tie("2 or [3], and the", t.EXIT_PARTIAL),
-    # line 248
+    # line 252
     prose("files after [30] days by", R_EXTERNAL),
-    # line 250
+    # line 254
     prose("names the [first] three), and", R_ORDINARY),
     tie("the first [three]), and says", t.NAMED_PATHS),
     tie("longer than [8] MiB is", t.TRANSCRIPT_LINE_MIB),
-    # line 252
+    # line 256
     prose("in the [first] 400 characters", R_ORDINARY),
     tie("the first [400] characters of", t.TYPED_HEAD_CHARS),
     tie("the next [three] rows (the", t.LOOKAHEAD_ROWS),
-    # line 253
+    # line 257
     prose("you use [once] a quarter", R_EXAMPLE),
     prose("once a [quarter] looks unused", R_EXAMPLE),
     tie("on a [28]-day window.", t.DAYS_DEFAULT),
-    # line 255
+    # line 259
     prose("to switch [one] off.", R_DET),
-    # line 256
+    # line 260
     prose("took about [5] times its", R_MEASURED),
     tie("and with [256] or more", t.PARALLEL_MIN_FILES),
     tie("up to [8] worker processes.", t.MAX_WORKERS),
-    # line 257
+    # line 261
     prose("a typed [one] that expands", R_DET),
-    # line 258
+    # line 262
     prose("was found; [both] can list", R_ORDINARY),
     tie("not YAML ([eight] forms of", t.N_HIDDEN_FORMS),
     prose("and that base[64] is decoded", R_NAME),
     tie("depth of [2].", t.BLOB_DEPTH),
-    # line 259
+    # line 263
     prose("limit makes [one] partial.** A", R_DET),
     tie("file over [8] MiB, a", t.SCAN_FILE_MIB),
     tie("file over [256] KiB, a", t.SCAN_AST_KIB),
@@ -360,42 +365,42 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("entries, or [one] whose rules", R_DET),
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB, has", t.LINT_READ_MIB),
-    # line 262
+    # line 266
     prose("of the [third]-party scanner SkillSpector", R_ORDINARY),
-    # line 280
+    # line 284
     tie("and exits [0] within 5", t.EXIT_OK),
     tie("0 within [5] seconds: it", t.HOOK_SECONDS),
-    # line 281
+    # line 285
     prose("at most [one] short line", R_FORMAT),
     tie("(at most [4096] bytes) to", t.ENVELOPE_BYTES),
     tie("(private, mode [0600]; the day", t.MODE_FILE),
     tie("growing at [1] MiB), except", t.ERROR_LOG_MIB),
     tie("nothing, exits [0] even on", t.EXIT_OK),
     prose("took about [20] ms on", R_MEASURED),
-    # line 282
+    # line 286
     tie("allowlist of [28] fields (event", t.N_ENVELOPE_FIELDS),
     prose("Code supplies [one], as long", R_DET),
     prose("at most [64] characters of", R_LITERAL),
-    # line 283
+    # line 287
     prose("`telemetry/dropped.count` only [once] a day's", R_ORDINARY),
     prose("its cap ([one] byte per", R_DET),
     prose("symlink to [one], of at", R_DET),
     tie("at most [1] MiB; anything", t.STATE_FILE_MIB),
-    # line 284
+    # line 288
     prose("symlink, when [one] of the", R_DET),
     prose("with a [single] name. No", R_ORDINARY),
     prose("writes nothing. ([One] exception: if", R_DET),
-    # line 285
+    # line 289
     prose("day files [first], skip day", R_ORDINARY),
     tie("or over [128] MiB, and", t.SPOOL_FILE_MIB),
     tie("a limit ([200,000] events, 2,000,000", t.SPOOL_ROWS),
     tie("(200,000 events, [2,000,000] lines or", t.SPOOL_LINES),
     tie("lines or [256] MiB) with", t.SPOOL_TOTAL_MIB),
-    # line 286
+    # line 290
     tie("capped at [64] MiB. yakiire", t.SPOOL_DAY_MIB),
-    # line 299
-    prose("latency and [one] transcript-scan timing", R_DET),
     # line 303
+    prose("latency and [one] transcript-scan timing", R_DET),
+    # line 307
     tie("Apache-[2.0], see `LICENSE`.", t.LICENSE_VERSION),
     prose("see `LICENSE`. [Third]-party attributions are", R_ORDINARY),
 )

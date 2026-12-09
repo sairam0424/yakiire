@@ -327,6 +327,24 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- `SCAN-EXEC-001` reads a do",
+        (
+            rule("SCAN-EXEC-001"),
+            external("names of programs of the shell, shown to the reader", "env", "sudo", "tee"),
+        ),
+    ),
+    Entry(
+        "- `SK-REF-001` compares the",
+        (rule("SK-REF-001"),),
+    ),
+    Entry(
+        "- `lint check` and `lint sta",
+        (
+            cmd("", "lint check", "lint stages", "scan"),
+            code("PATH"),
+        ),
+    ),
+    Entry(
         "- no rule for a payload that",
         (
             code("exec", "eval", "SKILL.md"),

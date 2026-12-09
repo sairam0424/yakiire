@@ -379,6 +379,10 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "**Names are compared as writ",
+        (rule("SK-REF-001"),),
+    ),
+    Entry(
         "**Output, notes and exit sta",
         (
             literal(
@@ -400,6 +404,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
         "| 2 | a usage error: no `PAT",
         (
             code("PATH", "SKILL.md", "yakiire-lint.toml"),
+            exists("."),
             opt("lint check", "--output", "--home", "--record"),
             printed("error: internal error (TypeName)"),
         ),
@@ -430,6 +435,16 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
         (
             rule("SK-WF-001", "SK-WF-004"),
             printed("gate PASS"),
+        ),
+    ),
+    Entry(
+        "**An empty path.** `lint che",
+        (
+            cmd("", "lint check", "lint stages", "scan", "lint rules", "lint explain"),
+            code("PATH", "measure"),
+            printed("error: empty path: name a folder to check (use . for the working folder)"),
+            opt("lint check", "--output", "--record"),
+            exists("."),
         ),
     ),
     Entry(
