@@ -31,6 +31,7 @@ All notable changes are listed here. The format is based on [Keep a Changelog](h
 - `lint check`: a skill body over 65,536 characters makes the four workflow rules `SK-WF-001` to `SK-WF-004` fail with a note and ends the run with exit status 3, even when the last line says `gate PASS`.
 - `SK-REF-001` counts a path that begins with `scripts/`, `references/` or `assets/` as a reference wherever the body writes it (a sentence, a code span, a code block, a link), and its error cannot be suppressed by a comment; a path with a folder in front of it and a bare `scripts/` are not counted outside a link.
 - `--ignore`, and the `ignore` of a `yakiire-lint.toml` in the first folder checked (or above it), leave rules out without a note on the screen; the JSON report lists them under `checks` as `n/a`.
+- A scan that the cap of 10,000 findings or the 60 seconds stops does not read the files after the stop, and ends with exit status 3 whatever its band says: a gate has to treat 3 as a failure.
 
 ### Known limits
 
@@ -41,4 +42,5 @@ Found by a review of the scanner and listed in SECURITY.md (section "What the sc
 - no rule for a payload that a shell script decodes and pipes into a shell, a reverse shell, a recursive delete of the home folder or reading the cookie store of a browser, and `exec` or `eval` in a fenced block of `SKILL.md` is read as prose, not as code: a skill that does one of these can scan `SAFE`;
 - a file that starts with an image or PDF marker is classified as an asset and never read, also when `SKILL.md` tells the agent to run it: `complete yes` means that every file was classified, not that every byte was read;
 - a file is read as code only by its name (one of 15 extensions), an execute bit or a `#!` line: a Python file named `.pyw` or `.txt` gets none of the rules for code;
+- a file of nothing but blank lines costs about 10 seconds of CPU for each MiB, so one of 8 MiB uses the 60 seconds and ends the scan as incomplete;
 - a look-alike letter, or an invisible character that the scan does not list, hides a phrase from the injection rules.

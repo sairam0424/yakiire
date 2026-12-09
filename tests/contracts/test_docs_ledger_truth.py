@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import Final, get_args
 
 from tests.contracts.test_docs_blind_spots import HIDDEN_FORMS, REFUSED_BY_THE_LINTER
+from tests.contracts.test_docs_gap_scan_budget import (
+    BLANK_SECONDS_PER_MIB as _BLANK_SECONDS_PER_MIB,
+)
+from tests.contracts.test_docs_gap_scan_budget import MEASURED_BYTES as _BLANK_MEASURED_BYTES
 from tests.contracts.test_docs_secret_figures import (
     BASE64,
     HEX_LENGTH,
@@ -231,6 +235,8 @@ TEXT_DEFAULT_MAX_CHARS: Final = DEFAULT_MAX_CHARS
 SNIFF_BYTES: Final = HEAD_BYTES
 CODE_EXTENSION_NAMES: Final = frozenset(CODE_EXTENSIONS)
 N_CODE_EXTENSIONS: Final = len(CODE_EXTENSIONS)
+BLANK_SECONDS_PER_MIB: Final = _BLANK_SECONDS_PER_MIB  # CPU seconds measured on 512 KiB, per MiB
+BLANK_MEASURED_KIB: Final = _BLANK_MEASURED_BYTES // KIB
 N_UNSCANNED_KINDS: Final = len(PROVOKED_REASONS)
 N_HIDDEN_FORMS: Final = HIDDEN_FORMS
 N_REFUSED_FORMS: Final = len(REFUSED_BY_THE_LINTER)

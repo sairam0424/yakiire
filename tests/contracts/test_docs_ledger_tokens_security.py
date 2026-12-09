@@ -232,6 +232,10 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (of(t.KNOWN_GAP_TESTS, "test_known_gap_*"),),
     ),
     Entry(
+        "- **The caps.** A file over",
+        (code("SKILL.md"),),
+    ),
+    Entry(
         "- **Anything that happens at",
         (rule("SCAN-EXEC-001", "SCAN-EXT-001"),),
     ),

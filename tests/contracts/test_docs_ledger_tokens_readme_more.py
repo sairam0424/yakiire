@@ -81,6 +81,10 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (cmd("", "scan text"),),
     ),
     Entry(
+        "**Exit status 3 is not a pas",
+        (code("SKILL.md"),),
+    ),
+    Entry(
         "**A plugin.** `yakiire scan",
         (
             cmd("", "yakiire scan plugin PATH...", "lint", "scan"),

@@ -254,6 +254,14 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("complete text, [1] for any", t.EXIT_NEGATIVE),
     tie("any finding, [3] for an", t.EXIT_PARTIAL),
     tie("no finding, [2] for a", t.EXIT_USAGE),
+    # line 218
+    tie("**Exit status [3] is not", t.EXIT_PARTIAL),
+    prose("the files [one] after the", R_ORDINARY),
+    prose("other, `SKILL.md` [first] and the", R_ORDINARY),
+    tie("cap of [10,000] findings or", t.SCAN_FINDINGS),
+    tie("or the [60] seconds stops", t.SCAN_SECONDS),
+    prose("noisy, or [one] of nothing", R_DET),
+    tie("treat status [3] as a", t.EXIT_PARTIAL),
     # line 212
     prose("dot, the [first] 500 by", R_ORDINARY),
     tie("the first [500] by name.", t.SKILLS_PER_PLUGIN),

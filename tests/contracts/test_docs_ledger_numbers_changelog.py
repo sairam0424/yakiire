@@ -120,6 +120,11 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("exit status [3], even when", t.EXIT_PARTIAL),
     # line 33
     prose("in the [first] folder checked", R_ORDINARY),
+    # line 34
+    tie("cap of [10,000] findings or", t.SCAN_FINDINGS),
+    tie("or the [60] seconds stops", t.SCAN_SECONDS),
+    tie("exit status [3] whatever its", t.EXIT_PARTIAL),
+    tie("to treat [3] as a", t.EXIT_PARTIAL),
     # line 33
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
@@ -141,4 +146,9 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 43
     prose("its name ([one] of 15", R_DET),
     tie("(one of [15] extensions), an", t.N_CODE_EXTENSIONS),
+    # line 45
+    tie("costs about [10] seconds of", t.BLANK_SECONDS_PER_MIB),
+    prose("MiB, so [one] of 8", R_DET),
+    tie("one of [8] MiB uses", t.SCAN_FILE_MIB),
+    tie("uses the [60] seconds and", t.SCAN_SECONDS),
 )
