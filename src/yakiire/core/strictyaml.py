@@ -123,8 +123,7 @@ class MappingLoad:
 
     def __post_init__(self) -> None:
         if self.mapping is not None:
-            frozen = {key: _freeze(value) for key, value in self.mapping.items()}
-            object.__setattr__(self, "mapping", MappingProxyType(frozen))
+            object.__setattr__(self, "mapping", freeze_mapping(self.mapping))
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,6 +200,15 @@ def _with_text_keys(loaded: object, scan: _EventScan) -> MappingLoad:
 def _key_pos(scan: _EventScan, index: int) -> _Pos:
     """Where the `index`-th top-level key starts (the root's start should the counts differ)."""
     return scan.keys[index] if index < len(scan.keys) else scan.root_pos
+
+
+def freeze_mapping(mapping: Mapping[str, object]) -> Mapping[str, object]:
+    """A read-only copy of `mapping`, frozen all the way down (see `_freeze`).
+
+    What a `MappingLoad` and the settings schema freeze their mappings with, so that a mapping
+    handed over by a caller who keeps their own dict cannot be changed through it afterwards.
+    """
+    return MappingProxyType({key: _freeze(value) for key, value in mapping.items()})
 
 
 def _freeze(value: object) -> object:
