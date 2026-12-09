@@ -91,6 +91,12 @@ def _readme(lint_rules: int, scan_rules: int) -> tuple[Claim, ...]:
         Claim(README, f"more than {DISCOVERY_ENTRY_CAP} skill folders", "the lint walk cap"),
         Claim(README, f"more than {MAX_FINDINGS_PER_SKILL:,} findings for one skill", "lint cap"),
         Claim(README, f"more than {MAX_FINDINGS:,} findings each end in", "the findings caps"),
+        Claim(
+            README,
+            f"more than {MAX_FILES:,} files, {MAX_FILE_BYTES // MIB} MiB for one file, "
+            f"{MAX_TOTAL_BYTES // MIB} MiB in all, more than {MAX_ENTRIES:,} entries of any kind",
+            "what refuses the folder hash",
+        ),
         Claim(README, f"the first {MAX_SKILLS_PER_DIR} by name", "the skills of a plugin"),
         Claim(README, f"is {DEFAULT_MAX_CHARS:,} by default", "the --max-chars default"),
         Claim(README, f"({DEFAULT_MAX_FINDINGS}; the last line still counts all", "max findings"),
@@ -132,6 +138,11 @@ def _security_scan() -> tuple[Claim, ...]:
         ),
         Claim(SECURITY, f"The tree is listed up to {MAX_ENTRIES:,} entries", "the entries cap"),
         Claim(SECURITY, hash_caps + f"{MAX_TOTAL_BYTES // MIB} MiB in all", "the hash caps"),
+        Claim(
+            SECURITY,
+            f"one with more than {MAX_ENTRIES:,} entries of any kind",
+            "the entries that refuse the folder hash",
+        ),
         Claim(
             SECURITY,
             f"windows of {LINE_WINDOW:,} characters that overlap by {WINDOW_OVERLAP} characters",

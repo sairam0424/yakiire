@@ -54,6 +54,7 @@ NAMED_BY_THE_CODE: Final = frozenset(
 )
 NAMED_IN_THE_DOCUMENTS: Final = REASONS | {REASON_TIME_BUDGET}
 KINDS_SENTENCE: Final = re.compile(r"\b(\w+) kinds of file are reported \(`SCAN-AST-004`\)")
+KINDS_ABOVE: Final = re.compile(r"\(the (\w+) kinds above:")
 DOCUMENTS: Final = (README, SECURITY, CHANGELOG)
 
 
@@ -110,6 +111,9 @@ def test_each_document_names_each_reason_that_scan_ast_004_carries(reason: str) 
         assert f"`{reason}`" in squash(read_doc(name)), f"{name} does not name `{reason}`"
 
 
-def test_the_readme_counts_the_kinds_of_file_as_many_as_there_are_reasons() -> None:
-    found = KINDS_SENTENCE.findall(squash(read_doc(README)))
+@pytest.mark.parametrize("sentence", [KINDS_SENTENCE, KINDS_ABOVE], ids=["list", "exit row"])
+def test_the_readme_counts_the_kinds_of_file_as_many_as_there_are_reasons(
+    sentence: re.Pattern[str],
+) -> None:
+    found = sentence.findall(squash(read_doc(README)))
     assert [NUMBER_WORDS[word.lower()] for word in found] == [len(REASONS)]
