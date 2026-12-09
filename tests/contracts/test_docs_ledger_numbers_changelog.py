@@ -125,7 +125,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("or the [60] seconds stops", t.SCAN_SECONDS),
     tie("exit status [3] whatever its", t.EXIT_PARTIAL),
     tie("to treat [3] as a", t.EXIT_PARTIAL),
-    # line 33
+    # line 38
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
     prose("64 random base[64] secrets of", R_NAME),
@@ -141,9 +141,9 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("is over [10,000] entries or", t.LINT_TREE_ENTRIES),
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB (the", t.LINT_READ_MIB),
-    # line 41
+    # line 42
     prose("that does [one] of these", R_DET),
-    # line 43
+    # line 44
     prose("its name ([one] of 15", R_DET),
     tie("(one of [15] extensions), an", t.N_CODE_EXTENSIONS),
     # line 45
