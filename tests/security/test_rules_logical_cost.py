@@ -25,18 +25,20 @@ run on a quiet one, not the default gate (`pytest -m slow`).
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
 from tests.security.rule_helpers import make_ctx
 from yakiire.security.models import DEFAULT_TIME_BUDGET_S, LINE_WINDOW, Severity, Surface
 from yakiire.security.rules.lines import LineRule, line_hits
-from yakiire.security.rules.logical import logical_lines
 from yakiire.security.rules.view import FileView
 from yakiire.security.text import DeadlineExpired
+
+if TYPE_CHECKING:
+    from yakiire.security.rules.logical import LogicalLine
 
 pytestmark = pytest.mark.slow
 
@@ -79,6 +81,14 @@ SURFACES: Final[tuple[tuple[Surface, str], ...]] = (
 )
 
 
+def logical_lines(view: FileView) -> Iterator["LogicalLine"]:
+    """`rules.logical.logical_lines`, imported when it is called, so that a run before the module
+    exists counts failed tests instead of one collection error."""
+    from yakiire.security.rules.logical import logical_lines as real
+
+    return real(view)
+
+
 def view_of(case: Hostile, surface: Surface, rel: str) -> FileView:
     return FileView.of(rel, case.text(), surface=surface, executable=surface == "code")
 
@@ -114,6 +124,23 @@ def test_the_cap_cuts_a_hostile_file_into_the_logical_lines_that_it_gives(
     assert covered == len(view.lines) == case.lines
     assert units == expected_units(case, surface)
     assert widest <= -(-CAP_CHARS // case.cost_per_line)
+
+
+@pytest.mark.parametrize(
+    ("row", "first_unit"),
+    (("| a | b |", (1, 1)), ("| a | b", (1, 2))),
+    ids=("closed-rows", "open-rows"),
+)
+def test_the_rows_of_a_table_after_a_line_of_prose_are_never_joined(
+    row: str, first_unit: tuple[int, int]
+) -> None:
+    """The two guards of a table row (it starts with a pipe like the row before it, it ends in one)
+    each hold alone. A closed row never joins the prose above it; an open row (no closing pipe)
+    does, by J3, and the rows after that one do not join each other or it."""
+    view = FileView.of("notes.md", "Rates:\n" + (row + "\n") * TABLE_ROWS, surface="instruction")
+    units = [(unit.first, unit.last) for unit in logical_lines(view)]
+    rest = [(number, number) for number in range(first_unit[1] + 1, TABLE_ROWS + 2)]
+    assert units == [first_unit, *rest]
 
 
 def outcome_of(view: FileView) -> str:
