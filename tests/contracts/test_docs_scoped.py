@@ -305,8 +305,8 @@ SECURITY_CLAIMS: Final = (
     in_section(
         SECURITY,
         UNSEEN,
-        "about 1 in 64 random base64 secrets (the helper exempts a token that starts with `/` "
-        "as a path)",
+        "about 1 in 64 random base64 secrets of 45 or more characters (the helper exempts a "
+        "token that starts with `/` as a path; a shorter secret is missed more often)",
         "the share of base64 secrets the helper exempts",
     ),
     in_section(
@@ -331,7 +331,8 @@ SECURITY_CLAIMS: Final = (
     in_section(
         SECURITY,
         KNOWN,
-        "(so about 1 in 64 random base64 secrets would pass)",
+        "(so about 1 in 64 random base64 secrets of 45 or more characters would pass, and more "
+        "of a shorter one)",
         "the share of base64 secrets the helper exempts",
     ),
 )
