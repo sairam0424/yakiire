@@ -301,6 +301,18 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- `lint check`: a file of a",
+        (cmd("", "lint check"),),
+    ),
+    Entry(
+        "- `lint check`: a skill body",
+        (
+            cmd("", "lint check"),
+            rule("SK-WF-001", "SK-WF-004"),
+            printed("gate PASS"),
+        ),
+    ),
+    Entry(
         "Listed in [SECURITY.md](SECU",
         (
             cmd("", "scan hash", "lint", "scan"),

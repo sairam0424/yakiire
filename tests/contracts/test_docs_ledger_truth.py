@@ -43,6 +43,7 @@ from yakiire.core.lint.claude_validate import (
 from yakiire.core.lint.cli_lint import DEFAULT_MAX_FINDINGS, FailOnChoice
 from yakiire.core.lint.config import MAX_CONFIG_BYTES
 from yakiire.core.lint.registry import list_rules
+from yakiire.core.lint.rules.workflow_steps import MAX_WORKFLOW_BODY_CHARS
 from yakiire.core.mcpsurfaces import MAX_MANIFEST_BYTES
 from yakiire.core.redact import ENTROPY_MIN_LEN
 from yakiire.core.safeio import PRIVATE_FILE_MODE
@@ -171,6 +172,8 @@ LINT_READ_FILES: Final = READ_BUDGET_FILES
 LINT_READ_MIB: Final = READ_BUDGET_BYTES // MIB
 LINT_FLOW_DEPTH: Final = MAX_FLOW_DEPTH
 LINT_LINK_HOPS: Final = MAX_LINK_HOPS
+WORKFLOW_BODY_CHARS: Final = MAX_WORKFLOW_BODY_CHARS
+N_WORKFLOW_RULES: Final = sum(1 for spec in list_rules() if spec.id.startswith("SK-WF-"))
 CLAUDE_SECONDS: Final = int(VALIDATE_TIMEOUT_S)
 CLAUDE_VERSION_SECONDS: Final = int(VERSION_TIMEOUT_S)
 CLAUDE_OUTPUT_MIB: Final = MAX_OUTPUT_BYTES // MIB

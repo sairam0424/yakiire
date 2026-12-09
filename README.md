@@ -160,10 +160,14 @@ tests/fixtures/skills/plug-skill/SKILL.md:8:1: warn SK-WF-002 step 1: no concret
 |---|---|
 | 0 | the gate passes and the coverage is complete |
 | 1 | a gate fails: with the default `--fail-on blocking` some skill has a finding that blocks at the tier; `--fail-on error` fails on any error finding at any tier, `--fail-on warn` on any warn or error finding |
-| 2 | a usage error: no `PATH`, a path that does not exist or starts with a hyphen, no `SKILL.md` found under it, an unknown tier, target or rule, a bad `yakiire-lint.toml` (or one over 64 KiB), an `--output` that is refused, `--home` without `--record`; also an unexpected exception, which prints `error: internal error (TypeName)` and nothing else |
+| 2 | a usage error: no `PATH`, a path that does not exist or starts with a hyphen, no `SKILL.md` found under it, an unknown tier, target or rule, a bad `yakiire-lint.toml` (or one over 64 KiB), an `--output` that is refused, `--home` without `--record`, a file or folder of a skill that cannot be read; also an unexpected exception, which prints `error: internal error (TypeName)` and nothing else |
 | 3 | the coverage is partial, so the result may be missing findings: a link to a skill or to a `skills` folder that leaves the repository was not followed (`SK-LAY-003`), a `skills` folder with more than 500 skill folders, a run longer than 60 seconds, more than 10,000 findings for one skill, or a rule that failed to run |
 
 When the gate fails and the coverage is partial, the status is 1, not 3. `--fail-on` changes only the exit status, never the `gate` in the JSON report.
+
+**A file that cannot be read.** When the system refuses `lint` a file of a skill folder (up to 1 MiB) or a folder in it, for example for want of permission, the whole run ends: standard error says `error: cannot read`, the path and the reason the system gives, standard output stays empty, the status is 2 and no skill gets a verdict, not even one that was fine.
+
+**A long body.** The four workflow rules (`SK-WF-001` to `SK-WF-004`) read a body of at most 65,536 characters. For a longer one each of them fails with a note that says how long the body is, the run ends with status 3, and the rest of the report is printed all the same: its last line can say `gate PASS`, and the result is still not a pass.
 
 ### Scan a skill
 

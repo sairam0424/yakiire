@@ -111,6 +111,13 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("Linux (Python [3.12] and 3.13)", t.LINUX_PYS[0]),
     tie("3.12 and [3.13]) and macOS", t.LINUX_PYS[1]),
     tie("and macOS ([3.13]): lint, format,", t.MAC_PYS[0]),
+    # line 30
+    tie("exit status [2] and names", t.EXIT_USAGE),
+    prose("not even [one] that was", R_DET),
+    # line 31
+    tie("body over [65,536] characters makes", t.WORKFLOW_BODY_CHARS),
+    tie("makes the [four] workflow rules", t.N_WORKFLOW_RULES),
+    tie("exit status [3], even when", t.EXIT_PARTIAL),
     # line 33
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),

@@ -199,8 +199,9 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "  - Partial coverage and a n",
         (
-            rule("SK-SEC-001"),
+            rule("SK-SEC-001", "SK-WF-001", "SK-WF-004"),
             code("skills"),
+            printed("gate PASS"),
         ),
     ),
     Entry(

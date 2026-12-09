@@ -27,6 +27,8 @@ All notable changes are listed here. The format is based on [Keep a Changelog](h
 - `--home` refuses an empty value (a shell variable that was not set) and a leading `~` that the shell did not expand (a quoted `~/x`), instead of creating the state in the current folder or in a folder literally named `~`. A relative path is still accepted, and `hooks print` still asks for an absolute one.
 - The help defines the words the numbers use (usage, agent, user, attempts, users, available, used).
 - Continuous integration on Linux (Python 3.12 and 3.13) and macOS (3.13): lint, format, strict type checks and the tests that gate a change (the wall-clock `slow` tests run in a separate job that does not gate), plus a package check: the wheel must carry `LICENSE`, `NOTICE` and a README description, and the source release must not contain `live/`.
+- `lint check`: a file of a skill folder that the system will not let it read, or a folder in it, ends the whole run with exit status 2 and names the path; no skill gets a verdict, not even one that was fine.
+- `lint check`: a skill body over 65,536 characters makes the four workflow rules `SK-WF-001` to `SK-WF-004` fail with a note and ends the run with exit status 3, even when the last line says `gate PASS`.
 
 ### Known limits
 

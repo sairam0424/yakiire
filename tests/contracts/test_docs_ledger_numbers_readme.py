@@ -155,6 +155,15 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 166
     tie("status is [1], not 3.", t.EXIT_NEGATIVE),
     tie("1, not [3]. `--fail-on` changes", t.EXIT_PARTIAL),
+    # line 168
+    tie("(up to [1] MiB) or", t.SKILL_MD_MIB),
+    tie("status is [2] and no", t.EXIT_USAGE),
+    prose("not even [one] that was", R_DET),
+    # line 170
+    tie("body.** The [four] workflow rules", t.N_WORKFLOW_RULES),
+    tie("at most [65,536] characters. For", t.WORKFLOW_BODY_CHARS),
+    prose("a longer [one] each of", R_DET),
+    tie("with status [3], and the", t.EXIT_PARTIAL),
     # line 186
     tie("It applies [36] static rules", t.N_SCAN_RULES),
     tie("of ruleset [1.0.0] (`yakiire scan", t.RULESET),

@@ -411,6 +411,20 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "**A file that cannot be read",
+        (
+            cmd("", "lint"),
+            printed("error: cannot read"),
+        ),
+    ),
+    Entry(
+        "**A long body.** The four wo",
+        (
+            rule("SK-WF-001", "SK-WF-004"),
+            printed("gate PASS"),
+        ),
+    ),
+    Entry(
         "`yakiire scan skill PATH...`",
         (
             cmd(

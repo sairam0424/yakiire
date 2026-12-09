@@ -130,6 +130,8 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 52
     tie("exit status [3] (or 1", t.EXIT_PARTIAL),
     tie("3 (or [1] when a", t.EXIT_NEGATIVE),
+    tie("body over [65,536] characters (the", t.WORKFLOW_BODY_CHARS),
+    tie("characters (the [four] workflow rules", t.N_WORKFLOW_RULES),
     prose("findings for [one] skill than", R_DET),
     # line 53
     tie("exit status [1]: the first", t.EXIT_NEGATIVE),
