@@ -6,7 +6,9 @@ run with exit 2 and `error: cannot read <path>: <reason>` on standard error, and
 standard output. The path is the ABSOLUTE path of the file, whereas the one of an unreadable
 SKILL.md is shown as the display path the user passed (`test_cli_check.py`): that difference is
 what the code does today and is pinned as it is. It is not skipped with exit 3, and the sibling
-skills of the run get no verdict.
+skills of the run get no verdict. The name of the file goes through `core.terminal.printable` like
+every printed name: a control character in it (an escape code, a line break, a right-to-left
+override) is shown as its backslash escape and never reaches the terminal as itself.
 The plan's sentence "an unreadable optional file -> skipped + exit 3" has no counterpart in S01:
 `SkillIOError` is raised for an OS-level read failure and exits 2 with the path (S01 lines 296 and
 310), so the plan was wrong and the spec was not.
@@ -42,10 +44,19 @@ def in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _locked_script(parent: Path) -> Path:
-    """The good skill under `parent` with `scripts/x.sh` made unreadable; the test is skipped when
-    that has no effect (root, or a file system that ignores modes)."""
-    script = good_skill(parent) / SCRIPT
+    """The good skill under `parent` with `scripts/x.sh` made unreadable."""
+    return _lock(_write_script(good_skill(parent), SCRIPT))
+
+
+def _write_script(skill: Path, rel: str) -> Path:
+    script = skill / rel
     script.write_text(SCRIPT_TEXT, encoding="utf-8")
+    return script
+
+
+def _lock(script: Path) -> Path:
+    """`script` made unreadable; the test is skipped when that has no effect (root, or a file
+    system that ignores modes)."""
     script.chmod(LOCKED)
     if os.geteuid() == 0:
         script.chmod(UNLOCKED)
@@ -93,3 +104,29 @@ def test_the_read_error_ends_the_whole_run_so_a_sibling_skill_gets_no_verdict(
     assert result.exit_code == 2
     assert result.stdout == ""
     assert result.stderr.strip() == f"error: cannot read {script}: Permission denied"
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "shown_name"),
+    [
+        pytest.param("x\x1b[2Jy.sh", r"x\x1b[2Jy.sh", id="escape-code"),
+        pytest.param("x\ny.sh", r"x\ny.sh", id="line-break"),
+        pytest.param("x\u202ey.sh", r"x\u202ey.sh", id="right-to-left-override"),
+    ],
+)
+def test_the_name_of_the_unreadable_file_is_shown_with_its_control_characters_escaped(
+    in_tmp: Path, raw_name: str, shown_name: str
+) -> None:
+    skill = good_skill(in_tmp)
+    try:
+        script = _write_script(skill, f"scripts/{raw_name}")
+    except OSError:
+        pytest.skip("this file system does not accept that file name")
+    _lock(script)
+    try:
+        result = lint("check", SKILL)
+    finally:
+        script.chmod(UNLOCKED)
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert result.stderr == f"error: cannot read {skill}/scripts/{shown_name}: Permission denied\n"
