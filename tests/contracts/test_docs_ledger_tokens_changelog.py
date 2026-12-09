@@ -313,6 +313,20 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- `SK-REF-001` counts a path",
+        (
+            rule("SK-REF-001"),
+            path("scripts/", "references/", "assets/"),
+        ),
+    ),
+    Entry(
+        "- `--ignore`, and the `ignor",
+        (
+            opt("lint check", "--ignore"),
+            code("ignore", "yakiire-lint.toml", "checks", "n/a"),
+        ),
+    ),
+    Entry(
         "Listed in [SECURITY.md](SECU",
         (
             cmd("", "scan hash", "lint", "scan"),

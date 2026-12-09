@@ -29,6 +29,8 @@ All notable changes are listed here. The format is based on [Keep a Changelog](h
 - Continuous integration on Linux (Python 3.12 and 3.13) and macOS (3.13): lint, format, strict type checks and the tests that gate a change (the wall-clock `slow` tests run in a separate job that does not gate), plus a package check: the wheel must carry `LICENSE`, `NOTICE` and a README description, and the source release must not contain `live/`.
 - `lint check`: a file of a skill folder that the system will not let it read, or a folder in it, ends the whole run with exit status 2 and names the path; no skill gets a verdict, not even one that was fine.
 - `lint check`: a skill body over 65,536 characters makes the four workflow rules `SK-WF-001` to `SK-WF-004` fail with a note and ends the run with exit status 3, even when the last line says `gate PASS`.
+- `SK-REF-001` counts a path that begins with `scripts/`, `references/` or `assets/` as a reference wherever the body writes it (a sentence, a code span, a code block, a link), and its error cannot be suppressed by a comment; a path with a folder in front of it and a bare `scripts/` are not counted outside a link.
+- `--ignore`, and the `ignore` of a `yakiire-lint.toml` in the first folder checked (or above it), leave rules out without a note on the screen; the JSON report lists them under `checks` as `n/a`.
 
 ### Known limits
 

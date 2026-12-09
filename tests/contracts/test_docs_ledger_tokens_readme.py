@@ -342,7 +342,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "**Settings.** `--target` (re",
         (
-            opt("lint check", "--target", "--select"),
+            opt("lint check", "--target", "--select", "--ignore", "--config"),
             of(
                 t.TARGET_NAMES,
                 "claude-code",
@@ -355,7 +355,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             ),
             rule("SK-FM", "SK-FM-001", "@spec"),
             val("lint check", "--ignore RULE", "--config FILE"),
-            code("yakiire-lint.toml", "PATH", "tier", "targets", "ignore"),
+            code("yakiire-lint.toml", "PATH", "tier", "targets", "ignore", "checks", "n/a"),
         ),
     ),
     Entry(
@@ -368,6 +368,14 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             ),
             rule("SK-CFG-001", "SK-PORT-002", "SK-WF-003"),
             val("lint check", "--tier always-on"),
+        ),
+    ),
+    Entry(
+        "**Paths in the text.** `SK-R",
+        (
+            rule("SK-REF-001"),
+            path("scripts/", "references/", "assets/"),
+            literal("an illustrative path of a made-up skill folder", "my-skill/scripts/x.py"),
         ),
     ),
     Entry(

@@ -126,6 +126,8 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("from the [first] `PATH`, at", R_ORDINARY),
     tie("at most [64] KiB; `--config", t.CONFIG_KIB),
     prose("FILE` names [one] instead) can", R_DET),
+    prose("in the [first] folder you", R_ORDINARY),
+    prose("know which [one] is read.", R_DET),
     # line 155
     prose("skill, on [one] line: `<!--", R_ONE_LINE),
     tie("reason of [3] to 200", t.IGNORE_REASON_MIN),

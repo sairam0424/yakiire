@@ -119,6 +119,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("makes the [four] workflow rules", t.N_WORKFLOW_RULES),
     tie("exit status [3], even when", t.EXIT_PARTIAL),
     # line 33
+    prose("in the [first] folder checked", R_ORDINARY),
+    # line 33
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
     prose("64 random base[64] secrets of", R_NAME),
