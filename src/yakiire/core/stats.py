@@ -6,17 +6,19 @@ input with ValueError, because a gate that quietly computes a number from nonsen
 
 ``wilson_interval`` is the one Wilson implementation of the product (BUILD-SPEC 10.7, S02 5.6).
 ``pass_hat_k`` and ``pass_at_k`` are the two run statistics of S08 5.3. ``cohen_kappa`` is the
-agreement of two raters that the judge calibration gate reads (S08 5.3, 5.11).
+agreement of two raters that the judge calibration gate reads (S08 5.3, 5.11). ``mean_se`` is the
+suite statistic of S08 5.3 and the noise-band statistic ``SE_AA`` of S09 5.7.
 """
 
 import math
 from collections import Counter
 from collections.abc import Sequence
-from statistics import NormalDist, StatisticsError
+from statistics import NormalDist, StatisticsError, mean, stdev
 
 DEFAULT_ALPHA = 0.05
 _NO_DATA_INTERVAL = (0.0, 1.0)
 _MIN_K = 1
+_MIN_COUNT_FOR_SE = 2  # a sample standard deviation divides by m - 1, so it needs two values
 
 
 def _two_sided_z(alpha: float) -> float:
@@ -160,3 +162,44 @@ def cohen_kappa(a: Sequence[str], b: Sequence[str]) -> float:
             " (chance agreement is 1)"
         )
     return (items * agreements - chance_pairs) / disagreement_room
+
+
+def mean_se(xs: Sequence[float]) -> tuple[float, float | None]:
+    """The mean of ``xs`` and the standard error of that mean, ``(mean, se)``.
+
+    ``se`` is ``stdev(xs, ddof=1) / sqrt(m)`` for ``m`` values (S08 5.3: the suite rate over the
+    ``m`` case rates; S09 5.7: ``SE_AA`` over the A/A scores). The sample standard deviation needs
+    two values, so ``se`` is ``None`` when ``m == 1``, which is the JSON ``null`` of the spec.
+
+    Decisions of PLAN-B1 OD10:
+
+    * The mean is ``statistics.mean``, which sums exact fractions and rounds once, and the standard
+      deviation is ``statistics.stdev``, which works from that exact mean. Equal values therefore
+      give the value itself and an ``se`` of exactly 0.0, which S09 5.7 needs for ``SE_AA`` when
+      every score is equal: ``mean_se([0.1, 0.1, 0.1]) == (0.1, 0.0)``. ``statistics.fmean`` would
+      give 0.10000000000000002 and a hand-written sum of squares about 9.8e-18. The mean also never
+      leaves ``[min(xs), max(xs)]``, and neither value depends on the order of ``xs``.
+    * An empty ``xs`` raises ValueError: the null of ``m = 0`` (``macro_pass_rate`` null, S08 5.3)
+      is the caller's, because the return type holds no null mean.
+
+    Beyond the plan, from the module's rule that no gate may compute from nonsense, a NaN or an
+    infinity raises ValueError naming the first one: ``statistics.mean`` would return NaN or inf,
+    ``statistics.stdev`` raises ValueError on Python 3.13 and AttributeError on 3.12, and a list of
+    one value would never reach it. A spread beyond the float range (two values of +/-1.7e308) is
+    ValueError as well, with the OverflowError of ``statistics.stdev`` as its cause. The values are
+    read and never changed; ``xs`` may be any sequence of ints and floats and the result is floats.
+    """
+    count = len(xs)
+    if count == 0:
+        raise ValueError("xs must not be empty")
+    for index, value in enumerate(xs):
+        if not math.isfinite(value):
+            raise ValueError(f"xs must hold finite numbers only, got {value!r} at index {index}")
+    average = float(mean(xs))
+    if count < _MIN_COUNT_FOR_SE:
+        return average, None
+    try:
+        spread = stdev(xs)
+    except OverflowError as error:
+        raise ValueError("the standard deviation of xs is too large for a float") from error
+    return average, spread / math.sqrt(count)
