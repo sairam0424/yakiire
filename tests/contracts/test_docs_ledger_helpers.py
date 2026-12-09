@@ -22,10 +22,13 @@ from tests.contracts.test_docs_ledger_checks import (
     literal,
     of,
     opt,
+    printed,
+    rule,
     val,
     words,
 )
 from tests.contracts.test_docs_ledger_support import (
+    MIN_REASON_CHARS,
     Entry,
     Group,
     NumberEntry,
@@ -289,3 +292,32 @@ def test_a_literal_needs_a_reason_and_cannot_hide_an_option_a_rule_or_a_command(
     assert "option" in _bad(literal("an example of something", "--tier"))
     assert "rule id" in _bad(external("a name that belongs to Claude Code", "SK-WF-002"))
     assert "command" in _bad(literal("an example of something", "yakiire lint check PATH"))
+
+
+def test_a_reason_of_exactly_the_minimum_length_is_enough_and_one_less_is_not() -> None:
+    enough, short = "x" * MIN_REASON_CHARS, "x" * (MIN_REASON_CHARS - 1)
+    assert group_problems(literal(enough, "alpha-report")) == []
+    assert "reason" in _bad(literal(short, "alpha-report"))
+    entries = _entries()
+    entries[1] = prose("files and [one] line; `--tier", enough)
+    assert _problems(entries) == []
+    entries[1] = prose("files and [one] line; `--tier", short)
+    assert any("reason" in problem for problem in _problems(entries))
+
+
+def test_a_token_that_is_written_twice_in_one_line_is_listed_once() -> None:
+    found = blocks(scrub("`alpha` and `beta` and `alpha` again\n"))
+    assert [block.tokens for block in found] == [("alpha", "beta")]
+
+
+def test_a_rule_is_an_id_a_prefix_that_stops_at_a_hyphen_or_a_tag() -> None:
+    assert group_problems(rule("SK-WF-002", "SK-FM", "SCAN-SECRET-001", "@spec")) == []
+    assert "SK-F" in _bad(rule("SK-F"))
+    assert "SK-ZZ-999" in _bad(rule("SK-ZZ-999"))
+    assert "@nothing" in _bad(rule("@nothing"))
+
+
+def test_printed_text_is_looked_up_word_by_word_and_a_placeholder_is_left_out() -> None:
+    assert group_problems(printed("error: internal error (TypeName)", "gate PASS")) == []
+    assert "zorblax" in _bad(printed("gate zorblax"))
+    assert "no word" in _bad(printed("N M"))

@@ -58,6 +58,11 @@ LONGER_LENGTHS: Final = (1, 2, 3, 19)
 SHORTER_LENGTHS: Final = (33, 36, 40)
 
 
+def _holds_one_in_64(share: float) -> bool:
+    """Whether a share of secrets that pass is about 1 in 64 (within the ratios of the tests)."""
+    return LOW_RATIO <= share * ONE_IN <= HIGH_RATIO
+
+
 def _squashed(name: str) -> str:
     return squash(read_doc(name))
 
@@ -157,10 +162,20 @@ def test_the_documents_say_the_length_that_the_measurement_gives() -> None:
 @pytest.mark.parametrize("extra", LONGER_LENGTHS)
 def test_from_that_length_about_one_in_64_random_base64_secrets_pass(extra: int) -> None:
     length = t.LONG_TOKEN_CHARS + extra
-    ratio = _share_not_found(BASE64, length) * ONE_IN
-    assert LOW_RATIO <= ratio <= HIGH_RATIO, (length, ratio)
+    share = _share_not_found(BASE64, length)
+    assert _holds_one_in_64(share), (length, share * ONE_IN)
 
 
 @pytest.mark.parametrize("length", SHORTER_LENGTHS)
 def test_below_that_length_more_of_them_pass(length: int) -> None:
     assert _share_not_found(BASE64, length) * ONE_IN > HIGH_RATIO, length
+
+
+@pytest.mark.parametrize(
+    ("ratio", "expected"),
+    [(0.69, False), (0.71, True), (1.0, True), (1.44, True), (1.46, False), (2.0, False)],
+)
+def test_a_share_is_about_one_in_64_between_the_two_ratios_and_not_outside_them(
+    ratio: float, expected: bool
+) -> None:
+    assert _holds_one_in_64(ratio / ONE_IN) is expected
