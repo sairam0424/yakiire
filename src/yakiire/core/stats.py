@@ -5,10 +5,13 @@ the tests (PLAN-B1 OD11). Every helper is a pure function over plain numbers and
 input with ValueError, because a gate that quietly computes a number from nonsense would fail open.
 
 ``wilson_interval`` is the one Wilson implementation of the product (BUILD-SPEC 10.7, S02 5.6).
-``pass_hat_k`` and ``pass_at_k`` are the two run statistics of S08 5.3.
+``pass_hat_k`` and ``pass_at_k`` are the two run statistics of S08 5.3. ``cohen_kappa`` is the
+agreement of two raters that the judge calibration gate reads (S08 5.3, 5.11).
 """
 
 import math
+from collections import Counter
+from collections.abc import Sequence
 from statistics import NormalDist, StatisticsError
 
 DEFAULT_ALPHA = 0.05
@@ -115,3 +118,45 @@ def pass_at_k(n: int, c: int, k: int) -> float:
     _check_run_counts(n, c, k)
     draws = math.comb(n, k)
     return (draws - math.comb(n - c, k)) / draws
+
+
+def cohen_kappa(a: Sequence[str], b: Sequence[str]) -> float:
+    """Cohen's kappa of two raters who gave a label to each of the same items.
+
+    ``a[i]`` and ``b[i]`` are the two labels of item ``i``; the labels are any strings, any number
+    of them (the calibration gate of S08 5.11 uses pass, fail and unknown). The result is
+    ``(p_o - p_e) / (1 - p_e)``: ``p_o`` is the share of items the raters label alike and ``p_e``
+    the share they would label alike by chance, from each rater's own label counts.
+
+    With ``n`` items, ``m`` agreements and ``E`` the sum over labels of the two raters' counts
+    multiplied, ``p_o = m / n`` and ``p_e = E / n^2``, so the value is computed as the one integer
+    quotient ``(n * m - E) / (n * n - E)`` (PLAN-B1 OD10 style). It is correctly rounded however
+    many items there are, which makes the properties below exact and not "within a tolerance":
+
+    * symmetric in ``a`` and ``b``, and unchanged by renaming the labels or reordering the items;
+    * exactly 1.0 for two equal lists that hold at least two labels, exactly -1.0 for two raters
+      who split two balanced labels the opposite way, and always within ``[-1, 1]``;
+    * exactly 0.0 when one rater gives every item the same label, whatever the other one says
+      (unless the other one does the same with that very label, which is refused below).
+
+    Raises ValueError for lists of different lengths (checked first), for empty lists, and when
+    ``p_e`` is 1, that is when both raters gave every item one and the same label: the value is
+    then 0/0, and the S08 calibration gate treats a kappa that is not computable as failed. The
+    messages carry counts and never a label, because labels come from a judge and from a human.
+    """
+    if len(a) != len(b):
+        raise ValueError(f"a and b must be the same length, got {len(a)} and {len(b)}")
+    items = len(a)
+    if items == 0:
+        raise ValueError("a and b must not be empty")
+    counts_a = Counter(a)
+    counts_b = Counter(b)
+    agreements = sum(1 for first, second in zip(a, b, strict=True) if first == second)
+    chance_pairs = sum(count * counts_b[label] for label, count in counts_a.items())
+    disagreement_room = items * items - chance_pairs
+    if disagreement_room == 0:
+        raise ValueError(
+            "kappa is not computable: both raters gave every item the same single label"
+            " (chance agreement is 1)"
+        )
+    return (items * agreements - chance_pairs) / disagreement_room
