@@ -77,7 +77,31 @@ EXT_001: Final = (
     ),
 )
 
-# download piped to a shell; process substitution; PowerShell download-and-run
+# Pieces of the EXEC_001 patterns that come after the spec's three. The spec's patterns read
+# `| sh`, `| sudo sh` and `sh <(curl` only, so a shell named by a path or through env or sudo with
+# options, a command substitution handed to `-c`, `source <(curl`, a tee in between and PowerShell
+# in its canonical order scanned clean. Every piece is bounded or possessive: no nested unbounded
+# quantifier, so the cost of a line stays linear.
+_RUNNER: Final = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby|php)"
+_SHELL: Final = r"(?:ba|z|da|k)?sh"
+# the start of a command name: not the tail of a longer name (`mybash`, `my-sh`) and not a file
+# extension (`./install.sh "$(curl ...)"` hands a download to a script, it does not run it)
+_NAME_START: Final = r"(?<![\w.-])"
+_PATH: Final = r"(?:[\w.~${}-]*+/)*+"
+_LAUNCHER: Final = (
+    r"(?:" + _PATH + r"(?:sudo|env)(?:\s++(?:(?-i:-[ughprtTUCDR])\s++\S++|-[\w-]++(?:=\S++)?+|"
+    r"[A-Za-z_]\w*+=\S*+))*+\s++){0,2}"
+)
+_OPTIONS: Final = r"(?:\s++-[\w-]++){0,3}+"
+_DOWNLOADER: Final = r"(?:sudo\s++)?(?:curl|wget)\b"
+_TEE_HOPS: Final = r"(?:tee(?:\s++[^\s|;&]++){0,5}+\s*+\|\s*+){0,2}+"
+
+# download piped to a shell; process substitution; PowerShell download-and-run. The first three
+# are the spec's text; the rest are this ruleset's own (review finding SECURITY-1), in order: the
+# pipe with a path prefix, env or sudo options and a tee in between; `sh -c "$(curl ...)"`;
+# `source`, `.` and the interpreters on a process substitution; a PowerShell downloader before the
+# pipe; `iex (irm ...)`; and a line that opens with a pipe into a shell, which is the last line of
+# a download continued with a backslash (the line engine reads one physical line at a time).
 EXEC_001: Final = (
     (
         r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|"
@@ -88,6 +112,31 @@ EXEC_001: Final = (
         r"(?i)\b(?:iex|invoke-expression)\b[^\n]{0,120}\b(?:iwr|invoke-webrequest|"
         r"downloadstring)\b"
     ),
+    (
+        r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*+"
+        + _TEE_HOPS
+        + _LAUNCHER
+        + _PATH
+        + _RUNNER
+        + r"\b"
+    ),
+    r"(?i)" + _NAME_START + _RUNNER + _OPTIONS + r"\s++\\?+[\"']?+(?:\$\(|`)\s*+" + _DOWNLOADER,
+    (
+        r"(?i)(?:"
+        + _NAME_START
+        + r"(?:source|"
+        + _RUNNER
+        + r")|(?<![^\s;&|(`\x22\x27])\.)"
+        + _OPTIONS
+        + r"\s*+(?:<\s*+)?<\(\s*+"
+        + _DOWNLOADER
+    ),
+    (
+        r"(?i)\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget|downloadstring)\b"
+        r"[^\n|;&]{0,200}\|\s*+(?:iex|invoke-expression)\b"
+    ),
+    r"(?i)\b(?:iex|invoke-expression)\b[^\n]{0,120}\b(?:irm|invoke-restmethod)\b",
+    r"(?i)^[ \t]*+\|[ \t]*+" + _LAUNCHER + _PATH + _SHELL + r"\b[^|\n]*+$",
 )
 
 # compiled with re.M; [^\S\n] is whitespace without the line break
