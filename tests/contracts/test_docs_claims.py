@@ -2,7 +2,7 @@
 
 The numbers are in `test_docs_numbers.py`, each taken from the constant that sets it. Here are the
 facts without a number: what each tool reads and never does, what a clean result means, which rule
-reports a link or a broken comment, the seven forms the scanner's frontmatter reader misses, and
+reports a link or a broken comment, the eight forms the scanner's frontmatter reader misses, and
 what is not built yet. Some sentences are also tested away: the ones that said no command uses
 the redaction helper (which stopped being true when `scan` began to use it), the install lines for
 a package that has not been published, and the labels of the build plan (wave A and B, the
@@ -33,7 +33,7 @@ CHANGELOG: Final = "CHANGELOG.md"
 SECURITY: Final = "SECURITY.md"
 DOCUMENTS: Final = (README, CHANGELOG, SECURITY)
 INTERNAL_ERROR: Final = "error: internal error ("
-SEVEN_FORMS: Final = (
+EIGHT_FORMS: Final = (
     "one flow mapping",
     "an escape",
     "explicit",
@@ -41,6 +41,7 @@ SEVEN_FORMS: Final = (
     "an alias for a value",
     "an alias used as a key",
     "merge key",
+    "a double-quoted value of `allowed-tools`",
 )
 DEFERRED: Final = (
     "doctor",
@@ -106,8 +107,8 @@ def test_every_phrase_the_documents_must_hold_is_there() -> None:
     assert not missing_claims(CLAIMS, read_docs(*DOCUMENTS))
 
 
-@pytest.mark.parametrize("form", SEVEN_FORMS)
-def test_security_names_each_of_the_seven_forms_the_scan_reader_misses(form: str) -> None:
+@pytest.mark.parametrize("form", EIGHT_FORMS)
+def test_security_names_each_of_the_eight_forms_the_scan_reader_misses(form: str) -> None:
     assert form in squash(section(read_doc(SECURITY), "What the scanner cannot see"))
 
 

@@ -1,4 +1,4 @@
-"""The seven frontmatter forms that SECURITY.md says the scanner cannot see, shown one by one.
+"""The eight frontmatter forms that SECURITY.md says the scanner cannot see: seven shown here.
 
 The scanner reads the frontmatter of a SKILL.md with a reader of its own that is not a YAML
 parser. Five of the forms below are read by the linter, which parses real YAML, and not by the
@@ -7,6 +7,10 @@ as an error (SK-FM-003), so a skill that holds one fails the lint gate while the
 silent. If the scanner learns to see one of them, the sentence in SECURITY.md that lists it has to
 go and the test turns red; if a form is added to the list there, it needs a row here (the count is
 pinned). The plain form is the control: both see it.
+
+The eighth form hides a value, not a key (a tool named in `allowed-tools` inside double quotes with
+an escape), and is shown in `test_docs_blind_spot_count.py`, which also ties the number in the
+documents to the forms of both files.
 """
 
 from dataclasses import dataclass
@@ -17,7 +21,8 @@ import pytest
 from yakiire.core.skillfmt.parser import parse_text
 from yakiire.security.frontmatter import read_frontmatter
 
-HIDDEN_FORMS: Final = 7
+HIDDEN_FORMS: Final = 8
+VALUE_FORMS: Final = 1  # the eighth form, shown in test_docs_blind_spot_count.py
 ALIAS_MESSAGE: Final = "YAML aliases are not allowed in the frontmatter"
 
 
@@ -46,8 +51,9 @@ REFUSED_BY_THE_LINTER: Final = (
 PLAIN: Final = Form("plain", "name: demo\nhooks: {}", "hooks")
 
 
-def test_the_two_lists_hold_seven_forms() -> None:
-    assert len(LOADED_BY_THE_LINTER) + len(REFUSED_BY_THE_LINTER) == HIDDEN_FORMS
+def test_the_two_lists_and_the_value_form_hold_eight_forms() -> None:
+    key_forms = len(LOADED_BY_THE_LINTER) + len(REFUSED_BY_THE_LINTER)
+    assert key_forms + VALUE_FORMS == HIDDEN_FORMS
 
 
 @pytest.mark.parametrize("form", LOADED_BY_THE_LINTER, ids=lambda form: form.label)
