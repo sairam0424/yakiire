@@ -327,6 +327,29 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- no rule for a payload that",
+        (
+            code("exec", "eval", "SKILL.md"),
+            of(t.BAND_NAMES, "SAFE"),
+        ),
+    ),
+    Entry(
+        "- a file that starts with an",
+        (
+            code("SKILL.md"),
+            printed("complete yes"),
+        ),
+    ),
+    Entry(
+        "- a file is read as code onl",
+        (
+            code("#!"),
+            literal(
+                "the extension of a Python file that the scan does not read as code", ".pyw", ".txt"
+            ),
+        ),
+    ),
+    Entry(
         "Listed in [SECURITY.md](SECU",
         (
             cmd("", "scan hash", "lint", "scan"),

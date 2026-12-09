@@ -273,15 +273,57 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- **Kinds of command that no",
+        (
+            rule("SCAN-NET-001", "SCAN-CRED-001", "SCAN-EXEC-002"),
+            of(t.BAND_NAMES, "SAFE"),
+            code("exec", "eval", "SKILL.md"),
+        ),
+    ),
+    Entry(
         "- **Unicode tricks.** The sc",
         (
-            rule("SCAN-INJ-002"),
+            rule("SCAN-INJ-001", "SCAN-INJ-002", "SCAN-INJ-004"),
             literal("the Cyrillic letter that looks like a Latin o", "о"),
+            of(t.BAND_NAMES, "SAFE"),
         ),
     ),
     Entry(
         "- **Files taken for somethin",
-        (code("#!", "%PDF-", "GIF8"),),
+        (
+            code("#!", "%PDF-", "GIF8", "SKILL.md"),
+            printed("complete yes"),
+        ),
+    ),
+    Entry(
+        "- **Which files are read as",
+        (
+            of(
+                t.CODE_EXTENSION_NAMES,
+                ".py",
+                ".sh",
+                ".bash",
+                ".zsh",
+                ".js",
+                ".mjs",
+                ".cjs",
+                ".ts",
+                ".rb",
+                ".pl",
+                ".ps1",
+                ".bat",
+                ".cmd",
+                ".lua",
+                ".php",
+            ),
+            code("#!"),
+            literal(
+                "the extension of a Python file that the scan does not read as code",
+                ".pyw",
+                ".txt",
+            ),
+            rule("SCAN-EXEC-002", "SCAN-EXEC-003", "SCAN-CRED-001"),
+        ),
     ),
     Entry(
         "- **Python and other code.**",

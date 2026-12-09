@@ -182,10 +182,16 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("longer than [512] characters that", t.WINDOW_OVERLAP_CHARS),
     prose("longer than [one] window; a", R_DET),
     # line 66
+    prose("`SCAN-NET-001`, matches [one] common form", R_DET),
+    prose("does only [one] of these", R_DET),
+    tie("exit status [0]. `exec` and", t.EXIT_OK),
+    # line 67
     prose("shows), reports [zero]-width and bidirectional", R_ORDINARY),
     prose("line a [second] time, folded", R_ORDINARY),
     prose("and a [zero]-width character inside", R_ORDINARY),
     prose("has only [one] spelling can", R_DET),
+    prose("written with [one] Cyrillic letter", R_DET),
+    prose("joiner is [one]), is not", R_DET),
     # line 67
     prose("- **Base[64] beyond the", R_NAME),
     prose("beyond the [first] layers.** Only", R_ORDINARY),
@@ -198,6 +204,12 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("alphabet, hexadecimal, rot[13]), a compressed", R_NAME),
     # line 68
     prose("and whose [first] bytes are", R_ORDINARY),
+    prose("after a [first] line that", R_ORDINARY),
+    # line 70
+    prose("ends in [one] of 15", R_DET),
+    tie("one of [15] extensions (`.py`,", t.N_CODE_EXTENSIONS),
+    prose("a high [one] (`SCAN-CRED-001`), and", R_DET),
+    tie("not weighted [1.3] times as", t.EXEC_FACTOR),
     # line 69
     prose("*`, a [first] argument inside", R_ORDINARY),
     prose("unicode_escape`, PEP [263]) is read", R_NAME),

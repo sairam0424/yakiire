@@ -70,7 +70,7 @@ from yakiire.core.skillfmt.discovery import (
 )
 from yakiire.core.skillfmt.tree import READ_BUDGET_BYTES, READ_BUDGET_FILES, TREE_ENTRY_CAP
 from yakiire.security.catalog import CATALOG
-from yakiire.security.classify import HEAD_BYTES
+from yakiire.security.classify import CODE_EXTENSIONS, HEAD_BYTES
 from yakiire.security.cli import DEFAULT_MAX_CHARS, TextSurface
 from yakiire.security.exit_policy import FailOn
 from yakiire.security.filescan import REASON_FINDINGS_CAP, REASON_TIME_BUDGET
@@ -229,6 +229,8 @@ TEXT_BYTES_PER_CHAR: Final = BYTES_PER_CHAR
 TEXT_SLACK_BYTES: Final = LIMIT_SLACK_BYTES
 TEXT_DEFAULT_MAX_CHARS: Final = DEFAULT_MAX_CHARS
 SNIFF_BYTES: Final = HEAD_BYTES
+CODE_EXTENSION_NAMES: Final = frozenset(CODE_EXTENSIONS)
+N_CODE_EXTENSIONS: Final = len(CODE_EXTENSIONS)
 N_UNSCANNED_KINDS: Final = len(PROVOKED_REASONS)
 N_HIDDEN_FORMS: Final = HIDDEN_FORMS
 N_REFUSED_FORMS: Final = len(REFUSED_BY_THE_LINTER)
