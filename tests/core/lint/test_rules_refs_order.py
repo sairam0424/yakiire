@@ -67,4 +67,4 @@ def test_a_path_named_on_many_lines_is_looked_up_once(
     body = "".join(f"line {number}: run scripts/ghost.py\n" for number in range(MENTIONS))
     result = lint_body(tmp_path, body, "SK-REF-001")
     assert len(result.findings) == MENTIONS
-    assert len([path for path in asked if path.endswith("ghost.py")]) == 1
+    assert len([path for path in asked if path.endswith(("scripts", "ghost.py"))]) == 1
