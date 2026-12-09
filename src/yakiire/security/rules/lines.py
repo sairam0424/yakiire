@@ -20,11 +20,19 @@ pieces that no longer match. They run on the whole line instead; each is linear 
 quantifier or a plain character class), so the cost is the length of the line. The deadline is
 asked before each regex call: once per line, and once per window of a long line.
 
+A rule with `logical` set reads logical lines (`rules.logical`: a command continued with a
+backslash or a pipe is one line) instead of physical ones. Everything above then holds for the
+joined text (a logical line of more than `LINE_WINDOW` characters is read in windows), the digest
+and the excerpt of a finding are those of the joined text, and the finding is placed at the
+physical line and column where its match starts. A line that nothing joins reads exactly as it did
+without the flag, which is off by default.
+
 Standard library only.
 """
 
 import re
-from collections.abc import Sequence
+from bisect import bisect_right
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -35,11 +43,13 @@ from yakiire.security.models import (
     RawFinding,
     Severity,
 )
+from yakiire.security.rules.logical import logical_lines
 from yakiire.security.rules.patterns import compiled
 from yakiire.security.rules.view import FileView, ScanContext, excerpt_at, make_finding
 from yakiire.security.text import iter_windows, shadow_line
 
 WHOLE_LINE_PATTERNS: Final = frozenset({"WS_PAD_H", "B64_BLOB"})
+_ONE_LINE: Final = (0,)  # a physical line begins at offset 0 of its own text
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,7 +58,7 @@ class LineRule:
 
     `pattern` is the constant's name, `note` is added to each finding (it is part of the merge key
     and of the fingerprint), `shadow` makes the rule read the NFKC shadow copy of a line when the
-    line itself holds no match.
+    line itself holds no match, `logical` makes it read logical lines instead of physical ones.
     """
 
     rule_id: str
@@ -57,6 +67,7 @@ class LineRule:
     confidence: float
     note: str = ""
     shadow: bool = False
+    logical: bool = False
 
 
 def earliest_match(
@@ -93,18 +104,20 @@ def _leftmost(
 
 
 def line_hits(view: FileView, ctx: ScanContext, rule: LineRule) -> tuple[RawFinding, ...]:
-    """One finding for each line of `view` that holds a hit of `rule`, at most `MAX_FINDINGS`.
+    """One finding for each line of `view` that holds a hit of `rule` (each logical line, for a
+    `logical` rule), at most `MAX_FINDINGS`.
 
     Raises DeadlineExpired when the budget of `ctx` is spent.
     """
     patterns = compiled(rule.pattern)
     whole = rule.pattern in WHOLE_LINE_PATTERNS
     found: list[RawFinding] = []
-    for number, line in enumerate(view.lines, start=1):
-        hit = _first_hit(ctx, line, patterns, whole=whole, shadow=rule.shadow)
+    for first, text, starts in _units(view, logical=rule.logical):
+        hit = _first_hit(ctx, text, patterns, whole=whole, shadow=rule.shadow)
         if hit is None:
             continue
-        col, excerpt = hit
+        offset, excerpt = hit
+        number, col = _locate(first, starts, offset)
         found.append(
             make_finding(
                 view,
@@ -113,7 +126,7 @@ def line_hits(view: FileView, ctx: ScanContext, rule: LineRule) -> tuple[RawFind
                 rule.confidence,
                 line=number,
                 col=col,
-                digest_of=line,
+                digest_of=text,
                 excerpt=excerpt,
                 note=rule.note,
             )
@@ -121,6 +134,23 @@ def line_hits(view: FileView, ctx: ScanContext, rule: LineRule) -> tuple[RawFind
         if len(found) >= MAX_FINDINGS:
             break
     return tuple(found)
+
+
+def _units(view: FileView, *, logical: bool) -> Iterator[tuple[int, str, Sequence[int]]]:
+    """What a rule reads, in order: (number of the first physical line, text, offsets at which its
+    physical lines begin in the text). A physical line is a unit of its own."""
+    if logical:
+        for unit in logical_lines(view):
+            yield unit.first, unit.text, unit.starts
+        return
+    for number, line in enumerate(view.lines, start=1):
+        yield number, line, _ONE_LINE
+
+
+def _locate(first: int, starts: Sequence[int], offset: int) -> tuple[int, int]:
+    """The physical line (from 1) and the column (from 1) of `offset` in the text of a unit."""
+    index = bisect_right(starts, offset) - 1
+    return first + index, offset - starts[index] + 1
 
 
 def _first_hit(
@@ -131,12 +161,12 @@ def _first_hit(
     whole: bool,
     shadow: bool,
 ) -> tuple[int, str] | None:
-    """(column, excerpt) of the hit on `line`, or None. The line itself comes first; the shadow
+    """(offset, excerpt) of the hit on `line`, or None. The line itself comes first; the shadow
     copy is read only when it differs from the line, its offsets are those of the folded text, so
-    its column is approximate and is kept inside the line."""
+    its offset is approximate and is kept inside the line."""
     found = earliest_match(ctx, line, patterns, whole=whole)
     if found is not None:
-        return found.start() + 1, excerpt_at(line, found.start())
+        return found.start(), excerpt_at(line, found.start())
     if not shadow:
         return None
     folded = shadow_line(line)
@@ -145,4 +175,4 @@ def _first_hit(
     found = earliest_match(ctx, folded, patterns, whole=whole)
     if found is None:
         return None
-    return min(found.start() + 1, len(line)), excerpt_at(folded, found.start())
+    return min(found.start(), len(line) - 1), excerpt_at(folded, found.start())
