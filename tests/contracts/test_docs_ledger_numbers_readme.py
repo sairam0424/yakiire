@@ -129,7 +129,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 155
     prose("skill, on [one] line: `<!--", R_ONE_LINE),
     tie("reason of [3] to 200", t.IGNORE_REASON_MIN),
-    tie("3 to [200] characters). A", t.IGNORE_REASON_MAX),
+    tie("3 to [200] characters). Where", t.IGNORE_REASON_MAX),
     prose("broken over [two] lines suppresses", R_EXAMPLE),
     # line 157
     prose("report is [one] line for", R_FORMAT),

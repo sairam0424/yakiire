@@ -361,8 +361,12 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "**Suppressing a finding.** A",
         (
-            code('<!-- yakiire:ignore SK-WF-002 reason="user-facing summary, no command" -->'),
-            rule("SK-CFG-001"),
+            code(
+                '<!-- yakiire:ignore SK-WF-002 reason="user-facing summary, no command" -->',
+                "no numbered steps found",
+                "SKILL.md",
+            ),
+            rule("SK-CFG-001", "SK-PORT-002", "SK-WF-003"),
             val("lint check", "--tier always-on"),
         ),
     ),
