@@ -16,6 +16,7 @@ noise: ``k = 0`` gives a lower end up to 1.4e-17 and ``k = n`` gives an upper en
 """
 
 import math
+from statistics import StatisticsError
 
 import pytest
 from hypothesis import given, settings
@@ -389,6 +390,13 @@ def test_an_alpha_too_small_for_the_quantile_is_refused_with_a_clear_message(alp
     """1 - alpha / 2 is 1.0 in a float for these, where inv_cdf has no answer."""
     with pytest.raises(ValueError, match="too small"):
         _wilson(8, 10, alpha)
+
+
+def test_an_alpha_too_small_for_the_quantile_keeps_the_quantile_error_as_its_cause() -> None:
+    """The refusal is raised from the StatisticsError of inv_cdf, so the chain stays readable."""
+    with pytest.raises(ValueError, match="too small") as raised:
+        _wilson(8, 10, 1e-17)
+    assert isinstance(raised.value.__cause__, StatisticsError)
 
 
 @pytest.mark.parametrize(("k", "n"), [(0, 1), (1, 1), (0.0, 7), (7.0, 7), (0, 0)])
