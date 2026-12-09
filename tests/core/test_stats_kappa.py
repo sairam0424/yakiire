@@ -45,6 +45,7 @@ EXACT_SWEEP_MAX_LENGTH_THREE_LABELS = 4
 EXACT_SWEEP_MAX_LENGTH_TWO_LABELS = 6
 PROPERTY_SWEEP_MAX_LENGTH = 5
 GATE_KAPPA = 0.60  # S08 5.11: gate_passed needs kappa >= 0.60
+MIN_COPYABLE_LABEL_LENGTH = 2  # CPython keeps one object per one-character string
 
 Matrix = list[list[int]]
 
@@ -352,6 +353,71 @@ def test_kappa_is_the_same_for_tuples_and_does_not_change_its_inputs(
     result = _kappa(first, second)
     assert (first, second) == before
     assert _kappa(tuple(first), tuple(second)) == result
+
+
+# ---- labels are compared by value, never by object identity ----
+
+
+def _fresh(label: str) -> str:
+    """An equal copy of ``label`` that is a different object: a join of two parts builds a new str.
+
+    In production the two lists come from different places (the labels a judge's output is parsed
+    into, and the human labels read from storage), so two equal labels are not the same object. A
+    label of one character cannot be copied this way: CPython keeps a single object per character.
+    """
+    assert len(label) >= MIN_COPYABLE_LABEL_LENGTH
+    middle = len(label) // 2
+    return "".join([label[:middle], label[middle:]])
+
+
+def _copies(labels: Sequence[str]) -> list[str]:
+    return [_fresh(label) for label in labels]
+
+
+def test_equal_labels_that_are_different_string_objects_agree() -> None:
+    """Identical raters are 1.0 however the label strings were built (a == b, not a is b)."""
+    names = ("pass", "fail", "unknown", "pass", "fail")
+    first = _copies(names)
+    second = _copies(names)
+    for left, right in zip(first, second, strict=True):
+        assert left == right
+        assert left is not right  # the premise of this test: equal, and not the same object
+    assert _kappa(first, second) == 1.0
+    assert _kappa(second, first) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        # the reconstructed scikit-learn lists: 4 agreements of 5, p_e = 9/25
+        (SKLEARN_Y1, SKLEARN_Y2, 11 / 16),
+        # pass pass fail fail against pass fail fail fail: 3 of 4, E = 2*1 + 2*3 = 8, (12-8)/(16-8)
+        (["pass", "pass", "fail", "fail"], ["pass", "fail", "fail", "fail"], 0.5),
+        # no agreement at all must stay a disagreement for copies too
+        (["pass", "fail"], ["fail", "pass"], -1.0),
+    ],
+)
+def test_a_mixed_pair_of_separately_built_labels_gives_the_exact_fraction(
+    first: list[str], second: list[str], expected: float
+) -> None:
+    left = _copies(first)
+    right = _copies(second)
+    agreeing = [(x, y) for x, y in zip(left, right, strict=True) if x == y]
+    assert all(x is not y for x, y in agreeing)  # every agreeing pair is two distinct objects
+    assert _kappa(left, right) == expected
+    assert _kappa(right, left) == expected
+    assert _kappa(left, right) == _kappa(first, second)
+
+
+@PROPERTY_SETTINGS
+@given(pair=PAIRED_LABELS)
+def test_kappa_does_not_change_when_every_label_is_replaced_by_an_equal_copy(
+    pair: tuple[list[str], list[str]],
+) -> None:
+    first, second = pair
+    if _is_not_computable(first, second):
+        return
+    assert _kappa(_copies(first), _copies(second)) == _kappa(first, second)
 
 
 # ---- exhaustive sweeps over every pair of short lists ----
