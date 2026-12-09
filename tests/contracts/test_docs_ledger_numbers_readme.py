@@ -186,7 +186,12 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 195
     prose("| Explain [one] scan rule:", R_DET),
     # line 197
+    prose("score of [0] to 20,", R_RANGE),
+    tie("0 to [20], and a", t.BAND_SAFE_MAX),
     tie("that the [36] rules found", t.N_SCAN_RULES),
+    tie("score at [21] or more", t.FLOOR_HIGH),
+    tie("finding at [51] or more,", t.FLOOR_CRITICAL),
+    prose("so those [two] are never", R_COUNT),
     tie("Exit status [0] means even", t.EXIT_OK),
     tie("result exits [0] by default.", t.EXIT_OK),
     # line 199
@@ -314,6 +319,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 249
     prose("a typed [one] that expands", R_DET),
     # line 250
+    prose("was found; [both] can list", R_ORDINARY),
     tie("not YAML ([eight] forms of", t.N_HIDDEN_FORMS),
     prose("and that base[64] is decoded", R_NAME),
     tie("depth of [2].", t.BLOB_DEPTH),

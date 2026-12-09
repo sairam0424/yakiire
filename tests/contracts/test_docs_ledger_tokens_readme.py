@@ -444,10 +444,15 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
         (cmd("", "yakiire scan explain RULE"),),
     ),
     Entry(
-        "**What SAFE means.** A `SAFE",
+        "**What SAFE means.** `SAFE`",
         (
             of(t.BAND_NAMES, "SAFE", "CAUTION"),
-            code("scan_status", "pass"),
+            code("scan_status", "pass", "SKILL.md"),
+            rule("SCAN-PERM-001"),
+            literal(
+                "the frontmatter line of the skill that test_docs_safe_meaning scans for real",
+                "allowed-tools: Bash",
+            ),
         ),
     ),
     Entry(

@@ -73,7 +73,7 @@ The scan is static analysis: regular expressions over text, and a walk of the sy
 
 ### What a clean result means
 
-`SAFE`, a `scan_status` of `pass` and a lint `gate PASS` mean that nothing was found. They do not mean that the skill is safe, works or is well written. Exit status 0 means even less: a `CAUTION` result exits 0 unless you pass `--fail-on caution`. The score never goes down when a finding is added (the findings of a rule weigh 1, a half, a quarter, then nothing, the largest first), and the risk class is `R3` when any finding is high or critical. Read the findings, not only the band, and read the skill before you install it.
+`SAFE`, a `scan_status` of `pass` and a lint `gate PASS` do not mean that nothing was found. A `gate PASS` means that no finding blocks at the tier you asked for, and the warnings that do not block are still printed. `SAFE` is a score of 20 or less, and `pass` adds that the scan was complete: a medium or a low finding can sit inside that band, but a high finding (a score of 21 or more) or a critical finding (51 or more) never can. None of them means that the skill is safe, works or is well written. Exit status 0 means even less: a `CAUTION` result exits 0 unless you pass `--fail-on caution`. The score never goes down when a finding is added (the findings of a rule weigh 1, a half, a quarter, then nothing, the largest first), and the risk class is `R3` when any finding is high or critical. Read the findings, not only the band, and read the skill before you install it.
 
 ### Start it from outside the folder
 

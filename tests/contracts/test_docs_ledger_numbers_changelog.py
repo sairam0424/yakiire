@@ -118,6 +118,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("secrets of [45] or more", t.LONG_TOKEN_CHARS),
     prose("a shorter [one]) and a", R_DET),
     tie("shorter than [32] characters that", t.REDACT_MIN_CHARS),
+    tie("score of [20] or less:", t.BAND_SAFE_MAX),
+    prose("or less: [both] can list", R_ORDINARY),
     tie("not YAML ([eight] forms of", t.N_HIDDEN_FORMS),
     tie("file over [8] MiB, a", t.SCAN_FILE_MIB),
     tie("file over [256] KiB, a", t.SCAN_AST_KIB),

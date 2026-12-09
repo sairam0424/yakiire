@@ -57,7 +57,7 @@ CLAIMS: Final = (
     Claim(README, "The scan never runs or imports what it reads", "scan reads and never runs"),
     Claim(README, "makes no network connection", "lint opens no connection"),
     Claim(README, "it uses no network and calls no model", "scan opens no connection"),
-    Claim(README, "no static finding", "what a clean scan means"),
+    Claim(README, "findings can be listed under it", "a SAFE result can still list findings"),
     Claim(README, "It does not mean that the skill is safe", "SAFE is not safe"),
     Claim(README, "`gate PASS` means that no finding blocks", "what a passing lint means"),
     Claim(README, f"starts with `{NOTE_PREFIX}`", "the prefix of every lint note"),

@@ -218,6 +218,9 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("shorter than [32] characters is", t.REDACT_MIN_CHARS),
     tie("starts at [32] characters. The", t.REDACT_MIN_CHARS),
     # line 76
+    tie("score of [20] or less,", t.BAND_SAFE_MAX),
+    tie("score of [21] or more)", t.FLOOR_HIGH),
+    tie("critical finding ([51] or more)", t.FLOOR_CRITICAL),
     tie("Exit status [0] means even", t.EXIT_OK),
     tie("result exits [0] unless you", t.EXIT_OK),
     tie("rule weigh [1], a half,", t.WEIGHT_FIRST),

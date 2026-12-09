@@ -83,7 +83,9 @@ def _readme(lint_rules: int, scan_rules: int) -> tuple[Claim, ...]:
         Claim(README, f"against {lint_rules} format rules", "the number of lint rules"),
         Claim(README, f"Check skills against the {lint_rules} format rules", "the lint help"),
         Claim(README, f"{scan_rules} static rules of ruleset {RULESET_VERSION}", "the scan rules"),
-        Claim(README, f"means that the {scan_rules} rules found nothing", "what SAFE says"),
+        Claim(
+            README, f"not mean that the {scan_rules} rules found nothing", "what SAFE does not say"
+        ),
         Claim(README, f"a file over {DEFAULT_MAX_FILE_BYTES // MIB} MiB", "the scan file cap"),
         Claim(README, f"a Python file over {DEFAULT_MAX_AST_BYTES // KIB} KiB", "the tree cap"),
         Claim(README, f"a run longer than {LINT_TIME_BUDGET_S} seconds", "the lint deadline"),
