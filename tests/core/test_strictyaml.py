@@ -381,6 +381,16 @@ def test_a_result_is_a_frozen_value() -> None:
             setattr(problem, name, None)
 
 
+def test_the_results_are_slotted_and_can_be_a_dict_key() -> None:
+    """No `__dict__` on either type. A load compares by identity (the mapping inside it is not
+    hashable, so a field-wise hash would raise), which keeps it usable as a key or a set member."""
+    loaded = _load("name: x\n")
+    problem = _only("- a\n")
+    assert not hasattr(loaded, "__dict__")
+    assert not hasattr(problem, "__dict__")
+    assert len({loaded: 1, problem: 2}) == 2
+
+
 def test_a_result_built_from_a_dict_does_not_follow_later_changes_to_it() -> None:
     from yakiire.core.strictyaml import MappingLoad
 
@@ -424,6 +434,14 @@ def test_a_closing_bracket_lowers_the_depth() -> None:
     assert _reason("k: " + ("{" * 20 + "}" * 20) * 50 + "\n") != "nesting_too_deep"
 
 
+@pytest.mark.parametrize(("opener", "closer"), [("[", "]"), ("{", "}")])
+def test_a_closing_bracket_lowers_the_depth_by_exactly_one(opener: str, closer: str) -> None:
+    """20 open, one closed: 19. Then 13 more make 32, which is the limit, and 14 make 33."""
+    first = "k: " + opener * 20 + closer
+    assert _reason(first + opener * (FLOW_LIMIT - 19) + "\n") != "nesting_too_deep"
+    assert _reason(first + opener * (FLOW_LIMIT - 18) + "\n") == "nesting_too_deep"
+
+
 def test_the_depth_is_never_counted_below_zero() -> None:
     """A run of closers must not buy credit: 100 of them then 33 openers is depth 33, not -67."""
     assert _reason("k: " + "]" * 100 + "[" * (FLOW_LIMIT + 1) + "\n") == "nesting_too_deep"
@@ -445,6 +463,14 @@ def test_brackets_inside_quotes_count_too_because_the_scan_is_literal() -> None:
     assert _reason('description: "' + "[" * (FLOW_LIMIT + 1) + '"\n') == "nesting_too_deep"
 
 
+@pytest.mark.parametrize("other", ["(", ")", "<", ">", "~", "-", "x"])
+def test_only_square_and_curly_brackets_count_towards_the_depth(other: str) -> None:
+    """Any other character, one that looks like a bracket or not, neither opens nor closes."""
+    run = other * (FLOW_LIMIT * 3)
+    assert _reason("k: " + run + "\n") != "nesting_too_deep"
+    assert _reason("k: " + "[" * 20 + run + "[" * 20 + "\n") == "nesting_too_deep"
+
+
 def test_the_position_is_the_bracket_that_crossed_the_limit() -> None:
     assert _at("name: x\nk: " + "[" * 40 + "\n") == ("nesting_too_deep", 2, 3 + FLOW_LIMIT + 1)
 
@@ -460,6 +486,12 @@ def test_a_line_of_spaces_alone_counts_because_the_scan_is_literal() -> None:
 
 def test_tabs_are_not_counted_as_indentation() -> None:
     assert _reason("\t" * 100 + "x: 1\n") != "indent_too_deep"
+
+
+@pytest.mark.parametrize("lead", ["~", "-", "x", ">", "#"])
+def test_only_spaces_count_as_indentation(lead: str) -> None:
+    """A long run of any other character at the start of a line is a word or a comment."""
+    assert _reason(lead * (INDENT_LIMIT * 2) + "k: 1\n") != "indent_too_deep"
 
 
 def test_the_first_violation_in_the_document_is_the_one_reported() -> None:
@@ -649,6 +681,25 @@ def test_a_library_recursion_error_is_a_problem(monkeypatch: pytest.MonkeyPatch)
     problem = _only("name: x\n")
     assert (problem.reason, problem.line, problem.col) == ("recursion", 1, 1)
     assert problem.message == MESSAGES["recursion"]
+
+
+CHAIN_LEVELS: Final = 2_000  # far past the stack the library has for nested collections
+
+
+def test_a_chain_of_keys_joined_by_nel_with_no_space_ends_as_the_recursion_problem() -> None:
+    """The limit the module documents: the text scan sees neither a space nor a bracket, the
+    library runs out of stack, and the answer is still a problem and not an exception."""
+    text = "\x85".join(f"k{level}:" for level in range(CHAIN_LEVELS)) + "\n"
+    assert _at(text) == ("recursion", 1, 1)
+
+
+def test_a_one_line_chain_of_nested_block_sequences_is_a_problem_not_an_exception() -> None:
+    """The text scan does not see this one either. The library fails on it with an error of its
+    own (a TypeError in the version locked here), so the reason may be the generic one."""
+    problem = _only("k:\n" + "- " * CHAIN_LEVELS + "x\n")
+    assert problem.reason in {"recursion", "yaml_syntax"}
+    assert (problem.line, problem.col) == (1, 1)
+    assert problem.message == MESSAGES[problem.reason]
 
 
 @pytest.mark.parametrize(
