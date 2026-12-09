@@ -141,6 +141,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("is over [10,000] entries or", t.LINT_TREE_ENTRIES),
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB (the", t.LINT_READ_MIB),
+    # line 40
+    prose('happens at [one]"):', R_DET),
     # line 42
     prose("that does [one] of these", R_DET),
     # line 44
