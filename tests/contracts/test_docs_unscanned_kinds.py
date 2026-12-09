@@ -10,8 +10,13 @@ every one of them, and the README's number word has to be the size of the set.
 
 A file that changes between the listing and the read cannot be provoked without racing the scan,
 so `changed_during_scan` comes from the constant of the code only; the other five are run.
+
+The same rule carries one more note that is not a kind of file: a scan that runs out of its time
+says `time_budget` once, on the file it was at. The documents name it as well, and a scan on a
+clock that is spent at the first look shows that it is one finding.
 """
 
+import itertools
 import os
 import re
 from pathlib import Path
@@ -23,8 +28,10 @@ from tests.contracts.helpers_b import Sandbox, as_text, scan_issues, skill_text
 from tests.contracts.test_docs_blind_spot_count import NUMBER_WORDS
 from tests.contracts.test_docs_scoped import CHANGELOG, README, SECURITY
 from tests.contracts.test_docs_support import read_doc, squash
-from yakiire.security.models import DEFAULT_MAX_AST_BYTES, DEFAULT_MAX_FILE_BYTES
+from yakiire.security.filescan import REASON_TIME_BUDGET
+from yakiire.security.models import DEFAULT_MAX_AST_BYTES, DEFAULT_MAX_FILE_BYTES, ScanOptions
 from yakiire.security.rules.pyast import ERROR_TOO_LARGE
+from yakiire.security.scanner import scan_skill
 from yakiire.security.text import DecodeReason
 from yakiire.security.tree import REASON_CHANGED_DURING_SCAN, UnreadableReason
 
@@ -33,6 +40,7 @@ PARTIAL_COVERAGE: Final = 3
 NO_PERMISSION: Final = 0
 FILE_TOO_LARGE: Final = "file_too_large"  # the one reason that classify.py spells as text
 PYTHON_LINE: Final = b"x = 1\n"
+FAR_FUTURE_S: Final = 1.0e9
 PROVOKED: Final = {
     "big.txt": FILE_TOO_LARGE,
     "latin.txt": "not_utf8",
@@ -44,6 +52,7 @@ REASONS: Final = frozenset(PROVOKED.values()) | {REASON_CHANGED_DURING_SCAN}
 NAMED_BY_THE_CODE: Final = frozenset(
     {*get_args(DecodeReason.__value__), *get_args(UnreadableReason.__value__), ERROR_TOO_LARGE}
 )
+NAMED_IN_THE_DOCUMENTS: Final = REASONS | {REASON_TIME_BUDGET}
 KINDS_SENTENCE: Final = re.compile(r"\b(\w+) kinds of file are reported \(`SCAN-AST-004`\)")
 DOCUMENTS: Final = (README, SECURITY, CHANGELOG)
 
@@ -82,8 +91,21 @@ def test_the_set_holds_every_reason_the_code_names_and_the_one_it_spells_as_text
     assert spelled_as_text == {FILE_TOO_LARGE}
 
 
-@pytest.mark.parametrize("reason", sorted(REASONS))
-def test_each_document_names_each_reason_a_file_is_reported_with(reason: str) -> None:
+def test_a_scan_that_runs_out_of_time_reports_the_rule_once_on_the_file_it_was_at(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "SKILL.md").write_text(skill_text("demo"), encoding="utf-8")
+    readings = itertools.chain([0.0], itertools.repeat(FAR_FUTURE_S))
+    result = scan_skill(tmp_path, ScanOptions(clock=lambda: next(readings)))
+    assert [(item.file, item.note) for item in result.findings if item.rule_id == RULE] == [
+        ("SKILL.md", REASON_TIME_BUDGET)
+    ]
+    assert not result.completeness.is_complete
+    assert result.completeness.reasons == (REASON_TIME_BUDGET,)
+
+
+@pytest.mark.parametrize("reason", sorted(NAMED_IN_THE_DOCUMENTS))
+def test_each_document_names_each_reason_that_scan_ast_004_carries(reason: str) -> None:
     for name in DOCUMENTS:
         assert f"`{reason}`" in squash(read_doc(name)), f"{name} does not name `{reason}`"
 
