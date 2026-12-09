@@ -27,15 +27,14 @@ read on).
 Blanks are the space and the tab, as in the regexes of `rules.patterns`. The text of a logical
 line is what the shell would tokenise; `starts` gives the offset in it at which each physical
 line begins, so a match is placed at the physical line and column where it starts. The module is
-pure and standard library only; importing it compiles nothing (the two patterns are built
-on first use); the words of J2 are the runner and launcher names of
-`rules.patterns` (EXEC_001), kept here so that the patterns stay as the spec has them.
+pure and standard library only and holds no regex: each test reads a line with `str` methods, so
+its cost is the length of the line and no pattern of it is left to the ReDoS ratio contract
+(IC-16). The words of J2 are the runner and launcher names of `rules.patterns` (EXEC_001), kept
+here so that those patterns stay as the spec has them.
 """
 
-import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from functools import cache
 from typing import Final
 
 from yakiire.security.models import LINE_WINDOW
@@ -54,10 +53,13 @@ _SEPARATOR: Final = " "
 # start of a comment, the start of another table row
 _NO_PREDECESSOR: Final = frozenset({"", _COMMENT, _PIPE})
 
-_LEADING_PIPE: Final = r"[ \t]*+\|(?!\|)"
-_RUNNER_START: Final = (
-    r"[ \t]*+(?:[\w.~${}-]*+/)*+"
-    r"(?:sudo|env|(?:ba|z|da|k)?sh|python[0-9]*|node|perl|ruby|php)(?![\w-])"
+_SLASH: Final = "/"
+_PATH_PUNCTUATION: Final = "_.~${}-"  # what a directory name holds besides letters and digits
+_WORD_PUNCTUATION: Final = "_-"  # what a word holds besides letters and digits
+_PYTHON: Final = "python"
+_ASCII_DIGITS: Final = "0123456789"
+_RUNNER_WORDS: Final = frozenset(
+    {"sudo", "env", "sh", "bash", "zsh", "dash", "ksh", "node", "perl", "ruby", "php"}
 )
 
 
@@ -105,16 +107,6 @@ def _take(lines: tuple[str, ...], start: int, code: bool) -> LogicalLine:
         index += 1
 
 
-@cache
-def _leading_pipe() -> re.Pattern[str]:
-    return re.compile(_LEADING_PIPE)
-
-
-@cache
-def _runner_start() -> re.Pattern[str]:
-    return re.compile(_RUNNER_START, re.IGNORECASE)
-
-
 def _head(line: str, following: str, code: bool) -> str | None:
     """What `line` gives to its logical line when `following` is joined to it, or None when it is
     not: the line without its last backslash (J1), or the line and one space (J2 and J3)."""
@@ -136,13 +128,13 @@ def _pipe_after(line: str, following: str, code: bool) -> bool:
     body = line.rstrip(_BLANKS)
     if not body.endswith(_PIPE) or body.endswith(_OR):
         return False
-    return code or _runner_start().match(following) is not None
+    return code or _starts_with_runner(following)
 
 
 def _pipe_before(line: str, following: str) -> bool:
     """J3: `following` starts with a single pipe, `line` is a line it may continue and it is not
     a table row."""
-    if _leading_pipe().match(following) is None:
+    if not _starts_with_single_pipe(following):
         return False
     if _first_char(line) in _NO_PREDECESSOR:
         return False
@@ -152,3 +144,50 @@ def _pipe_before(line: str, following: str) -> bool:
 def _first_char(line: str) -> str:
     """The first character of `line` that is not a blank; empty for a blank line."""
     return line.lstrip(_BLANKS)[:1]
+
+
+def _starts_with_single_pipe(line: str) -> bool:
+    """`line` starts, after blanks, with a pipe that is not the first of an OR (`||`)."""
+    text = line.lstrip(_BLANKS)
+    return text.startswith(_PIPE) and not text.startswith(_OR)
+
+
+def _starts_with_runner(line: str) -> bool:
+    """`line` starts, after blanks and the directories of a path, with a launcher or a runner word,
+    as a whole word in any letter case (folded, so U+017F is an `s`): `bash` and `/usr/bin/bash`
+    do, `bashful` and `bash-x` do not. What follows the word is of no interest."""
+    text = line.lstrip(_BLANKS)
+    word = _word_at(text, _after_directories(text)).casefold()
+    return word in _RUNNER_WORDS or _is_python(word)
+
+
+def _after_directories(text: str) -> int:
+    """The offset in `text` after its last directory. A directory is a run of letters, digits and
+    `_.~${}-` (the run may be empty) and a slash; they are taken one after the other from the
+    start of `text`, and a run that no slash ends is not one."""
+    after = 0
+    for offset, char in enumerate(text):
+        if char == _SLASH:
+            after = offset + 1
+        elif not _is_word_char(char, _PATH_PUNCTUATION):
+            break
+    return after
+
+
+def _word_at(text: str, start: int) -> str:
+    """The run of letters, digits, `_` and `-` that begins at `start` in `text`."""
+    end = start
+    while end < len(text) and _is_word_char(text[end], _WORD_PUNCTUATION):
+        end += 1
+    return text[start:end]
+
+
+def _is_word_char(char: str, punctuation: str) -> bool:
+    return char.isalnum() or char in punctuation
+
+
+def _is_python(word: str) -> bool:
+    """`word` is `python` and nothing, or `python` and digits: `python3`, `python310`."""
+    if not word.startswith(_PYTHON):
+        return False
+    return all(char in _ASCII_DIGITS for char in word[len(_PYTHON) :])
