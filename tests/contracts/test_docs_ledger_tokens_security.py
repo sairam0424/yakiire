@@ -135,7 +135,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 "an example of a name with a plugin prefix, as the samples show", "linkedskill"
             ),
             cmd("", "scan plugin", "scan hash", "scan text", "scan", "lint"),
-            exists(".git"),
+            of(t.SKIPPED_EXACT, ".git"),
             of(t.REASON_TOKENS, "escapes_root"),
         ),
     ),
@@ -150,9 +150,14 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         "`lint` and `scan` find the s",
         (
             cmd("", "lint", "scan"),
-            code("skills", "Skills", "SKILL.md", "node_modules", "__pycache__"),
+            code("skills", "Skills", "SKILL.md"),
             rule("SCAN-AST-003"),
-            exists(".git", ".venv", ".GIT"),
+            of(t.SKIPPED_EXACT, ".git", "node_modules", ".venv"),
+            literal(
+                "a folder spelled in capitals, which lint walks (the example of SECURITY.md)",
+                ".GIT",
+            ),
+            of(t.SKIPPED_FOLDED, "__pycache__"),
         ),
     ),
     Entry(
