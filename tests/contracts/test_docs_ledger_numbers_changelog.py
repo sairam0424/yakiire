@@ -1,0 +1,158 @@
+"""The number ledger of CHANGELOG.md: every number and number word, in the order of the document.
+
+Each entry is the window of two words on each side of the number (the number between brackets) and
+what it is tied to in the code (`tie`, a value that `test_docs_ledger_truth` reads from the package)
+or why it says nothing about the code (`prose`). `test_docs_ledger` compares this list with the
+numbers of the document, both ways, and each tie with the value of the code.
+"""
+
+from typing import Final
+
+import tests.contracts.test_docs_ledger_truth as t
+from tests.contracts.test_docs_ledger_reasons import (
+    R_COUNT,
+    R_DET,
+    R_EXAMPLE,
+    R_EXTERNAL,
+    R_FORMAT,
+    R_NAME,
+    R_ONE_IN,
+    R_ONE_LINE,
+    R_ORDINARY,
+    R_RANGE,
+    R_VALUE,
+)
+from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
+
+CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
+    # line 3
+    prose("[Keep a Changelog](https://keepachangelog.com/en/[1.1.0]/), with an", R_EXTERNAL),
+    # line 9
+    tie("window (default [28] days), read", t.DAYS_DEFAULT),
+    # line 10
+    tie("instead (exit [2] until `init`).", t.EXIT_USAGE),
+    # line 11
+    prose("names the [first] three (stderr;", R_ORDINARY),
+    tie("the first [three] (stderr; `symlinks_skipped`", t.HASH_NOTE_NAMES),
+    # line 12
+    tie("repository) against [46] format rules", t.N_LINT_RULES),
+    tie("Exit status [0] when the", t.EXIT_OK),
+    tie("is complete, [1] when a", t.EXIT_NEGATIVE),
+    tie("gate fails, [2] for a", t.EXIT_USAGE),
+    tie("usage error, [3] when the", t.EXIT_PARTIAL),
+    tie("is partial ([1] beats 3).", t.EXIT_NEGATIVE),
+    tie("(1 beats [3]). A suppression", t.EXIT_PARTIAL),
+    prose("sit on [one] line. `yakiire", R_ONE_LINE),
+    prose("rules, explain [one], and show", R_DET),
+    prose("at its [three] stages.", R_COUNT),
+    # line 13
+    tie("and binaries. [36] rules (ruleset", t.N_SCAN_RULES),
+    tie("rules (ruleset [1.0.0]), a score", t.RULESET),
+    prose("score of [0] to 100,", R_RANGE),
+    tie("0 to [100], the bands", t.SCORE_MAX),
+    prose("and `--json` ([one] `yakiire.security.scan-report/1` object", R_FORMAT),
+    tie("Exit status [0] when no", t.EXIT_OK),
+    tie("was read, [1] when a", t.EXIT_NEGATIVE),
+    tie("reaches it, [2] for a", t.EXIT_USAGE),
+    tie("unexpected exception, [3] when the", t.EXIT_PARTIAL),
+    tie("precedence is [2], 1, 3,", t.EXIT_USAGE),
+    tie("is 2, [1], 3, 0.", t.EXIT_NEGATIVE),
+    tie("2, 1, [3], 0. A", t.EXIT_PARTIAL),
+    tie("1, 3, [0]. A file", t.EXIT_OK),
+    tie("file over [8] MiB, a", t.SCAN_FILE_MIB),
+    tie("file over [256] KiB, a", t.SCAN_AST_KIB),
+    prose("is not UTF-[8] or holds", R_NAME),
+    tie("more than [60] seconds make", t.SCAN_SECONDS),
+    prose("itself: that [one] is followed.", R_DET),
+    prose("`SCAN-AST-004` with [one] of the", R_DET),
+    tie("of its [60] seconds reports", t.SCAN_SECONDS),
+    prose("same rule [once], on the", R_ORDINARY),
+    # line 14
+    tie("exit status [2] and the", t.EXIT_USAGE),
+    prose("and the [one] line `error:", R_FORMAT),
+    # line 16
+    prose("runs each [one] and compares),", R_DET),
+    # line 18
+    prose("and about [1] in 64", R_ONE_IN),
+    tie("1 in [64] random base64", t.ONE_IN_BASE64),
+    prose("64 random base[64] secrets of", R_NAME),
+    tie("secrets of [45] or more", t.LONG_TOKEN_CHARS),
+    prose("a shorter [one]), and it", R_DET),
+    tie("shorter than [32] characters unless", t.REDACT_MIN_CHARS),
+    # line 21
+    prose("`special_skipped`); the [first] three files", R_ORDINARY),
+    tie("the first [three] files or", t.NAMED_PATHS),
+    prose("is the [one] note that", R_DET),
+    prose("`unused`, and [both] say in", R_ORDINARY),
+    prose("window, a [one]-day window is", R_EXAMPLE),
+    prose('is written "[1] day", and', R_EXAMPLE),
+    prose("and for [one] that does", R_DET),
+    # line 22
+    prose("window, with [zero] counts, a", R_VALUE),
+    prose("notes and [eight] inventory `--json`", R_COUNT),
+    prose("saying a [zero] row is", R_VALUE),
+    prose("counts the [zero] rows. `top", R_VALUE),
+    tie("with exit [2]), and `--json`", t.EXIT_USAGE),
+    # line 23
+    tie("error (exit [2]) with a", t.EXIT_USAGE),
+    prose("says so [first]. A skill", R_ORDINARY),
+    prose("name has [one], are not", R_DET),
+    # line 24
+    prose("was the [first] thing a", R_ORDINARY),
+    prose("and these [two] only read.", R_COUNT),
+    # line 25
+    prose("for it [twice]). It counts,", R_ORDINARY),
+    tie("with exit [2] before anything", t.EXIT_USAGE),
+    # line 26
+    tie("`pipefail` reports [141]). Every path", t.SIGPIPE_STATUS),
+    # line 27
+    prose("an absolute [one].", R_DET),
+    # line 29
+    tie("Linux (Python [3.12] and 3.13)", t.LINUX_PYS[0]),
+    tie("3.12 and [3.13]) and macOS", t.LINUX_PYS[1]),
+    tie("and macOS ([3.13]): lint, format,", t.MAC_PYS[0]),
+    # line 30
+    tie("exit status [2] and names", t.EXIT_USAGE),
+    prose("not even [one] that was", R_DET),
+    # line 31
+    tie("body over [65,536] characters makes", t.WORKFLOW_BODY_CHARS),
+    tie("makes the [four] workflow rules", t.N_WORKFLOW_RULES),
+    tie("exit status [3], even when", t.EXIT_PARTIAL),
+    # line 33
+    prose("in the [first] folder checked", R_ORDINARY),
+    # line 34
+    tie("cap of [10,000] findings or", t.SCAN_FINDINGS),
+    tie("or the [60] seconds stops", t.SCAN_SECONDS),
+    tie("exit status [3] whatever its", t.EXIT_PARTIAL),
+    tie("to treat [3] as a", t.EXIT_PARTIAL),
+    # line 37
+    tie("exit status [2] and nothing", t.EXIT_USAGE),
+    # line 41
+    prose("key, about [1] in 64", R_ONE_IN),
+    tie("1 in [64] random base64", t.ONE_IN_BASE64),
+    prose("64 random base[64] secrets of", R_NAME),
+    tie("secrets of [45] or more", t.LONG_TOKEN_CHARS),
+    prose("a shorter [one]) and a", R_DET),
+    tie("shorter than [32] characters that", t.REDACT_MIN_CHARS),
+    tie("score of [20] or less:", t.BAND_SAFE_MAX),
+    prose("or less: [both] can list", R_ORDINARY),
+    tie("not YAML ([eight] forms of", t.N_HIDDEN_FORMS),
+    tie("file over [8] MiB, a", t.SCAN_FILE_MIB),
+    tie("file over [256] KiB, a", t.SCAN_AST_KIB),
+    tie("run over [60] seconds and", t.SCAN_SECONDS),
+    tie("is over [10,000] entries or", t.LINT_TREE_ENTRIES),
+    tie("have read [500] files or", t.LINT_READ_FILES),
+    tie("files or [16] MiB (the", t.LINT_READ_MIB),
+    # line 43
+    prose('happens at [one]"):', R_DET),
+    # line 45
+    prose("that does [one] of these", R_DET),
+    # line 47
+    prose("its name ([one] of 15", R_DET),
+    tie("(one of [15] extensions), an", t.N_CODE_EXTENSIONS),
+    # line 48
+    tie("costs about [10] seconds of", t.BLANK_SECONDS_PER_MIB),
+    prose("MiB, so [one] of 8", R_DET),
+    tie("one of [8] MiB uses", t.SCAN_FILE_MIB),
+    tie("uses the [60] seconds and", t.SCAN_SECONDS),
+)

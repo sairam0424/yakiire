@@ -44,6 +44,14 @@ def format_utc_ms(ms: int) -> str:
     return f"{stamp:%Y-%m-%dT%H:%M:%S}.{millis:03d}Z"
 
 
+def format_utc_seconds(ms: int) -> str:
+    """Render epoch milliseconds as `2026-11-26T10:00:03Z`: the fraction is cut off, not rounded."""
+    if ms < 0:
+        raise ValueError(f"negative timestamp: {ms}")
+    stamp = datetime.fromtimestamp(ms // 1000, tz=UTC)
+    return f"{stamp:%Y-%m-%dT%H:%M:%S}Z"
+
+
 def parse_utc(text: str) -> int:
     """Parse a `...Z` timestamp, with or without a fraction, to epoch milliseconds.
 

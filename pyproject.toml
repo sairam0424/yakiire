@@ -8,6 +8,8 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Sairam Ugge", email = "uggesairam0000@gmail.com" }]
 dependencies = [
+    "markdown-it-py>=4.3,<5",
+    "ruamel-yaml>=0.19,<0.20",
     "typer>=0.29,<0.30",
 ]
 
