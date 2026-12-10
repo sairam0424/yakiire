@@ -35,7 +35,7 @@ B1_DIGESTS: dict[str, tuple[str, ...]] = {
         "54d70c0445f1",
         "ac14f900402c",
     ),
-    "DESTRUCTIVE_HOME": ("d3e6848b0ea0",),
+    "DESTRUCTIVE_HOME": ("27f27b9542b0",),
 }
 
 PARTS = [

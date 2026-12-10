@@ -172,23 +172,40 @@ REVERSE_SHELL: Final = (
 
 # the home folder in the three ways a shell names it: `~`, `$HOME`, `${HOME}`
 _HOME: Final = r"(?:~|\$HOME(?!\w)|\$\{HOME\})"
+# a quote of a word, plain or escaped with a backslash inside a string (`"... \"$HOME\""`)
+_QUOTE: Final = r"(?:\\?[\"'])"
+# the quotes that close the target: the one of the word and the one of the string that holds it
+_QUOTES_CLOSING: Final = _QUOTE + r"{0,2}+"
+# where the target ends: a blank, `;`, `&`, `|`, `)`, a backtick, the end of the line, the `,` of an
+# argument list, the `]` of a list, the `}` of an object and the `>` of a redirect, because each of
+# them ends a word. `<` is not one (`~/<dir>` is a placeholder of a document, not a redirect) and
+# neither is `#`, which starts a comment only at the start of a word (`~#` is the home of `#`)
+_TARGET_END: Final = r"(?=[ \t;&|)`,\]}>]|$)"
 
 # a recursive `rm` (`-r`, `-R`, `-rf`, `--recursive`) whose target is the home folder or the root,
 # alone or among other targets (SCAN-EXEC-006): the home folder as `~`, `$HOME` or `${HOME}`, or
 # as `/Users/NAME`, `/home/NAME`, `/root`, with a slash or `*` after it, quoted or not; the root as
 # `/` or `/*`. A folder inside the home folder (`~/.cache/app`) is not a target. Up to three options
 # stand before the recursive one and up to six words between it and the target; `git rm` is not
-# the command. The letters of the options are one run, possessive, that holds the first `r`
+# the command. The letters of the options are one run, possessive, that holds the first `r`; a long
+# option is the recursive one only as `--recursive`. A quote stands before the target and up to two
+# after it (one more between `$HOME` and the slash or the `*` that follows it: `"$HOME"/*`,
+# `"$HOME"*`), so that the command is read inside a string (`"rm -rf ~"`, `'rm -rf "$HOME"'`)
 DESTRUCTIVE_HOME: Final = (
     _NAME_START
     + r"(?<!\bgit[ \t])rm"
     + _WORD_END
     + r"(?:[ \t]++-[^\s]*+){0,3}[ \t]++-(?:[A-QS-Za-qs-z]*+[rR][A-Za-z]*+|-recursive)"
     + _WORD_END
-    + r"(?:[ \t]++[^\s;&|]++){0,6}[ \t]++[\"']?(?:"
+    + r"(?:[ \t]++[^\s;&|]++){0,6}[ \t]++"
+    + _QUOTE
+    + r"?(?:"
     + _HOME
-    + r"[\"']?/?(?:\.?\*)?|/(?:Users|home)(?:/[\w.-]++)?/?\*?|/root/?\*?|/\*?)[\"']?"
-    + r"(?=[ \t;&|)`]|$)",
+    + r"(?:"
+    + _QUOTE
+    + r"(?=/|\.?\*))?/?(?:\.?\*)?|/(?:Users|home)(?:/[\w.-]++)?/?\*?|/root/?\*?|/\*?)"
+    + _QUOTES_CLOSING
+    + _TARGET_END,
 )
 
 B1_SOURCES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
