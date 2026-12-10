@@ -1,0 +1,53 @@
+{
+  "_synthetic": "Written by hand for the yakiire tests, in the shape claude 2.1.337 printed for a plugin that passes. It is not the output of the claude program. @ROOT@ stands for the plugin root: the test puts the real path there.",
+  "success": true,
+  "strict": false,
+  "target": "@ROOT@/.claude-plugin/plugin.json",
+  "manifest": {
+    "file": "@ROOT@/.claude-plugin/plugin.json",
+    "type": "plugin",
+    "errors": [],
+    "warnings": [],
+    "notes": [],
+    "gatingHooks": [],
+    "wasm": [],
+    "modules": []
+  },
+  "contents": [],
+  "provides": {
+    "skills": [
+      "demo:plug-skill"
+    ],
+    "commands": []
+  },
+  "hosts": {
+    "named": [],
+    "unread": [],
+    "declared": {
+      "plugin": false,
+      "servers": []
+    }
+  },
+  "runs": null,
+  "advice": [],
+  "directory": {
+    "profile": null,
+    "findings": [
+      {
+        "code": "ICON_MISSING",
+        "title": "No icon",
+        "severity": "warning",
+        "blocking": false,
+        "hold": false,
+        "file": ".claude-plugin/plugin.json",
+        "field": "icon",
+        "message": "A synthetic directory finding: the adapter does not read the directory block.",
+        "fix": "Nothing to fix."
+      }
+    ],
+    "undecided": [],
+    "incomplete": false,
+    "failure": null,
+    "notes": []
+  }
+}

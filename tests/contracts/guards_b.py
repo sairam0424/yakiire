@@ -1,0 +1,238 @@
+"""Reading git for the diff-hygiene guards A2 to A4 (and IC-20) of the acceptance script.
+
+Every function takes the repository and the base to compare with, and reads `git diff
+BASE...HEAD` (the changes of this branch since it left BASE). Which base that is for this checkout
+is decided by `tests/contracts/diff_base.py` (the merge base with the nearer of `origin/main` and
+`main`, else the tag `wave-a-base`); nothing here names a base. Nothing here writes to the
+repository it is asked about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which
+build a throwaway repository below `tmp_path`.
+
+Git is started with the user and system configuration switched off, so the diff does not depend on
+the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test
+shows as a delete and an add, so it cannot hide from `--diff-filter`.
+"""
+
+import os
+import shutil
+import subprocess
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+GIT_TIMEOUT_S: Final = 60
+JUDGE_PREFIXES: Final = ("tests/", ".github/")
+
+# The five stubs the lanes replace, and the four files of the docs wave: all that may be modified
+# since the tag, apart from what each lane adds as new files.
+LANE_STUBS: Final = frozenset(
+    {
+        "src/yakiire/core/lint/__init__.py",
+        "src/yakiire/core/lint/cli_lint.py",
+        "src/yakiire/core/skillfmt/__init__.py",
+        "src/yakiire/security/__init__.py",
+        "src/yakiire/security/cli.py",
+    }
+)
+DOC_FILES: Final = frozenset({"README.md", "CHANGELOG.md", "SECURITY.md", "src/yakiire/cli.py"})
+# A2 of the acceptance script: what may be modified since `main`.
+A2_ALLOWED_VS_MAIN: Final = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "src/yakiire/cli.py",
+        "src/yakiire/core/__init__.py",
+        "src/yakiire/core/clock.py",
+        "README.md",
+        "CHANGELOG.md",
+        "SECURITY.md",
+    }
+)
+# A3 of the acceptance script, and the files the lanes may not touch at all.
+PROTECTED: Final = (
+    ".github/",
+    "src/yakiire/core/store_schema.sql",
+    "src/yakiire/core/folderhash.py",
+    "src/yakiire/core/redact.py",
+    "pyproject.toml",
+    "uv.lock",
+    ".gitattributes",
+)
+# What the base of the wave itself changed against main (the two requirement lines of
+# pyproject.toml, a new uv.lock, a new .gitattributes). A2 and A4 allow that, so against main these
+# are not "untouched".
+CHANGED_BY_THE_BASE_OF_THE_WAVE: Final = frozenset({"pyproject.toml", "uv.lock", ".gitattributes"})
+# The protected paths that the branch may not change at all when the base is main.
+PROTECTED_VS_MAIN: Final = tuple(
+    path for path in PROTECTED if path not in CHANGED_BY_THE_BASE_OF_THE_WAVE
+)
+# A3 of the acceptance script as written: the four files that no branch may touch.
+A3_PATHS: Final = (
+    "src/yakiire/core/store_schema.sql",
+    "src/yakiire/core/folderhash.py",
+    "src/yakiire/core/redact.py",
+    ".github/workflows/ci.yml",
+)
+# A4: the two requirement lines the base added.
+EXPECTED_DEPENDENCIES_ADDED: Final = frozenset(
+    {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"}
+)
+
+
+class GuardError(Exception):
+    """A git command that failed, with what it said."""
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """One path of a diff and its status letter (A added, M modified, D deleted, T type changed)."""
+
+    status: str
+    path: str
+
+
+def _environment() -> dict[str, str]:
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.devnull,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_AUTHOR_NAME": "guard",
+        "GIT_AUTHOR_EMAIL": "guard@example.invalid",
+        "GIT_COMMITTER_NAME": "guard",
+        "GIT_COMMITTER_EMAIL": "guard@example.invalid",
+        "LC_ALL": "C",
+    }
+
+
+def git(repo: Path, *args: str) -> str:
+    """The standard output of `git -C repo args`; GuardError when it exits with anything but 0."""
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        env=_environment(),
+        timeout=GIT_TIMEOUT_S,
+        check=False,
+    )
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip()
+        raise GuardError(f"git {' '.join(args)} ended with {done.returncode}: {said}")
+    return done.stdout.decode("utf-8", "replace")
+
+
+def unavailable(repo: Path, base: str) -> str | None:
+    """Why the guards cannot run against `base`, or None when they can: git is missing, `repo` is
+    no repository, `base` is not in it (a clone without tags), or it shares no history with HEAD."""
+    if shutil.which("git") is None:
+        return "git is not installed"
+    try:
+        git(repo, "rev-parse", "--git-dir")
+    except GuardError:
+        return f"{repo} is not a git repository"
+    try:
+        git(repo, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+    except GuardError:
+        return f"{base} is not in this repository (a clone without tags or without that branch)"
+    try:
+        git(repo, "merge-base", base, "HEAD")
+    except GuardError:
+        return f"{base} and HEAD share no history (a shallow clone)"
+    return None
+
+
+def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
+    """The paths of `base...HEAD` whose status is one of the letters of `filters`, renames off."""
+    out = git(
+        repo,
+        "diff",
+        "--name-status",
+        "-z",
+        "--no-renames",
+        f"--diff-filter={filters}",
+        f"{base}...HEAD",
+    )
+    fields = out.split("\0")[:-1]
+    return tuple(Change(fields[i], fields[i + 1]) for i in range(0, len(fields), 2))
+
+
+def unexpected_changes(repo: Path, base: str, allowed: frozenset[str]) -> tuple[Change, ...]:
+    """The deleted, modified or retyped paths since `base` that are under tests/ or .github/
+    (whatever `allowed` says), that are deleted or retyped, or that are modified and not in
+    `allowed`: a file of `allowed` may be modified, never deleted."""
+    return tuple(
+        change
+        for change in changes(repo, base)
+        if change.path.startswith(JUDGE_PREFIXES)
+        or change.status != "M"
+        or change.path not in allowed
+    )
+
+
+def protected_changes(
+    repo: Path, base: str, protected: tuple[str, ...] = PROTECTED
+) -> tuple[str, ...]:
+    """The paths below the protected ones that differ since `base` in any way, an added file too."""
+    out = git(repo, "diff", "--name-only", "-z", "--no-renames", f"{base}...HEAD", "--", *protected)
+    return tuple(sorted(path for path in out.split("\0") if path))
+
+
+def _table(document: Mapping[str, object], key: str) -> Mapping[str, object]:
+    value = document.get(key, {})
+    return value if isinstance(value, Mapping) else {}
+
+
+def _without_requirements(project: Mapping[str, object]) -> dict[str, object]:
+    return {key: value for key, value in project.items() if key != "dependencies"}
+
+
+def _requirements(project: Mapping[str, object]) -> frozenset[str]:
+    value = project.get("dependencies", [])
+    return frozenset(str(item) for item in value) if isinstance(value, list) else frozenset()
+
+
+def pyproject_problems(
+    repo: Path, base: str, allowed: frozenset[str] = EXPECTED_DEPENDENCIES_ADDED
+) -> tuple[str, ...]:
+    """What changed in pyproject.toml since `base` apart from the requirement lines in `allowed`:
+    a `[tool.*]` table, any other table, another field of `[project]`, a requirement removed or
+    added that `allowed` does not name."""
+    mark = git(repo, "merge-base", base, "HEAD").strip()
+    before = tomllib.loads(git(repo, "show", f"{mark}:pyproject.toml"))
+    after = tomllib.loads(git(repo, "show", "HEAD:pyproject.toml"))
+    problems: list[str] = []
+    if before.get("tool") != after.get("tool"):
+        problems.append("a [tool.*] table changed")
+    for key in sorted((set(before) | set(after)) - {"tool", "project"}):
+        if before.get(key) != after.get(key):
+            problems.append(f"[{key}] changed")
+    old_project, new_project = _table(before, "project"), _table(after, "project")
+    others = _without_requirements
+    if others(old_project) != others(new_project):
+        problems.append("[project] changed outside its requirements")
+    old_requirements, new_requirements = _requirements(old_project), _requirements(new_project)
+    for line in sorted(old_requirements - new_requirements):
+        problems.append(f"requirement removed: {line}")
+    for line in sorted(new_requirements - old_requirements - allowed):
+        problems.append(f"requirement added that the plan does not name: {line}")
+    return tuple(problems)
+
+
+# --- for the tests: a throwaway repository ------------------------------------------------------
+
+
+def init_repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "--initial-branch=main")
+    return path
+
+
+def commit_all(repo: Path, message: str, *, allow_empty: bool = False) -> None:
+    git(repo, "add", "-A")
+    extra = ["--allow-empty"] if allow_empty else []
+    git(repo, "commit", "-q", "--no-verify", "--no-gpg-sign", *extra, "-m", message)
+
+
+def tag_here(repo: Path, name: str) -> None:
+    git(repo, "tag", name)

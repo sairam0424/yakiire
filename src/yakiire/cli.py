@@ -10,7 +10,9 @@ import typer
 import yakiire
 from yakiire.core.errors import YakiireError
 from yakiire.core.folderhash import HashRefused, TreeManifest, tree_manifest
+from yakiire.core.lint.cli_lint import lint_app
 from yakiire.core.terminal import printable
+from yakiire.security.cli import register_scan_commands
 from yakiire.telemetry.cli import app as telemetry_app
 from yakiire.telemetry.cli import top, unused
 
@@ -30,9 +32,10 @@ app = typer.Typer(
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
     epilog=(
-        "top, unused and scan only read. The experimental hook collector (yakiire telemetry "
-        "init, enable, disable, hooks, status) is the only part that writes, and only to its "
-        "own state folder (~/.yakiire by default)."
+        "top, unused and scan only read. lint also only reads unless you pass --output or "
+        "--record. The experimental hook collector (yakiire telemetry init, enable, disable, "
+        "hooks, status) is the only part that writes without being asked, and only to its own "
+        "state folder (~/.yakiire by default)."
     ),
 )
 scan_app = typer.Typer(help="Checks on a skill folder.", no_args_is_help=True)
@@ -150,8 +153,19 @@ def _skipped_summary(manifest: TreeManifest) -> str:
     )
 
 
+# `lint` and the other `scan` commands live in their own modules; `scan hash` above stays here.
+app.add_typer(lint_app, name="lint")
+register_scan_commands(scan_app)
+
+
 def main() -> None:
-    """Console entry point; typed errors become a message and their own exit code."""
+    """Console entry point; typed errors become a message and their own exit code.
+
+    Anything else that escapes a command is a bug of the tool: it leaves as exit 2 and the line
+    `error: internal error (TypeName)`, with no traceback and none of the text of the exception
+    (that text may hold what the command read). Typer's own exits and its usage errors never get
+    here: Typer ends the program itself, with `SystemExit`.
+    """
     if hasattr(signal, "SIGPIPE"):
         # `yakiire ... | head` ends the program, quietly, as it does any Unix tool
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -160,3 +174,8 @@ def main() -> None:
     except YakiireError as error:
         typer.echo(f"error: {error}", err=True)
         raise SystemExit(error.exit_code) from error
+    except Exception as error:
+        from yakiire.core.exitcodes import ExitCode  # only a failure needs it
+
+        typer.echo(f"error: internal error ({type(error).__name__})", err=True)
+        raise SystemExit(ExitCode.USAGE) from error
