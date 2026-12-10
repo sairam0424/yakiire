@@ -327,7 +327,8 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Not built yet:** `yakiir",
         (
-            absent("", "yakiire doctor", "config.yaml", "scan --record", "scan --output"),
+            absent("", "yakiire doctor", "scan --record", "scan --output"),
+            code("config.yaml"),
             absent("scan skill", "--tier"),
             cmd("", "scan", "lint"),
             literal(

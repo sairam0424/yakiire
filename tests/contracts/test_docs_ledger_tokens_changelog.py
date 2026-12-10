@@ -372,7 +372,8 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "scan hash", "lint", "scan"),
             code("skipped"),
-            absent("", "yakiire doctor", "config.yaml"),
+            absent("", "yakiire doctor"),
+            code("config.yaml"),
         ),
     ),
 )
