@@ -21,7 +21,7 @@ from tests.support.paths import SRC
 from yakiire.security.rules import patterns
 
 B1_DIGESTS: dict[str, tuple[str, ...]] = {
-    "CRED_001_BROWSER": ("0fa276db086d",),
+    "CRED_001_BROWSER": ("d4d4841d5aa9",),
 }
 
 PARTS = [

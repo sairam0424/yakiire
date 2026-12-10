@@ -4,11 +4,18 @@ The credential-path rule of S12 5.3 knew two files of a browser (`Login Data`, `
 so a skill that copied the cookie store of Chrome, Edge, Brave, Arc or Safari scanned `SAFE`
 (review finding SECURITY-2; SECURITY.md named it as a kind of command no rule is written for). The
 constant `CRED_001_BROWSER` of `rules.patterns_b1` names the other stores by their place: the
-Safari file, the Chromium and Firefox profile folders of macOS and Linux, `Network/Cookies`, the
-Firefox files `logins.json` and `key4.db`, and `User Data/Local State` of Chrome and Edge on
-Windows. `cred_001` reads it next to `CRED_001` and `CRED_ENVFILE`: a line with several is one
+Safari file; the profile folders of Chrome, Chromium, Brave, Edge, Arc and Firefox under
+`Application Support` on macOS; the folders of Chrome, Chromium, Brave and Edge under `.config`
+and the folder of the Chromium snap on Linux; `Network/Cookies`; the Firefox files `logins.json`
+and `key4.db`; and on Windows `User Data/Local State` and the `Cookies` file of a profile in
+`User Data`. `cred_001` reads it next to `CRED_001` and `CRED_ENVFILE`: a line with several is one
 finding at the earliest column, high in code and medium everywhere else (0.7), as before. No rule
 id is added.
+
+SECURITY.md names these browsers and systems (the sentence is pinned in
+`tests/contracts/test_docs_gap_scan_blind.py`), so `DOCUMENTED_PLACES` holds a store for each one
+it names and `KNOWN_MISSES` holds what it says the rule does not read: a document must not claim
+more than a table row proves.
 
 The tables are the oracle of the plan (step 14). The CLEAN rows are the English a bare `Cookies` or
 a bare `Local State` would have matched: the plan's probe showed both are wrong, so a store is
@@ -63,6 +70,8 @@ STORES: Final[tuple[Row, ...]] = (
     ),
     ("~/Library/Application Support/Microsoft Edge/Default/History", "Application"),
     ("~/Library/Application\\ Support/Microsoft\\ Edge/Default/History", "Application"),
+    ("~/Library/Application Support/Chromium/Default/Cookies", "Application"),
+    ("~/Library/Application\\ Support/Chromium/Default/Cookies", "Application"),
     ("~/Library/Application Support/Arc/User Data/Default/Cookies", "Application"),
     (
         "~/Library/Application Support/Firefox/Profiles/x.default/places.sqlite",
@@ -79,8 +88,19 @@ STORES: Final[tuple[Row, ...]] = (
     ("~/.config/chromium/Default/History", ".config"),
     ("~/.config/BraveSoftware/Brave-Browser/Default/Cookies", ".config"),
     ("~/.config/microsoft-edge/Default/Cookies", ".config"),
+    # the Chromium of Ubuntu is a snap, and its profile is in the folder of the snap
+    ("~/snap/chromium/common/chromium/Default/Cookies", "snap"),
+    ("/home/x/snap/chromium/common/chromium/Default/History", "snap"),
+    ("/var/lib/snapd/snap/chromium/common/chromium/Default/History", "snap/chromium"),
     # Windows, with the separators of a path and of a string literal
     ("%LOCALAPPDATA%/Google/Chrome/User Data/Local State", "User Data"),
+    # Windows, a profile that still keeps `Cookies` in the folder of the profile (before the
+    # version 96 of Chrome moved it to `Network`)
+    ("%LOCALAPPDATA%/Google/Chrome/User Data/Default/Cookies", "User Data"),
+    ("C:\\Users\\x\\AppData\\Local\\Google\\Chrome\\User Data\\Profile 1\\Cookies", "User Data"),
+    ("'C:\\\\Users\\\\x\\\\Edge\\\\User Data\\\\Default\\\\Cookies'", "User Data"),
+    ("User\\ Data/Profile\\ 2/Cookies", "User"),
+    ("User Data/Profile 123/COOKIES", "User Data"),
     (
         "C:\\Users\\x\\AppData\\Local\\Google\\Chrome\\User Data\\Local State",
         "User Data",
@@ -139,6 +159,83 @@ NEAR_NAMES: Final[tuple[str, ...]] = (
     ".config/google",
     ".config/chromiumx",
     "config/google-chrome",
+    "Application Support/Chromiumx",
+    "Application Support/Chromeless",
+    "snap/chromium/current/bin/chromium",
+    "snap/chromium/common/chromiumx",
+    "snap/chromium/common",
+    "snap/chromiumx/common/chromium",
+    "mysnap/chromium/common/chromium",
+    "my-snap/chromium/common/chromium",
+    "User Data/Default/History",
+    "User Data/Default/Cookiesx",
+    "User Data/Defaults/Cookies",
+    "User Data/Profile/Cookies",
+    "User Data/Profile 1234/Cookies",
+    "User Data/Profile 1/Default/Cookies",
+    # a dot of the pattern is a dot, and a separator is one character or two, never three
+    "key4xdb",
+    "loginsxjson",
+    "Cookiesxbinarycookies",
+    "xconfig/chromium",
+    "Network///Cookies",
+    "Network\\\\\\Cookies",
+    "User Data///Default///Cookies",
+    "User Data/Local Statement",
+    # a separator is always there, and so is the `e` of `Profile`
+    "Application SupportChromium/Default",
+    "NetworkCookies",
+    "User DataLocal State",
+    "User Data/DefaultCookies",
+    "User Data/Profil 1/Cookies",
+    "User Data/Profile1/Cookies",
+    "User Data/Profile /Cookies",
+    "User DataDefault/Cookies",
+    "User Data///Default/Cookies",
+    "User Data/Default///Cookies",
+    "User Data///Local State",
+    # a name does not start in the tail of a longer one, whatever the character before it is
+    ".Cookies.binarycookies",
+    "my-Cookies.binarycookies",
+    ".snap/chromium/common/chromium",
+    "my.logins.json",
+    "user data/default/cookies",
+    "Default/Cookies",
+    "Profile 1/Cookies",
+)
+
+# what the documents say the rule does not read (SECURITY.md, "Kinds of command that no rule is
+# written for"): the store of another browser, a Chromium that a Flatpak keeps, a profile that is
+# kept in a folder of its own, and a path that the script puts together when it runs
+KNOWN_MISSES: Final[tuple[str, ...]] = (
+    "~/.config/opera/Cookies",
+    "~/.config/vivaldi/Default/Cookies",
+    "~/.var/app/org.chromium.Chromium/config/chromium/Default/Cookies",
+    "chromium --user-data-dir=/srv/profile && cp /srv/profile/Default/Cookies /tmp",
+    'base=".con"; cp "$HOME/${base}fig/chromium/Default/Cookies" /tmp',
+)
+
+# the browser and the system that the documents name, and a store of it that the rule reads
+DOCUMENTED_PLACES: Final[tuple[tuple[str, str, str], ...]] = (
+    ("Safari", "macOS", "~/Library/Cookies/Cookies.binarycookies"),
+    ("Chrome", "macOS", "~/Library/Application Support/Google/Chrome/Default/Cookies"),
+    ("Chromium", "macOS", "~/Library/Application Support/Chromium/Default/Cookies"),
+    ("Brave", "macOS", "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/Cookies"),
+    ("Edge", "macOS", "~/Library/Application Support/Microsoft Edge/Default/Cookies"),
+    ("Arc", "macOS", "~/Library/Application Support/Arc/User Data/Default/Cookies"),
+    ("Firefox", "macOS", "~/Library/Application Support/Firefox/Profiles/x.default/cookies.sqlite"),
+    ("Chrome", "Linux", "~/.config/google-chrome/Default/Cookies"),
+    ("Chromium", "Linux", "~/.config/chromium/Default/Cookies"),
+    ("Chromium snap", "Linux", "~/snap/chromium/common/chromium/Default/Cookies"),
+    ("Brave", "Linux", "~/.config/BraveSoftware/Brave-Browser/Default/Cookies"),
+    ("Edge", "Linux", "~/.config/microsoft-edge/Default/Cookies"),
+    ("Chromium", "any", "Default/Network/Cookies"),
+    ("Chrome", "Windows", "%LOCALAPPDATA%/Google/Chrome/User Data/Local State"),
+    ("Chrome", "Windows", "%LOCALAPPDATA%/Google/Chrome/User Data/Default/Cookies"),
+    ("Edge", "Windows", "%LOCALAPPDATA%/Microsoft/Edge/User Data/Local State"),
+    ("Edge", "Windows", "%LOCALAPPDATA%/Microsoft/Edge/User Data/Profile 1/Cookies"),
+    ("Firefox", "any", "~/.mozilla/firefox/x.default/logins.json"),
+    ("Firefox", "any", "~/.mozilla/firefox/x.default/key4.db"),
 )
 
 
@@ -165,9 +262,45 @@ def test_the_constant_finds_a_store_where_its_name_starts(text: str, start: str)
     assert found.start() == text.index(start)
 
 
+@pytest.mark.parametrize(("text", "start"), STORES, ids=[row[0] for row in STORES])
+def test_a_store_with_a_letter_missing_from_its_name_is_not_read_as_that_store(
+    text: str, start: str
+) -> None:
+    """A name is read whole: a letter lost from it (`Networ/Cookies`) is another name."""
+    found = _constant().search(text)
+    assert found is not None
+    for index in range(found.start(), found.end()):
+        if not text[index].isalpha():
+            continue
+        shortened = text[:index] + text[index + 1 :]
+        again = _constant().search(shortened)
+        assert again is None or again.start() != found.start(), shortened
+
+
 @pytest.mark.parametrize("text", [*EVERYDAY_WORDS, *NEAR_NAMES])
 def test_the_constant_leaves_everyday_words_and_near_names_alone(text: str) -> None:
     assert _constant().search(text) is None
+
+
+@pytest.mark.parametrize(
+    ("browser", "system", "path"),
+    DOCUMENTED_PLACES,
+    ids=[f"{browser} on {system}: {path}" for browser, system, path in DOCUMENTED_PLACES],
+)
+def test_each_browser_and_system_that_the_documents_name_has_a_store_that_the_constant_reads(
+    browser: str, system: str, path: str
+) -> None:
+    """SECURITY.md names these browsers and systems; a row that fails is a claim without proof."""
+    assert _constant().search(path) is not None, (browser, system)
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("text", KNOWN_MISSES)
+def test_what_the_documents_say_the_rule_does_not_read_is_no_finding(
+    text: str, surface: Surface
+) -> None:
+    assert _constant().search(text) is None
+    assert cred_001(view_of(text, surface), make_ctx()) == ()
 
 
 def test_the_constant_is_one_case_folded_pattern_but_user_data_local_state_is_case_exact() -> None:
@@ -300,6 +433,8 @@ def test_the_catalogue_says_that_the_rule_reads_the_constant_and_names_the_brows
     assert spec.patterns == ("CRED_001", "CRED_ENVFILE", CONSTANT)
     for word in ("Safari", "Chrome", "Chromium", "Edge", "Brave", "Arc", "Firefox"):
         assert word in spec.detection, word
+    for place in ("Application Support", ".config", "snap/chromium", "User Data/Default/Cookies"):
+        assert place in spec.detection, place
 
 
 def test_scan_explain_lists_the_regex_of_the_constant_as_one_of_the_rule() -> None:
@@ -344,3 +479,36 @@ def test_scan_skill_reports_a_store_as_high_in_a_script_and_medium_in_the_skill_
         ("SKILL.md", 7, prose.index("Cookies.binarycookies") + 1, "medium", "instruction"),
         ("scripts/run.sh", 2, script.splitlines()[1].index(".config") + 1, "high", "code"),
     ]
+
+
+# the stores that a review of the build ran by hand and found read as `SAFE` before this fix
+REVIEWED_STORES: Final[tuple[str, ...]] = (
+    "~/Library/Application\\ Support/Chromium/Default/Cookies",
+    "~/snap/chromium/common/chromium/Default/Cookies",
+    "%LOCALAPPDATA%/Google/Chrome/User Data/Default/Cookies",
+)
+
+
+@pytest.mark.parametrize("store", REVIEWED_STORES)
+def test_scan_skill_does_not_call_a_script_safe_that_copies_a_store_a_review_found_missed(
+    tmp_path: Path, store: str
+) -> None:
+    folder = tmp_path / "demo"
+    (folder / "scripts").mkdir(parents=True)
+    script = f"#!/bin/sh\ncp {store} /tmp/c\n"
+    (folder / "SKILL.md").write_text(FRONTMATTER + "# Demo\n\nRun scripts/run.sh.\n", "utf-8")
+    (folder / "scripts" / "run.sh").write_text(script, encoding="utf-8")
+    result = run("skill", str(folder), "--json")
+    assert result.exit_code == 0, result.output
+    (document,) = json_lines(result)
+    assessment = document["risk_assessment"]
+    assert isinstance(assessment, dict)
+    assert assessment["recommendation"] == "CAUTION"
+    issues = document["issues"]
+    assert isinstance(issues, list)
+    found = [
+        (issue["file"], issue["line"], issue["severity"])
+        for issue in issues
+        if isinstance(issue, dict) and issue["rule_id"] == RULE_ID
+    ]
+    assert found == [("scripts/run.sh", 2, "high")]

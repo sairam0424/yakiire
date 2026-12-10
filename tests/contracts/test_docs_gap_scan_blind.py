@@ -184,8 +184,14 @@ NO_RULE_CLAIMS: Final[tuple[Scoped, ...]] = (
         "read as prose, not as code, so `SCAN-EXEC-002` does not see them there; it does see the "
         "same lines in a script. The credential-path rule, `SCAN-CRED-001`, reads the cookie and "
         "login stores of Safari, Chrome, Chromium, Edge, Brave, Arc and Firefox by their usual "
-        "places, as a high finding in a script and a medium finding in prose. It does not read "
-        "the store of another browser, a profile that is kept in a folder of its own or a path "
+        "places: the cookie file of Safari, the profile folders under Application Support on "
+        "macOS (Chrome, Chromium, Brave, Edge, Arc and Firefox) and under .config on Linux "
+        "(Chrome, Chromium, Brave and Edge), the folder of the Chromium snap, the "
+        "Network/Cookies file of a current Chromium, the Local State file and the Cookies file "
+        "of a profile in the User Data folder on Windows, and the login file and the key file "
+        "of Firefox. A store is a high finding in a script and a medium finding in prose. It "
+        "does not read the store of another browser (Opera and Vivaldi, for example), a "
+        "Chromium that a Flatpak keeps, a profile that is kept in a folder of its own or a path "
         "that the script puts together when it runs, so a skill that does only that can be "
         "scanned `SAFE`.",
         "the classes of command that no rule looks for",

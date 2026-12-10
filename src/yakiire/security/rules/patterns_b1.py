@@ -23,34 +23,51 @@ _BLANK: Final = r"\\? "
 # the separator of a Windows path, written plain or doubled inside a string literal
 _WIN_SEP: Final = r"[/\\]{1,2}"
 
-# the cookie and login stores of browsers, by their place: Safari, the profile folders of Chrome,
-# Brave, Edge, Arc and Firefox on macOS, the folders of Chrome, Chromium, Brave and Edge on
-# Linux, `Network/Cookies` of a current Chromium, `logins.json` and `key4.db` of Firefox, and
-# `User Data/Local State` of Chrome and Edge on Windows (case-exact: a bare `Local State` or
-# `Cookies` is English, so a name is read only with the folder or the file it belongs to)
+# the `User Data` folder of Chrome and Edge on Windows (case-exact, like the file `Local State`)
+_USER_DATA: Final = r"(?-i:User" + _BLANK + r"Data)"
+# a profile folder of a Chromium on Windows: `Default`, or `Profile` with a number of up to 3 digits
+_PROFILE: Final = r"(?:Default|Profile" + _BLANK + r"\d{1,3})"
+
+# the cookie and login stores of browsers, by their place: Safari; the profile folders of Chrome,
+# Chromium, Brave, Edge, Arc and Firefox on macOS; the folders of Chrome, Chromium, Brave and Edge
+# on Linux and the folder of the Chromium snap (the one of Ubuntu); `Network/Cookies` of a current
+# Chromium; `logins.json` and `key4.db` of Firefox; and on Windows `User Data/Local State` and
+# `User Data/<profile>/Cookies` (the place of the store before Chrome 96 moved it to `Network`).
+# A bare `Local State` or `Cookies` is English, so a name is read only with the folder or the
+# file that it belongs to, and `User Data` and `Local State` are case-exact
 CRED_001_BROWSER: Final = (
     r"(?i)(?:"
     + _NAME_START
     + r"Cookies\.binarycookies\b"
     + r"|Application"
     + _BLANK
-    + r"Support/(?:Google/Chrome|BraveSoftware|Microsoft"
+    + r"Support/(?:Google/Chrome|Chromium|BraveSoftware|Microsoft"
     + _BLANK
     + r"Edge|Arc|Firefox)\b"
     + r"|\.config/(?:google-chrome|chromium|BraveSoftware|microsoft-edge)\b"
+    + r"|"
+    + _NAME_START
+    + r"snap/chromium/common/chromium\b"
     + r"|\bNetwork"
     + _WIN_SEP
     + r"Cookies\b"
     + r"|"
     + _NAME_START
     + r"(?:key4\.db|logins\.json)\b"
+    + r"|"
+    + _USER_DATA
+    + _WIN_SEP
+    + _PROFILE
+    + _WIN_SEP
+    + r"Cookies\b"
     + r"|(?-i:User"
     + _BLANK
     + r"Data"
     + _WIN_SEP
     + r"Local"
     + _BLANK
-    + r"State))"
+    + r"State\b)"
+    + r")"
 )
 
 B1_SOURCES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
