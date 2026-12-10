@@ -25,9 +25,9 @@ B1_DIGESTS: dict[str, tuple[str, ...]] = {
     # step 15: the nine forms of a reverse shell, in the order of the module docstring of
     # tests/security/test_rules_reverse_shell.py, and the one regex of a delete of the home folder
     "REVERSE_SHELL": (
-        "a2a5f496ee37",
-        "fcd94b053d05",
-        "39a25e334392",
+        "222083236223",
+        "c5f0d41e2317",
+        "1b106091d8c5",
         "b6eeb3821226",
         "04181023996f",
         "e25532320e1b",
