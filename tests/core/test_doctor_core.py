@@ -471,6 +471,35 @@ def test_a_link_a_folder_and_a_pipe_named_yakiire_db_are_fails_that_end_at_once(
     }
 
 
+@pytest.mark.parametrize("leads_to_itself", [False, True], ids=["leads-nowhere", "leads-to-itself"])
+@pytest.mark.parametrize(
+    ("name", "check", "hint"),
+    [
+        (CONFIG_NAME, "config", "fix the file as described, or move it away to use the defaults"),
+        (DB_NAME, "db", DB_FAIL_HINT),
+    ],
+    ids=[CONFIG_NAME, DB_NAME],
+)
+def test_a_link_that_leads_nowhere_is_not_nothing_there_but_a_fail_and_nothing_is_created(
+    tmp_path: Path, leads_to_itself: bool, name: str, check: str, hint: str
+) -> None:
+    """The check looks at the link itself (lstat), not at what it leads to. A link whose target is
+    missing, or that leads round to itself, is something that is there: `load_settings` and the
+    safe reader both refuse it, so a check that followed it would report 'nothing here' (a pass
+    for config.yaml, a skip for yakiire.db) about a file that the loader refuses."""
+    home = _state(tmp_path)
+    (home / name).symlink_to(name if leads_to_itself else "nowhere")
+    report = run_doctor(("core",), context=DoctorContext(home=home))
+    outcome = _checks(home)[check]
+    assert _row(outcome) == ("fail", f"{home / name}: a symbolic link, which is not followed")
+    assert outcome.hint == hint
+    quiet = {"home": "pass", "config": "pass", "db": "skip"}  # the two that have nothing to say
+    assert {item.check: item.status.value for item in report.results} == quiet | {check: "fail"}
+    assert report.exit_code == 1
+    assert _names(home) == [name]  # the target was not made, and nothing else was either
+    assert not (tmp_path / "nowhere").exists() and not (home / "nowhere").exists()
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file with no mode bits")
 def test_a_database_that_cannot_be_read_is_a_fail_and_not_a_traceback(tmp_path: Path) -> None:
     home = _state(tmp_path)
