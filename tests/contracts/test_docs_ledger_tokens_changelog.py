@@ -4,6 +4,7 @@ An entry is named by the first characters of the line that holds the tokens; eac
 kind of thing its tokens are, which is how `test_docs_ledger_checks` puts them to the code.
 """
 
+from dataclasses import fields
 from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
@@ -24,6 +25,15 @@ from tests.contracts.test_docs_ledger_checks import (
     val,
 )
 from tests.contracts.test_docs_ledger_support import Entry
+from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES, Status
+from yakiire.core.doctor_core import CONFIG_CHECK, DB_CHECK, HOME_CHECK
+from yakiire.core.settings import _NOT_YET, Settings
+
+DOCTOR_MODULES: Final = frozenset(REGISTRY) | frozenset(UNBUILT_MODULES)
+DOCTOR_CHECKS: Final = frozenset({HOME_CHECK, CONFIG_CHECK, DB_CHECK})
+DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
+SETTINGS_SECTIONS: Final = frozenset(each.name for each in fields(Settings))
+YAML_WORDS: Final = "words of the YAML format, which the settings file is written in"
 
 CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
@@ -372,8 +382,35 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "scan hash", "lint", "scan"),
             code("skipped"),
-            absent("", "yakiire doctor"),
-            code("config.yaml"),
+        ),
+    ),
+    Entry(
+        "- `yakiire doctor`: a line f",
+        (
+            cmd("", "yakiire doctor"),
+            of(DOCTOR_STATUS, "pass", "warn", "fail", "skip"),
+            val("doctor", "--module NAME", "--home PATH"),
+            opt("doctor", "--json", "--module"),
+            code("yakiire.doctor-report/1", "config.yaml", "yakiire.db"),
+            absent("doctor", "-q"),
+            of(DOCTOR_MODULES, "core", "install", "telemetry", "gateway", "papercut", "scan"),
+            of(DOCTOR_CHECKS, "home", "config", "db"),
+        ),
+    ),
+    Entry(
+        "- `config.yaml` in the state",
+        (
+            code("config.yaml", "$YAKIIRE_HOME"),
+            path("~/.yakiire"),
+            of(SETTINGS_SECTIONS, "discover", "papercuts", "signals", "scanner", "ablate"),
+            of(_NOT_YET, "trace", "route"),
+            cmd("", "yakiire doctor"),
+            external(YAML_WORDS, "true", "false"),
+            exists(
+                "src/yakiire/core/settings.py",
+                "src/yakiire/core/settings_file.py",
+                "src/yakiire/core/config.py",
+            ),
         ),
     ),
 )

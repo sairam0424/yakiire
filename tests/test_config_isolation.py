@@ -1,8 +1,8 @@
 """config.yaml is not needed and cannot get in the way: `lint` and `scan` work without it.
 
-The README says that `lint` and `scan` work without a `config.yaml`. No command reads that file
-yet; this file pins that the four commands below do not look at it, and it fails on the day one
-of them starts to and does not survive a bad file. With a deliberately broken `config.yaml` in
+The README says that `lint` and `scan` work without a `config.yaml`. Only `yakiire doctor` reads
+that file; this file pins that the four commands below do not look at it, and it fails on the day
+one of them starts to and does not survive a bad file. With a deliberately broken `config.yaml` in
 `$YAKIIRE_HOME` (a text that is not valid, a value that is refused, bytes that are not UTF-8, a
 YAML alias bomb, a file over the size limit, and a folder, a link to `/dev/zero` and a named
 pipe called `config.yaml`), `lint check`, `lint rules`, `scan skill` and `scan hash` give the

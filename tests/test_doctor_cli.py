@@ -40,9 +40,13 @@ from tests.contracts.helpers_a_probe import (
     run_audited_code,
     snapshot,
 )
+from tests.support.adversarial import run_cli
+from tests.support.paths import REPO_ROOT
+from yakiire.cli import app as root_app
 
 STANDALONE: Final = "standalone"
-DRIVERS: Final = (STANDALONE,)
+ROOT: Final = "root"
+DRIVERS: Final = (STANDALONE, ROOT)
 CONFIG_NAME: Final = "config.yaml"
 DB_NAME: Final = "yakiire.db"
 SQLITE_MAGIC: Final = b"SQLite format 3\x00"
@@ -121,8 +125,10 @@ def _standalone() -> typer.Typer:
 
 
 def _invoke(driver: str, *args: str) -> Run:
-    assert driver == STANDALONE
-    result = RUNNER.invoke(_standalone(), list(args), env={"COLUMNS": HELP_COLUMNS})
+    if driver == ROOT:
+        result = RUNNER.invoke(root_app, ["doctor", *args], env={"COLUMNS": HELP_COLUMNS})
+    else:
+        result = RUNNER.invoke(_standalone(), list(args), env={"COLUMNS": HELP_COLUMNS})
     return Run(result.exit_code, result.stdout, result.stderr, result.exception)
 
 
@@ -515,6 +521,12 @@ application.command("doctor")(doctor)
 sys.argv = ["yakiire", *ARGUMENTS]
 entry_point = application
 """,
+    ROOT: """
+from yakiire.cli import main
+
+sys.argv = ["yakiire", "doctor", *ARGUMENTS]
+entry_point = main
+""",
 }
 CHILD_RUN: Final = """
 shown = io.StringIO()
@@ -692,3 +704,90 @@ def test_declaring_the_command_loads_no_runner_check_database_or_yaml_library(
     assert "yakiire.core.cli_doctor" in loaded or statement == "import yakiire.cli"
     assert {name for name in loaded if name == "ruamel" or name.startswith("ruamel.")} == set()
     assert loaded.isdisjoint(LOADED_BY_THE_RUN)
+
+
+# --- the registered command: the root help, the option objects and the real program -------------
+
+
+def test_the_root_help_lists_doctor_with_the_words_of_its_own_help() -> None:
+    listing = flat(RUNNER.invoke(root_app, ["--help"], env={"COLUMNS": HELP_COLUMNS}).output)
+    assert (
+        "doctor Check yakiire's own state folder, config.yaml and database. Reads only." in listing
+    )
+
+
+def test_doctor_has_the_options_module_json_and_home_and_no_other() -> None:
+    root = typer.main.get_command(root_app)
+    assert isinstance(root, typer.core.TyperGroup)
+    command = root.commands["doctor"]
+    options = {
+        name: param
+        for param in command.params
+        if isinstance(param, typer.core.TyperOption)
+        for name in (*param.opts, *param.secondary_opts)
+    }
+    assert sorted(options) == ["--home", "--json", "--module"]
+    assert options["--module"].multiple is True and options["--module"].metavar == "NAME"
+    assert options["--json"].is_flag is True and options["--json"].default is False
+    assert options["--home"].multiple is False and options["--home"].metavar == "PATH"
+    assert options["--home"].type_descriptor.annotation is Path
+    assert [p.name for p in command.params if not isinstance(p, typer.core.TyperOption)] == []
+
+
+def test_the_program_ends_with_the_codes_of_the_specification(world: World) -> None:
+    environment = {"YAKIIRE_HOME": str(world.state), "TMPDIR": str(world.tmp)}
+    fresh = run_cli(["doctor"], cwd=world.cwd, env=environment)
+    assert fresh.returncode == 0 and fresh.stderr == ""
+    assert fresh.stdout.splitlines()[-1] == _summary(1, 0, 0, 7)
+
+    world.make_state()
+    world.write_config(REFUSED_CONFIG)
+    broken = run_cli(["doctor", "--json"], cwd=world.cwd, env=environment)
+    assert broken.returncode == 1 and broken.stderr == ""
+    assert as_dict(json.loads(broken.stdout))["summary"] == {
+        "fail": 1,
+        "pass": 1,
+        "skip": 6,
+        "warn": 0,
+    }
+
+    usage = run_cli(["doctor", "--module", "scan"], cwd=world.cwd, env=environment)
+    assert usage.returncode == 2 and usage.stdout == ""
+    assert usage.stderr == f"error: module 'scan' is {NOT_BUILT}\n"
+
+    flagged = run_cli(["doctor", "--json", "out.json"], cwd=world.cwd, env=environment)
+    assert flagged.returncode == 2 and flagged.stdout == ""
+    assert _listing(world.cwd) == []
+
+
+def test_the_short_alias_runs_the_same_command(world: World) -> None:
+    done = run_cli(
+        ["doctor", "--module", "core"], cwd=world.cwd, env={"YAKIIRE_HOME": str(world.state)}
+    )
+    assert done.returncode == 0
+    assert done.stdout.splitlines()[-1] == _summary(1, 0, 0, 2)
+
+
+# --- the documents say what the audit above proves ---------------------------------------------
+
+DOCUMENT_CLAIMS: Final = (
+    ("README.md", "It writes nothing and creates nothing, not even the state folder"),
+    ("README.md", "nothing under `~/.claude`"),
+    ("README.md", "it opens no database"),
+    ("README.md", "makes no network connection"),
+    ("SECURITY.md", "It writes nothing, creates nothing (not even the state folder)"),
+    ("SECURITY.md", "makes no network connection"),
+    ("SECURITY.md", "It opens no SQLite connection"),
+)
+
+
+@pytest.mark.parametrize(("document", "claim"), DOCUMENT_CLAIMS)
+def test_each_claim_of_the_documents_about_doctor_is_the_one_the_audit_proves(
+    document: str, claim: str
+) -> None:
+    """The sentences are checked in the documents by name, and `SCENES`, the audit that proves
+    them (no write, no folder made, no network call, no `sqlite3`, only the two files opened, never
+    `~/.claude`), is what runs above: change a sentence and this test says to read that audit."""
+    text = " ".join((REPO_ROOT / document).read_text(encoding="utf-8").split())
+    assert claim in text
+    assert {"no-folder", "empty-folder", "healthy", "broken"} == set(SCENES)

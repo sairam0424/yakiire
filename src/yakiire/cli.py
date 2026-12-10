@@ -8,6 +8,7 @@ from typing import Annotated
 import typer
 
 import yakiire
+from yakiire.core.cli_doctor import doctor
 from yakiire.core.errors import YakiireError
 from yakiire.core.folderhash import HashRefused, TreeManifest, tree_manifest
 from yakiire.core.lint.cli_lint import lint_app
@@ -156,6 +157,7 @@ def _skipped_summary(manifest: TreeManifest) -> str:
 # `lint` and the other `scan` commands live in their own modules; `scan hash` above stays here.
 app.add_typer(lint_app, name="lint")
 register_scan_commands(scan_app)
+app.command("doctor")(doctor)
 
 
 def main() -> None:

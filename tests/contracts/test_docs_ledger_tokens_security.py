@@ -24,6 +24,9 @@ from tests.contracts.test_docs_ledger_checks import (
     val,
 )
 from tests.contracts.test_docs_ledger_support import Entry
+from yakiire.core.doctor import Status
+
+DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
 
 SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
@@ -68,6 +71,16 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             code("yakiire-lint.toml", "claude", "settings.json", "yakiire.db"),
             opt("lint check", "--claude-validate", "--output", "--record", "--home"),
             path("$YAKIIRE_HOME", "~/.yakiire"),
+        ),
+    ),
+    Entry(
+        "- `yakiire doctor` reads `co",
+        (
+            cmd("", "yakiire doctor", "doctor"),
+            code("config.yaml", "yakiire.db", "settings.json", "$YAKIIRE_HOME"),
+            opt("doctor", "--home"),
+            path("~/.yakiire"),
+            of(DOCTOR_STATUS, "warn"),
         ),
     ),
     Entry(
