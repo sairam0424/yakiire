@@ -270,8 +270,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (
             literal(
                 "a shell command that the pattern rules misread (known-gap tests)",
-                "curl -f -s URL",
-                "curl URL | python3 -m json.tool",
+                "curl URL | python3 -m json.tool --sort-keys",
             ),
             rule("SCAN-EXEC-001"),
             code("MZ"),
