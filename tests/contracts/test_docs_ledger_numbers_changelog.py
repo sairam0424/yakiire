@@ -23,6 +23,9 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_VALUE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
+from tests.contracts.test_docs_support import KIB
+from yakiire.core.doctor_core import SQLITE_HEADER
+from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
 CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 3
@@ -127,6 +130,16 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("to treat [3] as a", t.EXIT_PARTIAL),
     # line 37
     tie("exit status [2] and nothing", t.EXIT_USAGE),
+    # lines 38 and 39: `yakiire doctor` and `config.yaml`
+    tie("exit status [0] when no", t.EXIT_OK),
+    tie("check fails, [1] when a", t.EXIT_NEGATIVE),
+    tie("fails and [2] for a", t.EXIT_USAGE),
+    prose("bytes on [two] runs) and", R_ORDINARY),
+    prose("name of [one] of them", R_DET),
+    tie("`config.yaml` and [16] bytes of", len(SQLITE_HEADER)),
+    prose("Strict YAML [1.2], at most", R_NAME),
+    tie("at most [256] KiB, read", MAX_CONFIG_BYTES // KIB),
+    prose("a YAML [1.2] boolean (`true`", R_NAME),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),

@@ -25,6 +25,9 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_VALUE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
+from tests.contracts.test_docs_support import KIB
+from yakiire.core.doctor_core import SQLITE_HEADER
+from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
 README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
@@ -285,6 +288,16 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("broken over [two] lines is", R_EXAMPLE),
     # line 230
     prose("current folder [first] on its", R_ORDINARY),
+    # lines 236 to 242: the section "Check yakiire itself"
+    tie("status is [0] when no", t.EXIT_OK),
+    tie("check fails, [1] when a", t.EXIT_NEGATIVE),
+    tie("fails and [2] for a", t.EXIT_USAGE),
+    tie("and the [16] bytes at", len(SQLITE_HEADER)),
+    prose("text: YAML [1.2], at most", R_NAME),
+    tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
+    prose("256 KiB, UTF-[8] without a", R_NAME),
+    prose("a YAML [1.2] boolean: `true`", R_NAME),
+    prose("which YAML [1.2] reads the", R_NAME),
     # line 234
     prose("says version [2.1.252] or later;", R_EXTERNAL),
     prose("it in [2.1.261]). The documentation", R_EXTERNAL),

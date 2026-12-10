@@ -24,6 +24,9 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_RULE_LINE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
+from tests.contracts.test_docs_support import KIB
+from yakiire.core.doctor_core import SQLITE_HEADER
+from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
 SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
@@ -47,6 +50,10 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("0700 on [first] use, the", R_ORDINARY),
     prose("redaction helper [first] and is", R_ORDINARY),
     tie("cut to [80] characters). Their", t.EXCERPT_CHARS),
+    # line 29: `yakiire doctor`
+    tie("and the [16] bytes at", len(SQLITE_HEADER)),
+    tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
+    prose("256 KiB, UTF-[8] without a", R_NAME),
     # line 29
     prose("except the [one] you ask", R_DET),
     tie("it gets [30] seconds (10", t.CLAUDE_SECONDS),

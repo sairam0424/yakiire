@@ -258,7 +258,7 @@ def test_a_command_line_is_run_with_help_and_its_words_are_checked() -> None:
     assert group_problems(cmd("", "yakiire lint check PATH...", "yakiire scan text [FILE]")) == []
     hooks = cmd("telemetry", "hooks print --home", "hooks verify", args=("print", "verify"))
     assert group_problems(hooks) == []
-    assert "doctor" in _bad(cmd("", "yakiire doctor"))
+    assert "frobnicate" in _bad(cmd("", "yakiire frobnicate"))
     assert "--limit" in _bad(cmd("", "yakiire lint check --limit"))
     assert group_problems(cmd("", "yakiire lint check linkedskill", args=("linkedskill",))) == []
     assert "linkedskill" in _bad(cmd("", "yakiire lint check linkedskill"))
