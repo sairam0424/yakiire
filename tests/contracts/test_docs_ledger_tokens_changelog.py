@@ -329,7 +329,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `SCAN-EXEC-001` reads a do",
         (
-            rule("SCAN-EXEC-001"),
+            rule("SCAN-EXEC-001", "SCAN-NET-001"),
             external("names of programs of the shell, shown to the reader", "env", "sudo", "tee"),
         ),
     ),

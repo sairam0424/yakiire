@@ -21,7 +21,6 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_ONE_IN,
     R_ORDINARY,
     R_PLACES,
-    R_RULE_LINE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 
@@ -188,19 +187,14 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("more than [60] characters from", R_LITERAL),
     tie("longer than [512] characters that", t.WINDOW_OVERLAP_CHARS),
     prose("longer than [one] window; a", R_DET),
-    prose("(see the [two] entries on", R_COUNT),
     # line 66
-    prose("`SCAN-EXEC-001` reads.** [One] line at", R_RULE_LINE),
     prose("handed to [one] of them,", R_DET),
     prose("handed to [one] of them", R_DET),
     prose("applied to [one]. Each is", R_DET),
     tie("status is [1] at the", t.EXIT_NEGATIVE),
     prose("goes past [one] is not", R_DET),
+    prose("join the [two] lines, so", R_COUNT),
     # line 67
-    prose("read as [one]: the rule", R_DET),
-    prose("rule sees [one] line, so", R_RULE_LINE),
-    prose("and no [second] pipe on", R_ORDINARY),
-    prose("with a [second] pipe (the", R_ORDINARY),
     tie("exit status [0]. `eval` of", t.EXIT_OK),
     tie("exit status [0] unless you", t.EXIT_OK),
     # line 68

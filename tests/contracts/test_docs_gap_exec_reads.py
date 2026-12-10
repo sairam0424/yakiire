@@ -6,10 +6,12 @@ a `tee` in between, a command substitution or a process substitution handed to a
 `.`, and PowerShell in its usual order. SECURITY.md lists them, and says as plainly what the rule
 still does not read:
 
-- a download whose pipe is on a continued line is read only through the line that starts with a
-  pipe into a shell, which is critical whatever comes before it (a `cat` is enough), so it is a
-  false alarm as well; the heuristic misses a pipe at the end of the downloader line, a continued
-  line with a second pipe and a continued line that pipes into `python` or `node`;
+- a command that is continued over lines is read as the command the shell reads (a backslash, a
+  pipe at the end of a line, a pipe at the start of the next), so a download whose pipe is on the
+  next line is read at the line where it starts and a pipe into a shell after a `cat` is not;
+  some joins have a limit: after a pipe at the end of a line a fenced block of `SKILL.md` joins
+  only a line that starts with a program, and a table row that starts with a pipe into a shell and
+  has no closing pipe joins the line above it, a false alarm when that line holds `curl`;
 - a filter other than `tee` between the download and the shell, and a line that goes past a bound
   of a pattern, are not read, and a skill that does only this scans `SAFE` with exit status 0;
 - `eval` of a command substitution that holds a download is not read by this rule: `SCAN-EXEC-002`
@@ -376,7 +378,7 @@ CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         READS_START,
-        "One line at a time, in a script, in a fenced block of `SKILL.md` and in the command of "
+        "A command at a time, in a script, in a fenced block of `SKILL.md` and in the command of "
         "a hook of a plugin: a download (`curl` or `wget`) piped to a shell "
         f"({names(SHELLS)}) or to an interpreter ({names(INTERPRETERS)}), also when that program "
         "is named by a path, is started through `env` or `sudo` (with options) or comes after "
@@ -409,21 +411,32 @@ CLAIMS: Final[tuple[Scoped, ...]] = (
     ),
     in_bullet(
         SECURITY,
-        MISSES_START,
-        "A download whose pipe is on a continued line is not read as one: the rule sees one "
-        "line, so it reads the line that starts with a pipe into a shell instead (the shell "
-        "named by a path or started through `env` or `sudo`, and no second pipe on the line). "
-        "That line is critical whatever comes before it, so it is also a false alarm on any "
-        "continued line that pipes into a shell: a `cat` on the line before is enough.",
-        "the heuristic for a continued line, and its false alarm",
+        READS_START,
+        "A command that is continued over lines is read as the command the shell reads: a "
+        "backslash at the end of a line, a pipe at the end of a line and a pipe at the start of "
+        "the next line each join the two lines, so a download whose pipe is on the next line is "
+        "read, at the line where the download starts, and a pipe into a shell after a `cat` is "
+        "not a download.",
+        "the join of a continued command, and where its finding is",
     ),
     in_bullet(
         SECURITY,
         MISSES_START,
-        "The heuristic misses a pipe at the end of the downloader line, a continued line with "
-        "a second pipe (the shell before it or after it) and a continued line that pipes into "
-        "`python` or `node`.",
-        "what the heuristic for a continued line misses",
+        "Some of those joins have a limit. After a pipe at the end of a line, the next line is "
+        "joined in a script whatever it holds, and in a fenced block of `SKILL.md` or any other "
+        "text only when it starts with a shell, an interpreter, `sudo` or `env`, so a download "
+        "that goes on through `tee` on the next line is not read there.",
+        "the limit of the join after a pipe at the end of a line",
+    ),
+    in_bullet(
+        SECURITY,
+        MISSES_START,
+        "A line that starts with a pipe is joined to the line above it unless that line is "
+        "empty, is a comment or starts with a pipe too, or unless the line also ends with a "
+        "pipe (a table row), so a table row that starts with a pipe into a shell and has no "
+        "closing pipe is read with the line above it: a false alarm when that line holds `curl` "
+        "or `wget`.",
+        "the false alarm of the join of a line that starts with a pipe",
     ),
     in_bullet(
         SECURITY,
@@ -446,25 +459,28 @@ CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         "- **Regular expressions see shapes.**",
-        "a continued line that starts with a pipe into a shell, whatever the line before it is "
-        "(see the two entries on `SCAN-EXEC-001` below)",
-        "the false alarm of the heuristic in the list of pinned false alarms",
+        "a table row that starts with a pipe into a shell and has no closing pipe, below a "
+        "line that holds `curl` or `wget` (see the entry on `SCAN-EXEC-001` below)",
+        "the false alarm of the join in the list of pinned false alarms",
     ),
     in_bullet(
         README,
         "- **The pattern rules flag some harmless text.**",
-        "a continued line that starts with a pipe into a shell as the end of a download, "
-        "whatever the line before it is (`SCAN-EXEC-001`, critical; [SECURITY.md](SECURITY.md) "
+        "a table row that starts with a pipe into a shell and has no closing pipe, below a "
+        "line that holds `curl` or `wget` (`SCAN-EXEC-001`, critical; [SECURITY.md](SECURITY.md) "
         "says what the rule reads and what it does not)",
-        "the false alarm of the heuristic in the README list of false alarms",
+        "the false alarm of the join in the README list of false alarms",
     ),
     in_bullet(
         CHANGELOG,
         "- `SCAN-EXEC-001` reads a download that runs in more forms",
         "(a shell named by a path or started through `env` or `sudo`, a `tee` in between, a "
-        "command or process substitution, PowerShell in its usual order); a download whose pipe "
-        "is on a continued line is read only through the line that starts with a pipe into a "
-        "shell, critical on any such line (SECURITY.md lists what is still not read).",
+        "command or process substitution, PowerShell in its usual order); a command that is "
+        "continued over lines (a backslash, a pipe at the end of a line, a pipe at the start of "
+        "the next) is read as the command the shell reads, at the line where it starts, so a "
+        "download whose pipe is on the next line is read and a pipe into a shell after a line "
+        "that is no download is not; `SCAN-NET-001` reads a flag on a continued line the same "
+        "way (SECURITY.md lists what is still not read).",
         "the changelog line on the forms that SCAN-EXEC-001 reads",
     ),
 )
