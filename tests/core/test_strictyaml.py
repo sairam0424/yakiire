@@ -842,3 +842,15 @@ def test_the_module_imports_nothing_of_yakiire_so_it_is_a_leaf_of_the_import_gra
     `security` can later import `settings` without crossing IC-07."""
     imported = _imported_modules(MODULE_PATH)
     assert not {name for name in imported if name.split(".")[0] == "yakiire"}
+
+
+def test_a_key_that_the_events_did_not_show_is_placed_at_the_start_of_the_root() -> None:
+    """The fallback of `_key_pos`, which no text can reach today: should the loader return more
+    top-level keys than the parse step showed, the position is the root's and never an index
+    error."""
+    from yakiire.core.strictyaml import _EventScan, _key_pos, _Pos
+
+    scan = _EventScan(None, None, "mapping", _Pos(1, 1), (_Pos(2, 3), _Pos(4, 5)))
+    assert _key_pos(scan, 0) == _Pos(2, 3)
+    assert _key_pos(scan, 1) == _Pos(4, 5)
+    assert _key_pos(scan, 2) == _Pos(1, 1)

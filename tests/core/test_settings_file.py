@@ -323,6 +323,14 @@ def test_the_size_is_counted_in_bytes_not_in_characters(tmp_path: Path) -> None:
     assert "larger than 262144 bytes" in str(_refusal(_home(tmp_path, text)))
 
 
+def test_the_message_of_a_file_over_the_limit_gives_the_limit_in_bytes_and_in_kib(
+    tmp_path: Path,
+) -> None:
+    home = _home(tmp_path, _padded(APPROVAL_ON, LIMIT_BYTES + 1))
+    message = str(_refusal(home))
+    assert message == f"{home / FILENAME}: larger than 262144 bytes (256 KiB)"
+
+
 # --- a file that is not what it seems: a refusal, never a hang ----------------------------------
 
 
