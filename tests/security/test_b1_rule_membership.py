@@ -18,6 +18,7 @@ leaves it out (wave B1, step 15, decision OD6):
 Each line below is joined from parts at run time: no file of this test holds a whole attack line.
 """
 
+import re
 from pathlib import Path
 from typing import Final
 
@@ -37,7 +38,12 @@ from yakiire.security.filescan import (
 )
 from yakiire.security.models import RawFinding, Severity
 from yakiire.security.rules.code import CODE_RULES
-from yakiire.security.rules.derived import CAPABILITY_RULES, CHAIN_SEND_RULES, chain_001
+from yakiire.security.rules.derived import (
+    CAPABILITY_RULES,
+    CHAIN_CREDENTIAL_RULES,
+    CHAIN_SEND_RULES,
+    chain_001,
+)
 
 NET_003: Final = "SCAN-NET-003"
 EXEC_006: Final = "SCAN-EXEC-006"
@@ -132,6 +138,19 @@ def test_the_network_reverse_shell_is_a_network_capability_and_a_way_out() -> No
 def test_the_destructive_rule_is_in_no_capability_and_not_a_way_out() -> None:
     assert not any(EXEC_006 in rules for rules in CAPABILITY_RULES.values())
     assert EXEC_006 not in CHAIN_SEND_RULES
+
+
+def test_the_catalogue_text_of_the_chain_rule_names_each_rule_of_its_two_sides() -> None:
+    """`scan explain SCAN-CHAIN-001` is the one place that says which rules make a chain: it must
+    name exactly the rules of the two tables, so a rule that joins a side (NET-003, decision OD6)
+    is in the text, and the text names no rule that is not on a side."""
+    spec = rule_by_id("SCAN-CHAIN-001")
+    assert spec is not None
+    on_a_side = {
+        rule_id.removeprefix("SCAN-") for rule_id in CHAIN_CREDENTIAL_RULES | CHAIN_SEND_RULES
+    }
+    named = set(re.findall(r"\b[A-Z]{2,5}-\d{3}\b", spec.detection))
+    assert named == on_a_side
 
 
 # --- a new rule runs in every pass that the old ones run in -------------------------------------

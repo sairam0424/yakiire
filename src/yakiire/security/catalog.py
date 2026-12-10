@@ -181,8 +181,8 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         method="derived from other findings",
         detection=(
             "Credential access (CRED-001, CRED-002, ENV-001) together with an outbound path "
-            "(NET-001, NET-002, EXEC-001): critical (0.9) when both are in one file, high (0.8) "
-            "when they are spread over the files of one skill."
+            "(NET-001, NET-002, NET-003, EXEC-001): critical (0.9) when both are in one file, "
+            "high (0.8) when they are spread over the files of one skill."
         ),
         basis=("F:skill-security-prior-art-17 (TT3 CRITICAL)",),
     ),
