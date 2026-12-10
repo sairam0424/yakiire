@@ -47,10 +47,13 @@ SAME_DESCRIPTOR: Final[tuple[str, ...]] = (
     f"{SH} <&%d >&%d 2>&%d",
     f"{SH} 0<&7 1>&7",
     f"{SH} <&3x >&3x",
+    f"{SH} <&2x >&2x",
 )
 
 # two descriptors that are not the same: another number, one that is the start of the other, a
-# format that is not the same, and the identity redirect of the streams a shell already has
+# format that is not the same, a name that is no number, a redirect of a descriptor of two digits
+# (the number before `<&` is the one it replaces, a single digit), and the identity redirect of
+# the streams a shell already has
 DIFFERENT_DESCRIPTORS: Final[tuple[str, ...]] = (
     f"{SH} <&3 >&4",
     f"{SH} <&4 >&3",
@@ -63,6 +66,9 @@ DIFFERENT_DESCRIPTORS: Final[tuple[str, ...]] = (
     f"{BASH} -i <&0 >&1 2>&1",
     f"exec {BASH} -i <&0 >&1 2>&1",
     f"{SH} <&2 >&1",
+    f"{SH} <&fd >&fd",
+    f"{SH} 10<&3 >&3",
+    f"{SH} <&3 10>&3",
 )
 
 # the same descriptor, but one of the three that every process has: connected to nothing
