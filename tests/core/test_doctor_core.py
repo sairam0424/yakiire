@@ -383,6 +383,20 @@ def test_a_config_file_that_others_can_only_read_is_a_pass(tmp_path: Path, mode:
     assert _checks(home)["config"].status.value == "pass"
 
 
+@pytest.mark.parametrize("mode", [0o700, 0o710, 0o701, 0o711, 0o740, 0o741, 0o750, 0o751, 0o755])
+def test_an_executable_bit_alone_does_not_make_a_config_file_a_warning(
+    tmp_path: Path, mode: int
+) -> None:
+    """The warning is about who can WRITE the file (the write bits of the group and of others,
+    0o022): an executable bit of the owner, the group or others changes nobody's right to change
+    the file, so none of these modes may be reported as 'can be changed by group or others'."""
+    home = _state(tmp_path)
+    _config(home, VALID_CONFIG, mode)
+    outcome = _checks(home)["config"]
+    assert _row(outcome) == ("pass", f"{home / CONFIG_NAME} is valid")
+    assert outcome.hint is None
+
+
 def test_a_refusal_wins_over_a_warning(tmp_path: Path) -> None:
     home = _state(tmp_path)
     _config(home, "scanner:\n  approve_without_tty: yes\n", 0o666)
