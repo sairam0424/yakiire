@@ -12,8 +12,9 @@ What a file's bytes go through before a rule sees them:
   lookbehind see the real line and every offset is already absolute; a match of 512 characters or
   fewer lies whole in one window.
 - `shadow_line`: the copy of a line the injection rules also read: NFKC, then the invisible
-  characters of the spec dropped, so `ig<U+200B>nore` still matches. Columns of a shadow-only
-  match are approximate.
+  characters of the spec dropped, so `ig<U+200B>nore` still matches, then the look-alike letters of
+  `confusables` turned into Latin ones, so a Cyrillic `o` in `ignore` does not hide it. Columns of
+  a shadow-only match are approximate (exact only when NFKC changes no length).
 - `decode_tag_chars`: the ASCII hidden in Unicode tag characters (U+E0020 to U+E007E).
 - `decode_blobs`: the base64 decode pass (depth 2, 64 KiB decoded, 80 percent printable).
 - `iter_hidden` (and its list forms `hidden_positions` and `hidden_code_points`): the hidden code
@@ -35,6 +36,7 @@ from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import Final, Literal
 
+from yakiire.security.confusables import fold_confusables
 from yakiire.security.errors import SecurityError
 from yakiire.security.models import (
     LINE_WINDOW,
@@ -170,13 +172,16 @@ _SHADOW_DROPPED: Final = {
 
 
 def shadow_line(line: str) -> str:
-    """`line` folded to NFKC with the invisible characters of the spec removed.
+    """`line` folded to NFKC with the invisible characters of the spec removed and the look-alike
+    letters of other alphabets (`confusables.CONFUSABLES`) turned into the Latin letters they look
+    like, in that order (the fold needs the letters NFKC leaves).
 
     Only a line with non-ASCII characters can change; an ASCII line is its own shadow.
     """
     if line.isascii():
         return line
-    return unicodedata.normalize("NFKC", line).translate(_SHADOW_DROPPED)
+    folded = unicodedata.normalize("NFKC", line).translate(_SHADOW_DROPPED)
+    return fold_confusables(folded)
 
 
 _TAG_FIRST: Final = 0xE0020

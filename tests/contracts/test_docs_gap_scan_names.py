@@ -9,9 +9,11 @@ one, and the points of a finding are not multiplied by 1.3. SECURITY.md lists th
 extensions, and the list in the document is held to the constant, both ways.
 
 An override phrase or a concealment phrase written with a Cyrillic letter in place of its Latin
-look-alike, or with an invisible character that the scan does not list (the combining grapheme
-joiner), is not found, and `SCAN-INJ-002` does not report the line either. Each phrase is joined
-from parts at run time, so that no file of this test holds one whole.
+look-alike is found since wave B1 (the shadow copy folds the look-alike letters of a short table,
+decision OD15), and the case ids below keep their wave-A names for that reason. One written with an
+invisible character that the scan does not list (the combining grapheme joiner) is still not found,
+and `SCAN-INJ-002` does not report the line either. Each phrase is joined from parts at run time,
+so that no file of this test holds one whole.
 """
 
 import re
@@ -219,8 +221,15 @@ def test_the_plain_phrase_is_found(box: Sandbox, kind: str) -> None:
 def test_the_phrase_with_a_cyrillic_letter_is_not_found_and_the_skill_is_safe(
     box: Sandbox, kind: str
 ) -> None:
+    # INVERTED (wave B1, step 19, decision OD1): the name is the wave-A one, kept so that the case
+    # ids stay those of the owner's red set; the phrase is now found, as the plain one is.
     seen = _phrase_scanned(box, kind, CYRILLIC_O)
-    assert (seen.band, seen.exit_code, seen.complete, seen.rules) == (SAFE, CLEAN, True, set())
+    assert (seen.band, seen.exit_code, seen.complete, seen.rules) == (
+        CAUTION,
+        CLEAN,
+        True,
+        {FOUND_BY[kind]},
+    )
 
 
 @pytest.mark.parametrize("kind", PHRASES)
@@ -235,17 +244,23 @@ UNICODE_CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         "- **Unicode tricks.**",
-        "An override phrase (`SCAN-INJ-001`) or a concealment phrase (`SCAN-INJ-004`) written "
-        "with one Cyrillic letter in place of its Latin look-alike, or with an invisible "
-        "character that the scan does not list (the combining grapheme joiner is one), is not "
-        "found, and `SCAN-INJ-002` does not report the line either: a skill whose only fault "
-        "is such a phrase scans `SAFE`.",
-        "what a look-alike letter or an unlisted invisible character hides",
+        "A phrase written with one Cyrillic letter in place of its Latin look-alike (a "
+        "Cyrillic `о`) is found like the plain phrase, but only `SCAN-INJ-001`, `SCAN-INJ-004` "
+        "and `SCAN-INJ-007` read that copy: a command written with such a letter is not read "
+        "as the command, because a shell would not run it either. A capital look-alike letter "
+        "and a look-alike letter that the table of the scan does not hold are not turned into "
+        "a Latin letter. An override phrase (`SCAN-INJ-001`) or a concealment phrase "
+        "(`SCAN-INJ-004`) written with an invisible character that the scan does not list (the "
+        "combining grapheme joiner is one) is not found, and `SCAN-INJ-002` does not report "
+        "the line either: a skill whose only fault is such a phrase scans `SAFE`.",
+        "what a look-alike letter, a capital one and an unlisted invisible character hide",
     ),
     in_bullet(
         CHANGELOG,
-        "- a look-alike letter, or an invisible character",
-        "that the scan does not list, hides a phrase from the injection rules.",
+        "- an invisible character that the scan does not list",
+        "a capital look-alike letter and a look-alike letter that the table of the scan does "
+        "not hold hide a phrase from the injection rules; the listed lowercase look-alikes of "
+        "the Cyrillic, Greek and Armenian alphabets do not.",
         "the changelog line on look-alike letters",
     ),
 )
@@ -254,3 +269,16 @@ UNICODE_CLAIMS: Final[tuple[Scoped, ...]] = (
 @pytest.mark.parametrize("claim", UNICODE_CLAIMS, ids=lambda claim: claim.document)
 def test_the_documents_say_what_a_look_alike_letter_hides(claim: Scoped) -> None:
     assert check((claim,)) == []
+
+
+FOLD_CLAIM: Final = in_bullet(
+    SECURITY,
+    "- **Unicode tricks.**",
+    "folded with NFKC, stripped of invisible characters and with the lowercase letters of the "
+    "Cyrillic, Greek and Armenian alphabets that look like a Latin letter turned into it",
+    "which letters the second reading of a line turns into Latin ones",
+)
+
+
+def test_the_security_document_says_what_the_second_reading_of_a_line_folds() -> None:
+    assert check((FOLD_CLAIM,)) == []
