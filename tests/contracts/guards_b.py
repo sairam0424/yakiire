@@ -5,7 +5,8 @@ BASE...HEAD` (the changes of this branch since it left BASE). Which base that is
 is decided by `tests/contracts/diff_base.py` (the merge base with the nearer of `origin/main` and
 `main`, else the tag `wave-a-base`); nothing here names a base. Nothing here writes to the
 repository it is asked about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which
-build a throwaway repository below `tmp_path`.
+build a throwaway repository below `tmp_path`, and so do `commit_gap`, `exists_at` and
+`landed_clone` (a throwaway CLONE of a repository, in which `origin/main` is moved to HEAD).
 
 Git is started with the user and system configuration switched off, so the diff does not depend on
 the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test
@@ -262,3 +263,51 @@ def commit_all(repo: Path, message: str, *, allow_empty: bool = False) -> None:
 
 def tag_here(repo: Path, name: str) -> None:
     git(repo, "tag", name)
+
+
+# --- for the tests of the owner's lists: a pinned commit, a clone where the branch has landed ----
+
+
+def succeeds(repo: Path, *args: str) -> bool:
+    """True when `git -C repo args` exits with 0."""
+    try:
+        git(repo, *args)
+    except GuardError:
+        return False
+    return True
+
+
+def exists_at(repo: Path, rev: str, path: str) -> bool:
+    """True when `path` is in the tree of `rev` (git cat-file -e REV:PATH)."""
+    return succeeds(repo, "cat-file", "-e", f"{rev}:{path}")
+
+
+@dataclass(frozen=True, slots=True)
+class CommitGap:
+    """Why a commit cannot be read in a clone, and whether that is a reason to skip (no git, no
+    repository, a shallow clone) or to fail (the history is whole and the id is not in it)."""
+
+    reason: str
+    may_skip: bool
+
+
+def commit_gap(repo: Path, commit: str) -> CommitGap | None:
+    """None when `commit` is a commit of `repo`; else why it is not."""
+    if shutil.which("git") is None:
+        return CommitGap("git is not installed", True)
+    if not succeeds(repo, "rev-parse", "--git-dir"):
+        return CommitGap(f"{repo} is not a git repository", True)
+    if succeeds(repo, "cat-file", "-e", f"{commit}^{{commit}}"):
+        return None
+    shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
+    why = "a shallow clone, which may not hold it" if shallow else "a whole clone: the pin is wrong"
+    return CommitGap(f"the commit {commit} is not in {repo}, {why}", shallow)
+
+
+def landed_clone(repo: Path, work: Path) -> Path:
+    """A throwaway clone of the HEAD of `repo` below `work` in which `origin/main` is HEAD itself:
+    the branch as it is once it has landed, so that every diff base is HEAD and every diff empty."""
+    clone = work / "checkout"
+    git(work, "clone", "--quiet", str(repo), str(clone))
+    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return clone

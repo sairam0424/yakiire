@@ -18,8 +18,11 @@ What the lists are. Each is a read-only mapping from a repository path (relative
   diff base). The guards never accept one of them as deleted, renamed away or changed in type, and
   never accept a file of `.github/`. `OD1` rows are the premise edits: the tests that
   `scratch-pad/yakiire-wave-b1/RED-SET.md` names in its `By file` table and in its per-test blocks,
-  and the leading path of each `existingTestsAffected` entry of each step of the plan. `OD7` rows
-  are the three judge files that this change itself edits.
+  apart from the blocks of kind NOT-A-PREMISE-EDIT (the timing limits of `test_hostile_matrix.py`
+  and `test_ic_16_hostile_matrix.py`, which flake under load: such a flake is re-run on a quiet
+  machine, never edited, so neither file is a row), and the leading path of each
+  `existingTestsAffected` entry of each step of the plan. `OD7` rows are the three judge files that
+  this change itself edits.
 - `SRC_EDITS`: the existing files under `src/` that lane X may modify beyond the eight A2 paths
   (lane C edits only `src/yakiire/cli.py`, which is an A2 path).
 
@@ -29,13 +32,28 @@ reason differs; it also pins the digest of each list, so a hand edit fails even 
 folder is not at hand. The lists are therefore not edited here by hand: a change to them is a
 judge change that the owner approves again.
 
+What that pin is, and what it is not. It stops accidental drift, a bad merge and a re-pin of one
+file only (a list changed without its digest, or a digest without its list). It does not stop a
+deliberate edit of a list and of its pin in the same diff, because the guards read both from the
+branch under test and the derivation that would catch it runs only where the planning folder is at
+hand, which CI does not have. The gate for that case is the owner's review of that diff. From the
+wave after this one lands the guards could read the list from the diff base (`git show
+BASE:tests/contracts/owner_approved_edits.py`), which would close it, and that is a later judge step
+for the owner.
+
 What may never be on a list: `NEVER_ALLOWED_PREFIXES` and `NEVER_ALLOWED_FILES` (the workflows, the
 support modules, the fixtures and the helpers of the judge that the guards are built from), and the
 protected source files of A3. A path that is not in the diff base (a new file) is not an edit and
 does not belong here.
 
-When wave B1 is merged into `main` the diff base moves to the merge, none of these paths differs
-from it any more, and the lists are to be emptied by a step the owner approves.
+When wave B1 lands. The lists are NOT emptied by hand: they stay on `main` as the frozen record of
+what wave B1 was allowed to change. The diff base moves to the merge and no listed path differs
+from it, so the lists excuse nothing of that diff; they would excuse a later edit of a listed file,
+and a later wave replaces them in a judge step that the owner approves then. Emptying them by hand
+is no step that works: it edits two files that are on no list, which these guards blame, and tests
+assert that the lists are not empty. The derivation tests do not change when wave B1 lands either,
+because an existing file is a file of the wave-A commit (`WAVE_A_COMMIT` in
+`test_owner_approved_edits.py`), not a file of the diff base.
 """
 
 import re
@@ -73,10 +91,8 @@ TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType(
         "tests/contracts/test_docs_ledger_tokens_changelog.py": "OD1: RED-SET.md; plan step 12",
         "tests/contracts/test_docs_ledger_tokens_readme_more.py": "OD1: RED-SET.md; plan step 12",
         "tests/contracts/test_docs_ledger_tokens_security.py": "OD1: RED-SET.md",
-        "tests/contracts/test_hostile_matrix.py": "OD1: RED-SET.md",
         "tests/contracts/test_ic_02_namespaces.py": "OD1: RED-SET.md; plan step 15",
         "tests/contracts/test_ic_03_registry_counts.py": "OD1: RED-SET.md; plan step 15",
-        "tests/contracts/test_ic_16_hostile_matrix.py": "OD1: RED-SET.md",
         "tests/contracts/test_ratio_tripwire.py": "OD1: RED-SET.md; plan steps 14, 15, 17",
         "tests/security/test_catalog.py": "OD1: RED-SET.md; plan step 15",
         "tests/security/test_catalog_text.py": "OD1: RED-SET.md; plan steps 14, 15, 17, 18",
