@@ -330,8 +330,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Kinds of command that no",
         (
-            rule("SCAN-NET-001", "SCAN-CRED-001", "SCAN-EXEC-002"),
-            of(t.BAND_NAMES, "SAFE"),
+            rule("SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CRED-001", "SCAN-EXEC-002"),
+            of(t.BAND_NAMES, "SAFE", "CAUTION", "DO_NOT_INSTALL"),
             code("exec", "eval", "SKILL.md"),
         ),
     ),

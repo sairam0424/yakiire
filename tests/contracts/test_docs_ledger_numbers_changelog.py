@@ -46,7 +46,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("rules, explain [one], and show", R_DET),
     prose("at its [three] stages.", R_COUNT),
     # line 13
-    tie("and binaries. [36] rules (ruleset", t.N_SCAN_RULES),
+    tie("and binaries. [38] rules (ruleset", t.N_SCAN_RULES),
     tie("rules (ruleset [1.0.0]), a score", t.RULESET),
     prose("score of [0] to 100,", R_RANGE),
     tie("0 to [100], the bands", t.SCORE_MAX),

@@ -10,10 +10,11 @@ function of the findings (the one that reads a document asks the deadline first)
 - `exec_003_critical`: a decode call (`decode_calls` of the code rules, each critical, 0.8) is a
   finding only in a file that also has EXEC-001 or EXEC-002, which is decoded text that is run.
 - `chain_001` (CHAIN-001): credential access (CRED-001, CRED-002, ENV-001) together with a way out
-  (NET-001, NET-002, EXEC-001). One critical finding (0.9, note `same_file`) for each file that has
-  both, anchored at its first credential finding; when no file has both but the findings of the
-  scan have, one high finding (0.8, note `across_files`) at the first credential finding of the
-  scan. The anchor lends the finding its place, digest, excerpt, surface and executable flag.
+  (NET-001, NET-002, NET-003, EXEC-001). One critical finding (0.9, note `same_file`) for each
+  file that has both, anchored at its first credential finding; when no file has both but the
+  findings of the scan have, one high finding (0.8, note `across_files`) at the first credential
+  finding of the scan. The anchor lends the finding its place, digest, excerpt, surface and
+  executable flag.
 - `doc_001` (DOC-001): code uses a capability that `SKILL.md` never mentions. A finding of a rule
   of `CAPABILITY_RULES` on the code surface (an executable component, or the command of a skill
   read as code) is a use of that capability. Its documentation is the nearest `SKILL.md` above the
@@ -45,7 +46,9 @@ from yakiire.security.rules.view import ScanContext
 
 CAPABILITY_RULES: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
-        "network": frozenset({"SCAN-NET-001", "SCAN-NET-002", "SCAN-EXEC-001", "SCAN-EXT-001"}),
+        "network": frozenset(
+            {"SCAN-NET-001", "SCAN-NET-002", "SCAN-NET-003", "SCAN-EXEC-001", "SCAN-EXT-001"}
+        ),
         "credentials": frozenset({"SCAN-CRED-001", "SCAN-ENV-001"}),
         "exec": frozenset({"SCAN-EXEC-002", "SCAN-EXEC-003"}),
         "persistence": frozenset({"SCAN-EXEC-004"}),
@@ -86,7 +89,9 @@ DOC_MESSAGES: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 CHAIN_CREDENTIAL_RULES: Final = frozenset({"SCAN-CRED-001", "SCAN-CRED-002", "SCAN-ENV-001"})
-CHAIN_SEND_RULES: Final = frozenset({"SCAN-NET-001", "SCAN-NET-002", "SCAN-EXEC-001"})
+CHAIN_SEND_RULES: Final = frozenset(
+    {"SCAN-NET-001", "SCAN-NET-002", "SCAN-NET-003", "SCAN-EXEC-001"}
+)
 
 NOTE_SAME_FILE: Final = "same_file"
 NOTE_ACROSS_FILES: Final = "across_files"

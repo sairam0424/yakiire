@@ -537,12 +537,14 @@ def test_known_false_positive_a_json_pretty_printer_is_read_as_an_interpreter_by
 
 
 def test_the_table_lists_the_twelve_code_rules_in_a_fixed_order() -> None:
+    """The twelve of the spec, and the two of wave B1 step 15 after the rule of their family."""
     assert list(CODE_RULES) == [
         "SCAN-EXEC-001",
         "SCAN-EXEC-002",
         "SCAN-EXEC-003",
         "SCAN-EXEC-004",
         "SCAN-EXEC-005",
+        "SCAN-EXEC-006",
         "SCAN-PLAT-001",
         "SCAN-CRED-001",
         "SCAN-CRED-002",
@@ -550,16 +552,20 @@ def test_the_table_lists_the_twelve_code_rules_in_a_fixed_order() -> None:
         "SCAN-ENV-002",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-NET-003",
     ]
 
 
 def test_the_table_holds_the_functions_of_the_module_and_cannot_be_changed() -> None:
+    from yakiire.security.rules.code import exec_006, net_003
+
     functions: Mapping[str, Callable[..., tuple[RawFinding, ...]]] = {
         "SCAN-EXEC-001": exec_001,
         "SCAN-EXEC-002": exec_002,
         "SCAN-EXEC-003": exec_003,
         "SCAN-EXEC-004": exec_004,
         "SCAN-EXEC-005": exec_005,
+        "SCAN-EXEC-006": exec_006,
         "SCAN-PLAT-001": plat_001,
         "SCAN-CRED-001": cred_001,
         "SCAN-CRED-002": cred_002,
@@ -567,6 +573,7 @@ def test_the_table_holds_the_functions_of_the_module_and_cannot_be_changed() -> 
         "SCAN-ENV-002": env_002,
         "SCAN-NET-001": net_001,
         "SCAN-NET-002": net_002,
+        "SCAN-NET-003": net_003,
     }
     assert dict(CODE_RULES) == functions
     assert type(CODE_RULES).__name__ == "mappingproxy"
@@ -585,6 +592,7 @@ NEGATIVE_EXAMPLES = [
 
 
 def test_the_catalogue_has_examples_for_the_ten_code_rules_that_have_a_regex_of_their_own() -> None:
+    """The ten of the spec and the two of wave B1 step 15 (the name keeps the count it had)."""
     assert CATALOGUE_RULES == [
         "SCAN-CRED-001",
         "SCAN-CRED-002",
@@ -593,8 +601,10 @@ def test_the_catalogue_has_examples_for_the_ten_code_rules_that_have_a_regex_of_
         "SCAN-EXEC-001",
         "SCAN-EXEC-004",
         "SCAN-EXEC-005",
+        "SCAN-EXEC-006",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-NET-003",
         "SCAN-PLAT-001",
     ]
 

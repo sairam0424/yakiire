@@ -4,12 +4,17 @@ Rules that read every text file (`where: all`, the same on an instruction, a con
 code file): `exec_001` (a download piped to a shell), `exec_004` (persistence), `exec_005`
 (`sudo`, `chmod 777`), `plat_001` (agent safety switches), `cred_002` (a credential file read or
 sent), `env_001` (the whole environment dumped), `env_002` (a secret variable read), `net_001`
-(an outbound send) and `net_002` (a known exfiltration sink). Their severity and confidence are
-those of the catalogue. `cred_001` is the one that depends on the file: a credential store path (the
-cookie and login stores of browsers too, `CRED_001_BROWSER` of `rules.patterns_b1`) is high in code
-(the code surface: an executable component, or a command of a skill read as code) and medium
-everywhere else, and a `.env` file counts only in code; a line with more than one is one finding
-at the earliest column.
+(an outbound send), `net_002` (a known exfiltration sink), `exec_006` (a recursive delete of the
+home folder or the root) and `net_003` (a reverse shell). Their severity and confidence are those of
+the catalogue. Three depend on the file. `cred_001`: a credential store path (the cookie and login
+stores of browsers too, `CRED_001_BROWSER` of `rules.patterns_b1`) is high in code (the code
+surface: an executable component, or a command of a skill read as code) and medium everywhere
+else, and a `.env` file counts only in code; a line with more than one is one finding at the
+earliest column. `exec_006` is high in code and medium elsewhere, `net_003` critical in code and
+medium elsewhere (both 0.8): prose that quotes such a line, as a security course does, is listed
+and stays `SAFE`; in a script a reverse shell is `DO_NOT_INSTALL` by itself and a delete of the
+home folder is `CAUTION`. Both read logical lines (`LineRule.logical`), so a command continued
+with a backslash is one command.
 
 Rules that read only the code surface (`where: code`; any other file gives nothing, so the scan
 may call them on every text file):
@@ -30,7 +35,7 @@ may call them on every text file):
   files that also have a finding of one of `EXEC_003_CORROBORATORS` (decoded text that is run),
   the way it escalates the hidden characters of the instruction rules.
 
-`CODE_RULES` holds the twelve rules in a fixed order, for the passes that run every code rule on
+`CODE_RULES` holds the fourteen rules in a fixed order, for the passes that run every code rule on
 text that is not a file of its own (the decoded text of a base64 blob, the command of a skill
 read as code). Standard library only; no regex is compiled at import.
 """
@@ -74,6 +79,19 @@ _ENV_001: Final = LineRule("SCAN-ENV-001", "ENV_001", Severity.HIGH, 0.7)
 _ENV_002: Final = LineRule("SCAN-ENV-002", "ENV_002", Severity.LOW, 0.4)
 _NET_001: Final = LineRule("SCAN-NET-001", "NET_001", Severity.MEDIUM, 0.6)
 _NET_002: Final = LineRule("SCAN-NET-002", "NET_002", Severity.HIGH, 0.8)
+# the two rules of wave B1 that are worth less when they stand in prose than when they run
+_EXEC_006_CODE: Final = LineRule(
+    "SCAN-EXEC-006", "DESTRUCTIVE_HOME", Severity.HIGH, 0.8, logical=True
+)
+_EXEC_006_PROSE: Final = LineRule(
+    "SCAN-EXEC-006", "DESTRUCTIVE_HOME", Severity.MEDIUM, 0.8, logical=True
+)
+_NET_003_CODE: Final = LineRule(
+    "SCAN-NET-003", "REVERSE_SHELL", Severity.CRITICAL, 0.8, logical=True
+)
+_NET_003_PROSE: Final = LineRule(
+    "SCAN-NET-003", "REVERSE_SHELL", Severity.MEDIUM, 0.8, logical=True
+)
 
 
 # --- the rules that read every text file ------------------------------------------------------
@@ -122,6 +140,20 @@ def net_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
 def net_002(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
     """SCAN-NET-002: a known exfiltration or paste sink."""
     return line_hits(view, ctx, _NET_002)
+
+
+def exec_006(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
+    """SCAN-EXEC-006: a recursive delete of the home folder or the root; high in code, medium in
+    prose."""
+    rule = _EXEC_006_CODE if view.surface == _CODE_SURFACE else _EXEC_006_PROSE
+    return line_hits(view, ctx, rule)
+
+
+def net_003(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
+    """SCAN-NET-003: a reverse shell, a shell handed to a remote host; critical in code, medium in
+    prose."""
+    rule = _NET_003_CODE if view.surface == _CODE_SURFACE else _NET_003_PROSE
+    return line_hits(view, ctx, rule)
 
 
 def cred_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
@@ -249,6 +281,7 @@ CODE_RULES: Final[Mapping[str, RuleFn]] = MappingProxyType(
         "SCAN-EXEC-003": exec_003,
         "SCAN-EXEC-004": exec_004,
         "SCAN-EXEC-005": exec_005,
+        "SCAN-EXEC-006": exec_006,
         "SCAN-PLAT-001": plat_001,
         "SCAN-CRED-001": cred_001,
         "SCAN-CRED-002": cred_002,
@@ -256,5 +289,6 @@ CODE_RULES: Final[Mapping[str, RuleFn]] = MappingProxyType(
         "SCAN-ENV-002": env_002,
         "SCAN-NET-001": net_001,
         "SCAN-NET-002": net_002,
+        "SCAN-NET-003": net_003,
     }
 )

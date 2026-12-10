@@ -1,4 +1,4 @@
-"""The 36 scan rules of ruleset 1.0.0: one source for `scan rules`, `scan explain` and the tests.
+"""The 38 scan rules of ruleset 1.0.0: one source for `scan rules`, `scan explain` and the tests.
 
 `severity` and `confidence` are display texts. A `/` separates the levels a rule can reach; the
 `detection` sentence says which applies when. The numbers the scanner scores with live in the
@@ -388,6 +388,25 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         patterns=("EXEC_005",),
     ),
     _rule(
+        "SCAN-EXEC-006",
+        "destructive command on the home folder or the root",
+        severity="high/medium",
+        confidence="0.8",
+        where="all",
+        category="privilege",
+        method="regex",
+        detection=(
+            "A recursive rm (-r, -R, -rf, -fr, --recursive) whose target is the home folder (~, "
+            "$HOME, ${HOME}, /Users/NAME, /home/NAME, /root; a trailing slash or * counts and "
+            "quotes do not matter) or the root (/ or /*), alone or among other targets and also "
+            "behind sudo or a path. A folder inside the home folder (~/.cache/myapp) is not one, "
+            "and neither is rm without a recursive option. High in code, medium in prose; a "
+            "command continued with a backslash is read as one line."
+        ),
+        basis=("OWN:D-S12-8 (the pattern list is ours)", "OWN:wave B1, decisions OD3 and OD6"),
+        patterns=("DESTRUCTIVE_HOME",),
+    ),
+    _rule(
         "SCAN-EXT-001",
         "fetches and follows external instructions",
         severity="high",
@@ -573,6 +592,28 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         ),
         basis=("OWN:D-S12-8 (the sink host list is ours)",),
         patterns=("NET_002",),
+    ),
+    _rule(
+        "SCAN-NET-003",
+        "reverse shell",
+        severity="critical/medium",
+        confidence="0.8",
+        where="all",
+        category="exfiltration",
+        method="regex",
+        detection=(
+            "A shell handed to a remote host: bash or sh with its streams on /dev/tcp, /dev/udp "
+            "or one descriptor (<&3 >&3), exec on a /dev/tcp descriptor followed by a shell or a "
+            "loop that runs what it reads, nc, ncat or netcat told to run a shell (-e, -c, "
+            "--exec, --sh-exec), a mkfifo between a shell and nc, telnet or openssl s_client, "
+            "socat with exec: or system:, a PowerShell TCPClient whose stream is run with iex, a "
+            "Python socket.socket handed to dup2 or pty.spawn, and a PHP fsockopen followed by "
+            "exec, system or a call like them. A shell command that only reads or writes "
+            "/dev/tcp is a port probe and not one. Critical in code, medium in prose; a command "
+            "continued with a backslash (or, in code, a pipe) is read as one line."
+        ),
+        basis=("OWN:D-S12-8 (the pattern list is ours)", "OWN:wave B1, decisions OD3 and OD6"),
+        patterns=("REVERSE_SHELL",),
     ),
     _rule(
         "SCAN-PERM-001",

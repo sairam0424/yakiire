@@ -172,7 +172,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("an empty [one]: it is", R_DET),
     tie("exist (status [2] as well).", t.EXIT_USAGE),
     # line 196
-    tie("It applies [36] static rules", t.N_SCAN_RULES),
+    tie("It applies [38] static rules", t.N_SCAN_RULES),
     tie("of ruleset [1.0.0] (`yakiire scan", t.RULESET),
     prose("shows what [one] detects, its", R_DET),
     tie("severity (critical [50], high 25,", t.POINTS_CRITICAL),
@@ -204,7 +204,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 207
     prose("score of [0] to 20,", R_RANGE),
     tie("0 to [20], and a", t.BAND_SAFE_MAX),
-    tie("that the [36] rules found", t.N_SCAN_RULES),
+    tie("that the [38] rules found", t.N_SCAN_RULES),
     tie("score at [21] or more", t.FLOOR_HIGH),
     tie("finding at [51] or more,", t.FLOOR_CRITICAL),
     prose("so those [two] are never", R_COUNT),

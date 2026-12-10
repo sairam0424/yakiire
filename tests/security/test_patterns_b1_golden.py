@@ -22,6 +22,20 @@ from yakiire.security.rules import patterns
 
 B1_DIGESTS: dict[str, tuple[str, ...]] = {
     "CRED_001_BROWSER": ("d4d4841d5aa9",),
+    # step 15: the nine forms of a reverse shell, in the order of the module docstring of
+    # tests/security/test_rules_reverse_shell.py, and the one regex of a delete of the home folder
+    "REVERSE_SHELL": (
+        "a2a5f496ee37",
+        "982949a568fe",
+        "39a25e334392",
+        "b6eeb3821226",
+        "04181023996f",
+        "e25532320e1b",
+        "1b8e6ed2c094",
+        "54d70c0445f1",
+        "ac14f900402c",
+    ),
+    "DESTRUCTIVE_HOME": ("d3e6848b0ea0",),
 }
 
 PARTS = [
@@ -71,7 +85,9 @@ def test_the_b1_constants_are_strings_in_the_module_and_the_catalogue_compiles_t
     from yakiire.security.rules import patterns_b1
 
     for name in B1_DIGESTS:
-        assert isinstance(getattr(patterns_b1, name), str), name
+        held = getattr(patterns_b1, name)
+        items = (held,) if isinstance(held, str) else held
+        assert isinstance(items, tuple) and all(isinstance(item, str) for item in items), name
     patterns.compiled.cache_clear()
     for name in B1_DIGESTS:
         compiled = patterns.compiled(name)
