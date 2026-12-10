@@ -10,19 +10,25 @@ build a throwaway repository below `tmp_path`.
 Git is started with the user and system configuration switched off, so the diff does not depend on
 the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test
 shows as a delete and an add, so it cannot hide from `--diff-filter`.
+
+A modified file under tests/ is excused only when the caller passes it as an approved test edit
+(`is_approved_test_edit`: the owner's list of `tests/contracts/owner_approved_edits.py`, decision
+OD7). A file that was deleted, renamed away or retyped, and any file under .github/, never is.
 """
 
 import os
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 GIT_TIMEOUT_S: Final = 60
-JUDGE_PREFIXES: Final = ("tests/", ".github/")
+TESTS_PREFIX: Final = "tests/"
+WORKFLOWS_PREFIX: Final = ".github/"
+MODIFIED: Final = "M"
 
 # The five stubs the lanes replace, and the four files of the docs wave: all that may be modified
 # since the tag, apart from what each lane adds as new files.
@@ -157,16 +163,36 @@ def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
     return tuple(Change(fields[i], fields[i + 1]) for i in range(0, len(fields), 2))
 
 
-def unexpected_changes(repo: Path, base: str, allowed: frozenset[str]) -> tuple[Change, ...]:
-    """The deleted, modified or retyped paths since `base` that are under tests/ or .github/
-    (whatever `allowed` says), that are deleted or retyped, or that are modified and not in
-    `allowed`: a file of `allowed` may be modified, never deleted."""
+def is_approved_test_edit(status: str, path: str, approved: Container[str]) -> bool:
+    """True for a test that the owner approved to be modified: a file under tests/ that is listed
+    in `approved` and whose status is a plain modification. A deleted, renamed away or retyped
+    file is never one, and a file under .github/ is never one, whatever `approved` holds."""
+    return status == MODIFIED and path.startswith(TESTS_PREFIX) and path in approved
+
+
+def is_unexpected(change: Change, allowed: Container[str], approved_tests: Container[str]) -> bool:
+    """True when `change` is blamed. Whatever is not a plain modification is; so is any path under
+    .github/; a path under tests/ is unless it is an approved test edit (`allowed` does not excuse
+    it); any other path is unless `allowed` names it: a file of `allowed` may be modified, never
+    deleted."""
+    if change.status != MODIFIED or change.path.startswith(WORKFLOWS_PREFIX):
+        return True
+    if change.path.startswith(TESTS_PREFIX):
+        return not is_approved_test_edit(change.status, change.path, approved_tests)
+    return change.path not in allowed
+
+
+def unexpected_changes(
+    repo: Path,
+    base: str,
+    allowed: frozenset[str],
+    approved_tests: Container[str] = frozenset(),
+) -> tuple[Change, ...]:
+    """The deleted, modified or retyped paths since `base` that are blamed (`is_unexpected`):
+    `allowed` excuses a modified file outside tests/ and .github/, `approved_tests` (the owner's
+    list, `tests/contracts/owner_approved_edits.py`) excuses a modified file under tests/."""
     return tuple(
-        change
-        for change in changes(repo, base)
-        if change.path.startswith(JUDGE_PREFIXES)
-        or change.status != "M"
-        or change.path not in allowed
+        change for change in changes(repo, base) if is_unexpected(change, allowed, approved_tests)
     )
 
 
