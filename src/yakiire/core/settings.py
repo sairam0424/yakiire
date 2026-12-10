@@ -10,9 +10,11 @@ The schema is the one of BUILD-SPEC 3.1 and EDITOR-X17. `scanner` and `discover`
 the `find search --server` URLs that are allowed, empty by default. `papercuts`, `signals` and
 `ablate` are passed through as read-only mappings that their modules read themselves.
 
-It fails closed (OD12). A switch is exactly `true` or `false`: YAML 1.2 reads `yes`, `on` and
-`"false"` as text, and taking those for a boolean would let a typo switch off a gate or give
-consent to send dependency names to api.osv.dev (D-S12-11). An unknown key is refused wherever it
+It fails closed (OD12). A switch is a boolean: `true` and `false`, and the `True`, `TRUE`, `False`
+and `FALSE` that the YAML 1.2 core schema also reads as booleans, and no other spelling. YAML 1.2
+reads `yes`, `on` and `"false"` as text, and taking those for a boolean would let a typo switch
+off a gate or give consent to send dependency names to api.osv.dev (D-S12-11). An unknown key is
+refused wherever it
 sits in `scanner` and `discover` (the specification names only top-level keys, so the nested check
 is an addition of this plan), `trace` and `route` are refused until their owner question (OD-X2)
 is answered, and each entry of `discover.servers` must be an `http://` or `https://` URL that
@@ -208,7 +210,7 @@ def _section(parent: Mapping[str, object], name: str, path: str) -> Mapping[str,
 
 
 def _switch(section: Mapping[str, object], name: str, path: str, default: bool) -> bool:
-    """`default` when `name` is absent; else the value, which must be exactly true or false."""
+    """`default` when `name` is absent; else the value, which must already be a boolean."""
     if name not in section:
         return default
     value = section[name]

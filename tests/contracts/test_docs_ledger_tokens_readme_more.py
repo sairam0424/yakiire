@@ -373,7 +373,9 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (
             code("config.yaml"),
             path(".yakiire"),
-            external(YAML_WORDS, "true", "false", "yes", "on", '"false"'),
+            external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
+            external(YAML_WORDS, "yes", "on", '"false"'),
+            literal("a spelling in a wrong letter case, named as the example of one", "tRUE"),
             of(SETTINGS_SECTIONS, "discover", "papercuts", "signals", "scanner", "ablate"),
             of(_NOT_YET, "trace", "route"),
             cmd("", "yakiire doctor"),

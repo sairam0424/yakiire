@@ -405,7 +405,8 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             of(SETTINGS_SECTIONS, "discover", "papercuts", "signals", "scanner", "ablate"),
             of(_NOT_YET, "trace", "route"),
             cmd("", "yakiire doctor"),
-            external(YAML_WORDS, "true", "false"),
+            external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
+            external(YAML_WORDS, "yes", "on"),
             exists(
                 "src/yakiire/core/settings.py",
                 "src/yakiire/core/settings_file.py",

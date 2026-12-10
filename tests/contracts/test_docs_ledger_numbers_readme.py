@@ -296,6 +296,8 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("text: YAML [1.2], at most", R_NAME),
     tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
     prose("256 KiB, UTF-[8] without a", R_NAME),
+    prose("a YAML [1.2] boolean: `true`", R_NAME),
+    prose("which YAML [1.2] reads the", R_NAME),
     # line 234
     prose("says version [2.1.252] or later;", R_EXTERNAL),
     prose("it in [2.1.261]). The documentation", R_EXTERNAL),

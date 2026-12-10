@@ -15,7 +15,9 @@ OD-X2, which names only top-level keys, labelled so in the CHANGELOG); `papercut
 https URL with a host and no user name, fragment, space or control character, "checked when the
 config loads".
 
-FAIL CLOSED. A switch is exactly `true` or `false`. YAML 1.2 reads `yes`, `on` and `"false"` as
+FAIL CLOSED. A switch is a YAML boolean: `true` and `false`, and the `True`, `TRUE`, `False` and
+`FALSE` that the YAML 1.2 core schema also reads as booleans (and no other letter case). YAML 1.2
+reads `yes`, `on` and `"false"` as
 text, and a truthiness test would take `approve_without_tty: "false"` for an approval without a
 terminal and `osv_ack: no` for consent to send dependency names to api.osv.dev (D-S12-11). Every
 such value is refused; the message names the dotted key and what was expected, never the value.
@@ -36,7 +38,7 @@ from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 
-from tests.support.paths import SRC
+from tests.support.paths import REPO_ROOT, SRC
 
 if TYPE_CHECKING:
     from yakiire.core.settings import Settings, SettingsError
@@ -431,6 +433,82 @@ def test_the_yaml_words_true_and_false_are_accepted(path: tuple[str, ...]) -> No
         indent = "".join(f"{'  ' * depth}{name}:\n" for depth, name in enumerate(path[:-1]))
         text = f"{indent}{'  ' * (len(path) - 1)}{path[-1]}: {word}\n"
         assert _read(_from_yaml(text), path) is value
+
+
+# The YAML 1.2 core schema reads these six words as booleans, and nothing else.
+YAML_12_TRUE: Final = ("true", "True", "TRUE")
+YAML_12_FALSE: Final = ("false", "False", "FALSE")
+MIXED_CASE_WORDS: Final = (
+    "tRUE",
+    "tRue",
+    "trUe",
+    "truE",
+    "TRue",
+    "fALSE",
+    "fAlse",
+    "falSE",
+    "FAlse",
+    "FALSe",
+)
+
+
+def _switch_yaml(path: tuple[str, ...], word: str) -> str:
+    indent = "".join(f"{'  ' * depth}{name}:\n" for depth, name in enumerate(path[:-1]))
+    return f"{indent}{'  ' * (len(path) - 1)}{path[-1]}: {word}\n"
+
+
+@pytest.mark.parametrize("path", FLAGS, ids=_dotted)
+def test_the_three_spellings_of_true_and_the_three_of_false_that_yaml_12_reads_are_accepted(
+    path: tuple[str, ...],
+) -> None:
+    """Pins what the documents say: not only `true` and `false`, also `True`, `TRUE`, `False` and
+    `FALSE`, which the YAML 1.2 core schema reads as booleans (a finding of the verifier)."""
+    for word in YAML_12_TRUE:
+        assert _read(_from_yaml(_switch_yaml(path, word)), path) is True
+    for word in YAML_12_FALSE:
+        assert _read(_from_yaml(_switch_yaml(path, word)), path) is False
+
+
+@pytest.mark.parametrize("path", FLAGS, ids=_dotted)
+@pytest.mark.parametrize("word", MIXED_CASE_WORDS)
+def test_a_word_of_true_or_false_in_any_other_letter_case_is_refused(
+    path: tuple[str, ...], word: str
+) -> None:
+    from yakiire.core.settings import SettingsError
+
+    with pytest.raises(SettingsError) as caught:
+        _from_yaml(_switch_yaml(path, word))
+    assert str(caught.value) == f"{_dotted(path)}: expected true or false, got text"
+
+
+# What the documents say about a switch. Each sentence is checked word for word, it has to name
+# all six accepted spellings above, and the old claim ("exactly `true` or `false`") has to be gone.
+SWITCH_CLAIMS: Final = (
+    (
+        "README.md",
+        "A switch must be a YAML 1.2 boolean: `true` or `false`, and also `True`, `TRUE`, "
+        "`False` and `FALSE`, which YAML 1.2 reads the same way. Any other spelling is refused "
+        'and not guessed at: `yes`, `on`, `"false"` and `tRUE` are errors.',
+    ),
+    (
+        "CHANGELOG.md",
+        "a switch that is a YAML 1.2 boolean (`true` or `false`, also `True`, `TRUE`, `False` "
+        "and `FALSE`; `yes`, `on` and every other spelling are refused)",
+    ),
+)
+OVERCLAIMS: Final = ("A switch must be exactly `true` or `false`", "is exactly `true` or `false`")
+
+
+@pytest.mark.parametrize(("document", "claim"), SWITCH_CLAIMS)
+def test_the_documents_name_every_spelling_of_a_switch_that_is_read(
+    document: str, claim: str
+) -> None:
+    text = " ".join((REPO_ROOT / document).read_text(encoding="utf-8").split())
+    assert claim in text
+    for word in (*YAML_12_TRUE, *YAML_12_FALSE):
+        assert f"`{word}`" in claim
+    for overclaim in OVERCLAIMS:
+        assert overclaim not in text
 
 
 SWITCH_VALUES: Final[st.SearchStrategy[object]] = st.recursive(

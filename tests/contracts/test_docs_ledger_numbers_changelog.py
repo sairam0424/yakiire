@@ -139,6 +139,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("`config.yaml` and [16] bytes of", len(SQLITE_HEADER)),
     prose("Strict YAML [1.2], at most", R_NAME),
     tie("at most [256] KiB, read", MAX_CONFIG_BYTES // KIB),
+    prose("a YAML [1.2] boolean (`true`", R_NAME),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
