@@ -21,9 +21,13 @@ changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the bra
 
 - no path under `tests/` or `.github/` is deleted or modified. A rename counts as the deletion of
   the old name (`--no-renames`), so a test cannot leave by changing its path; a file that is only
-  added is not a weakening. The allow-list of exceptions is visible: the L0 stubs that the plan
-  names are all under `src/` (the two lint files, the two security files, the registration in
-  `cli.py`), and none is under `tests/` or `.github/`, so the list is empty;
+  added is not a weakening. The allow-list of exceptions is visible: `ALLOWED`, the premise edits
+  that the owner approved for wave B1 (decisions OD1 and OD7, `owner_approved_edits.py`; on 10
+  December 2026 the owner answered `Owner-approved allow-list (Recommended)`). It excuses the
+  MODIFICATION of the tests it names and nothing else: a listed test that is deleted or renamed
+  away is still found, a file of `.github/` is never excused, an unlisted test is found as before.
+  Until wave B1 the list was empty, because the L0 stubs that the plan names are all under `src/`
+  (the two lint files, the two security files, the registration in `cli.py`);
 - the `[tool.*]` tables of `pyproject.toml` are those of the base (ruff, mypy, pytest and its
   markers, hatch), so no rule was loosened, no marker added to skip a test and no path ignored;
 - no file that overrides those tables was added or changed at the root (`pytest.ini`, `tox.ini`,
@@ -32,24 +36,34 @@ changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the bra
 
 The instrument is shown to see what it is meant to see in a throwaway repository: a modified test,
 a deleted test, a test renamed, a modified workflow, a changed `[tool.*]` table and an added
-`pytest.ini` are each found; a test added, a document changed and a dependency added are not. The
-same is shown on a repository shaped like this branch after `main` was merged into it: what `main`
-changed is not blamed, a test or a workflow changed after the merge is. The real checkout is
-skipped, with the reason printed, where git or the base is missing.
+`pytest.ini` are each found; a test added, a document changed and a dependency added are not. With
+an allow-list, a listed test that is modified is not found, and a listed test that is deleted or
+renamed away, a listed workflow and an unlisted test are. The same is shown on a repository shaped
+like this branch after `main` was merged into it: what `main` changed is not blamed, a test or a
+workflow changed after the merge is. The real checkout is skipped, with the reason printed, where
+git or the base is missing.
 """
 
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Container, Iterable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 import pytest
 
 from tests.contracts.diff_base import CANDIDATES, TAG, DiffBase, resolve_diff_base
 from tests.contracts.diff_base_repos import A_TEST, README, WORKFLOW, merged_branch
-from tests.contracts.guards_b import commit_all
+from tests.contracts.guards_b import commit_all, is_approved_test_edit
 from tests.contracts.need_base import need_base
+from tests.contracts.owner_approved_edits import (
+    DECISION_ID,
+    NEVER_ALLOWED_FILES,
+    NEVER_ALLOWED_PREFIXES,
+    TEST_EDITS,
+)
 from tests.support.paths import REPO_ROOT
 
 GUARDED: Final = ("tests", ".github")
@@ -65,9 +79,10 @@ OVERRIDES: Final = (
 )
 PYPROJECT: Final = "pyproject.toml"
 GIT_TIMEOUT_S: Final = 30
-# The allow-list of paths under the guarded folders that the build may delete or modify, each with
-# its reason. It is empty: the stubs the plan names are all under src/.
-ALLOWED: Final[dict[str, str]] = {}
+# The allow-list of paths under the guarded folders that the build may MODIFY (never delete), each
+# with its reason: the premise edits the owner approved for wave B1 (decisions OD1 and OD7), a
+# read-only mapping. It was empty until then: the stubs the plan names are all under src/.
+ALLOWED: Final[Mapping[str, str]] = TEST_EDITS
 
 type Change = tuple[str, str]  # (status letter, path)
 
@@ -110,6 +125,15 @@ def guarded_changes(repo: Path, base: str) -> list[Change]:
     parts = out.split("\0")
     pairs = zip(parts[0::2], parts[1::2], strict=False)
     return sorted((status, path) for status, path in pairs if status)
+
+
+def unapproved_changes(found: Iterable[Change], allowed: Container[str]) -> list[Change]:
+    """`found` less the modifications that the owner approved: a modified file under `tests/` that
+    `allowed` names. A deleted (or renamed away) file stays, whatever `allowed` says, and so does
+    every file under `.github/` and every test that `allowed` does not name."""
+    return [
+        (status, path) for status, path in found if not is_approved_test_edit(status, path, allowed)
+    ]
 
 
 def tool_tables_differ(repo: Path, base: str) -> bool:
@@ -232,6 +256,111 @@ def test_the_instrument_finds_a_file_that_overrides_the_tool_tables(repo: Path) 
     assert override_changes(repo, "base") == ["pytest.ini"]
 
 
+LISTED: Final = {"tests/test_a.py": "OD1: a premise edit"}
+ON_NO_LIST: Final = (
+    ".github/workflows/ci.yml",
+    "tests/support/paths.py",
+    "tests/fixtures/sample.txt",
+    "tests/test_unlisted.py",
+    *sorted(NEVER_ALLOWED_FILES),
+)
+
+
+def unapproved(repo: Path, allowed: Mapping[str, str] = LISTED) -> list[Change]:
+    """What IC-20 finds in `repo` since `base` when the owner approved the edits of `allowed`."""
+    return unapproved_changes(guarded_changes(repo, "base"), allowed)
+
+
+def commit_with_tag(repo: Path, message: str) -> None:
+    git(repo, "add", ".")
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+    git(repo, "tag", "-f", "base")
+
+
+@pytest.fixture
+def repo_with_the_real_lists(tmp_path: Path) -> Path:
+    """A repository holding every test of the real list and some files that are on no list (a
+    workflow, a support module, a fixture, the helpers of the judge), tagged `base`."""
+    folder = tmp_path / "repo"
+    git(folder.parent, "init", "-q", str(folder))
+    for rel in (*TEST_EDITS, *ON_NO_LIST):
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text("x = 1\n", encoding="utf-8")
+    commit_with_tag(folder, "base")
+    return folder
+
+
+@pytest.mark.git
+def test_a_modified_test_that_the_owner_approved_is_not_a_weakening(repo: Path) -> None:
+    (repo / "tests" / "test_a.py").write_text("def test_a() -> None:\n    pass\n", encoding="utf-8")
+    assert unapproved(repo) == []
+    assert unapproved(repo, {}) == [("M", "tests/test_a.py")], "without the approval it is found"
+
+
+@pytest.mark.git
+def test_a_modified_test_that_is_not_on_the_list_is_found_beside_one_that_is(repo: Path) -> None:
+    (repo / "tests" / "test_b.py").write_text("def test_b() -> None:\n    assert True\n")
+    commit_with_tag(repo, "a second test")
+    for name in ("test_a.py", "test_b.py"):
+        (repo / "tests" / name).write_text("def test_x() -> None:\n    pass\n", encoding="utf-8")
+    assert unapproved(repo) == [("M", "tests/test_b.py")]
+
+
+@pytest.mark.git
+def test_a_test_that_the_owner_approved_is_found_when_it_was_deleted(repo: Path) -> None:
+    (repo / "tests" / "test_a.py").unlink()
+    assert unapproved(repo) == [("D", "tests/test_a.py")]
+
+
+@pytest.mark.git
+def test_a_test_that_the_owner_approved_is_found_when_it_left_under_another_name(
+    repo: Path,
+) -> None:
+    git(repo, "mv", "tests/test_a.py", "tests/test_b.py")
+    allowed = {"tests/test_a.py": "OD1: x", "tests/test_b.py": "OD1: y"}
+    assert unapproved(repo, allowed) == [("D", "tests/test_a.py")]
+
+
+@pytest.mark.git
+def test_a_workflow_is_found_even_when_the_allow_list_names_it(repo: Path) -> None:
+    (repo / ".github" / "workflows" / "ci.yml").write_text("name: other\n", encoding="utf-8")
+    allowed = {".github/workflows/ci.yml": "OD1: a workflow must never be listed"}
+    assert unapproved(repo, allowed) == [("M", ".github/workflows/ci.yml")]
+
+
+@pytest.mark.git
+def test_every_test_of_the_real_list_may_be_modified_and_none_may_be_deleted(
+    repo_with_the_real_lists: Path,
+) -> None:
+    repo = repo_with_the_real_lists
+    for name in TEST_EDITS:
+        (repo / name).write_text("x = 2\n", encoding="utf-8")
+    assert unapproved(repo, TEST_EDITS) == []
+    for name in TEST_EDITS:
+        (repo / name).unlink()
+    assert unapproved(repo, TEST_EDITS) == sorted(("D", name) for name in TEST_EDITS)
+
+
+@pytest.mark.git
+def test_a_file_that_is_on_no_list_is_still_found_beside_the_real_list(
+    repo_with_the_real_lists: Path,
+) -> None:
+    repo = repo_with_the_real_lists
+    for name in ON_NO_LIST:
+        (repo / name).write_text("x = 3\n", encoding="utf-8")
+    assert unapproved(repo, TEST_EDITS) == sorted(("M", name) for name in ON_NO_LIST)
+
+
 # --- the real checkout ----------------------------------------------------------------------------
 
 
@@ -241,16 +370,28 @@ def base() -> DiffBase:
 
 
 def test_no_test_and_no_workflow_was_deleted_or_modified(base: DiffBase) -> None:
-    found = [
-        (status, path)
-        for status, path in guarded_changes(REPO_ROOT, base.sha)
-        if path not in ALLOWED
-    ]
+    found = unapproved_changes(guarded_changes(REPO_ROOT, base.sha), ALLOWED)
     assert found == [], f"IC-20: the judge was touched since the diff base {base.label}"
 
 
-def test_the_allow_list_is_empty_because_the_stubs_of_the_plan_are_all_under_src() -> None:
-    assert ALLOWED == {}
+def test_the_allow_list_is_exactly_the_edits_the_owner_approved() -> None:
+    assert ALLOWED == TEST_EDITS
+    assert isinstance(ALLOWED, MappingProxyType), (
+        "read-only: the guard cannot be widened at run time"
+    )
+
+
+def test_every_reason_of_the_allow_list_begins_with_a_decision_id() -> None:
+    assert ALLOWED
+    assert [path for path, reason in ALLOWED.items() if DECISION_ID.search(reason) is None] == []
+
+
+def test_the_allow_list_names_no_workflow_fixture_support_module_or_judge_helper() -> None:
+    assert ALLOWED
+    for path in ALLOWED:
+        assert not path.startswith(NEVER_ALLOWED_PREFIXES), path
+        assert path not in NEVER_ALLOWED_FILES, path
+        assert path.startswith("tests/"), path
 
 
 def test_the_tool_tables_of_pyproject_are_those_of_the_base(base: DiffBase) -> None:

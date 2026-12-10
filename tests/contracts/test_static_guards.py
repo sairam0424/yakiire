@@ -24,8 +24,18 @@ and A2 and A4 allow that), against the tag only the five stubs the two lanes rep
 files of the docs wave. The protected files are not touched at all (not even by an added file
 under .github/): against `main` that is the list without the three files the base of the wave
 changed (pyproject.toml, uv.lock, .gitattributes), against the tag the whole list. pyproject.toml
-gained only the two requirement lines of A4. A checkout where no base resolves, or without git,
-skips these tests and prints why; the detectors and the resolution are run on throwaway repositories
+gained only the two requirement lines of A4.
+
+The owner's allow-list. Wave B1 must edit existing wave-A tests and scanner sources, which these
+guards refuse by design once wave A is on `main`. On 10 December 2026 the owner approved a closed
+list of those edits (decision OD7, `tests/contracts/owner_approved_edits.py`): a test of
+`TEST_EDITS` may be MODIFIED, and against `main` a source file of `SRC_EDITS` may be modified
+besides the A2 list. Nothing else is excused: a listed test that is deleted, renamed away or changed
+in type is still blamed, no workflow is ever excused, and a test or source file that is on no list
+is blamed as before.
+
+A checkout where no base resolves, or without git, skips these tests and prints why; the detectors
+and the resolution are run on throwaway repositories
 below `tmp_path` (one of them shaped like this branch after `main` was merged into it), so a guard
 that cannot see a changed test, or that blames `main` for its own change, fails here and not only
 on someone else's machine.
@@ -33,7 +43,9 @@ on someone else's machine.
 
 import os
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -60,6 +72,8 @@ from tests.contracts.guards_b import (
     commit_all,
     git,
     init_repo,
+    is_approved_test_edit,
+    is_unexpected,
     protected_changes,
     pyproject_problems,
     tag_here,
@@ -67,6 +81,7 @@ from tests.contracts.guards_b import (
     unexpected_changes,
 )
 from tests.contracts.need_base import need_base, need_main_base
+from tests.contracts.owner_approved_edits import NEVER_ALLOWED_FILES, SRC_EDITS, TEST_EDITS
 from tests.support.paths import REPO_ROOT
 
 # --- the detectors, on a repository made for the test -------------------------------------------
@@ -198,6 +213,201 @@ def test_a_deleted_doc_is_not_allowed_only_a_modified_one_is(tmp_path: Path) -> 
     assert unexpected(repo) == (("D", "README.md"),)
 
 
+def approved(
+    repo: Path, tests: Iterable[str] = (), src: Iterable[str] = ()
+) -> tuple[tuple[str, str], ...]:
+    """What the guard blames when the owner has approved the edits of `tests` (files under
+    tests/) and `src` (files outside the judge's folders), on top of the stubs and the docs."""
+    allowed = LANE_STUBS | DOC_FILES | frozenset(src)
+    found = unexpected_changes(repo, TAG, allowed, approved_tests=frozenset(tests))
+    return tuple((change.status, change.path) for change in found)
+
+
+def seed_two_tests(tmp_path: Path) -> Path:
+    repo = seed(tmp_path)
+    write(repo, "tests/test_b.py", "def test_b() -> None:\n    assert True\n")
+    commit_all(repo, "a second test")
+    git(repo, "tag", "-f", TAG)
+    return repo
+
+
+def test_a_modified_test_that_the_owner_approved_is_not_blamed(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    write(repo, "tests/test_a.py", "def test_a() -> None:\n    assert 1\n")
+    commit_all(repo, "a premise edit")
+    assert approved(repo, tests={"tests/test_a.py"}) == ()
+    assert approved(repo) == (("M", "tests/test_a.py"),), "without the approval it is blamed"
+
+
+def test_a_modified_test_that_is_not_on_the_approved_list_is_blamed_beside_one_that_is(
+    tmp_path: Path,
+) -> None:
+    repo = seed_two_tests(tmp_path)
+    write(repo, "tests/test_a.py", "def test_a() -> None:\n    assert 1\n")
+    write(repo, "tests/test_b.py", "def test_b() -> None:\n    assert 1\n")
+    commit_all(repo, "two edits, one approved")
+    assert approved(repo, tests={"tests/test_a.py"}) == (("M", "tests/test_b.py"),)
+
+
+def test_a_test_that_the_owner_approved_is_blamed_when_it_was_deleted(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    git(repo, "rm", "-q", "tests/test_a.py")
+    commit_all(repo, "drop")
+    assert approved(repo, tests={"tests/test_a.py"}) == (("D", "tests/test_a.py"),)
+
+
+def test_a_test_that_the_owner_approved_is_blamed_when_it_left_under_another_name(
+    tmp_path: Path,
+) -> None:
+    repo = seed(tmp_path)
+    git(repo, "mv", "tests/test_a.py", "tests/test_b.py")
+    commit_all(repo, "move")
+    assert approved(repo, tests={"tests/test_a.py", "tests/test_b.py"}) == (
+        ("D", "tests/test_a.py"),
+    )
+
+
+def test_a_test_that_the_owner_approved_is_blamed_when_it_became_a_link(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    (repo / "tests/test_a.py").unlink()
+    os.symlink("../README.md", repo / "tests/test_a.py")
+    commit_all(repo, "link")
+    assert approved(repo, tests={"tests/test_a.py"}) == (("T", "tests/test_a.py"),)
+
+
+def test_a_workflow_is_blamed_even_when_the_approved_list_names_it(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    write(repo, ".github/workflows/ci.yml", "name: other\n")
+    commit_all(repo, "ci")
+    found = approved(repo, tests={".github/workflows/ci.yml"}, src={".github/workflows/ci.yml"})
+    assert found == (("M", ".github/workflows/ci.yml"),)
+
+
+def test_a_source_file_that_the_owner_approved_may_be_modified_and_another_is_blamed(
+    tmp_path: Path,
+) -> None:
+    repo = seed(tmp_path)
+    write(repo, "src/yakiire/other.py", "y = 2\n")
+    write(repo, "src/yakiire/core/redact.py", "x = 2\n")
+    commit_all(repo, "two source edits, one approved")
+    assert approved(repo, src={"src/yakiire/other.py"}) == (("M", "src/yakiire/core/redact.py"),)
+
+
+def test_a_source_file_that_the_owner_approved_is_blamed_when_it_was_deleted(
+    tmp_path: Path,
+) -> None:
+    repo = seed(tmp_path)
+    git(repo, "rm", "-q", "src/yakiire/other.py")
+    commit_all(repo, "drop")
+    assert approved(repo, src={"src/yakiire/other.py"}) == (("D", "src/yakiire/other.py"),)
+
+
+def test_an_approved_test_edit_does_not_allow_a_source_file_of_that_name(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    write(repo, "src/yakiire/other.py", "y = 2\n")
+    commit_all(repo, "edit src")
+    assert approved(repo, tests={"src/yakiire/other.py"}) == (("M", "src/yakiire/other.py"),)
+
+
+TESTS_LISTED: Final = frozenset({"tests/a.py"})
+
+
+@pytest.mark.parametrize(
+    ("status", "path", "approved", "is_approved"),
+    [
+        ("M", "tests/a.py", TESTS_LISTED, True),
+        ("M", "tests/b.py", TESTS_LISTED, False),
+        ("M", "tests/a.py", frozenset[str](), False),
+        ("D", "tests/a.py", TESTS_LISTED, False),
+        ("T", "tests/a.py", TESTS_LISTED, False),
+        ("A", "tests/a.py", TESTS_LISTED, False),
+        ("M", ".github/a.yml", frozenset({".github/a.yml"}), False),
+        ("M", "src/a.py", frozenset({"src/a.py"}), False),
+        ("M", "tests", frozenset({"tests"}), False),
+    ],
+)
+def test_only_a_modified_file_under_tests_that_the_owner_listed_is_an_approved_edit(
+    status: str, path: str, approved: frozenset[str], is_approved: bool
+) -> None:
+    assert is_approved_test_edit(status, path, approved) is is_approved
+
+
+@pytest.mark.parametrize(
+    ("change", "allowed", "approved", "is_blamed"),
+    [
+        (Change("M", "src/a.py"), frozenset({"src/a.py"}), frozenset[str](), False),
+        (Change("M", "src/b.py"), frozenset({"src/a.py"}), frozenset[str](), True),
+        (Change("D", "src/a.py"), frozenset({"src/a.py"}), frozenset[str](), True),
+        (Change("T", "src/a.py"), frozenset({"src/a.py"}), frozenset[str](), True),
+        (Change("M", "src/a.py"), frozenset[str](), TESTS_LISTED | {"src/a.py"}, True),
+        (Change("M", "tests/a.py"), frozenset({"tests/a.py"}), frozenset[str](), True),
+        (Change("M", "tests/a.py"), frozenset[str](), TESTS_LISTED, False),
+        (Change("M", "tests/b.py"), frozenset[str](), TESTS_LISTED, True),
+        (Change("D", "tests/a.py"), frozenset[str](), TESTS_LISTED, True),
+        (Change("M", ".github/a.yml"), frozenset({".github/a.yml"}), TESTS_LISTED, True),
+        (Change("M", ".github/a.yml"), frozenset[str](), frozenset({".github/a.yml"}), True),
+        (Change("M", "README.md"), frozenset({"README.md"}), frozenset[str](), False),
+    ],
+)
+def test_a_change_is_blamed_unless_the_right_list_excuses_it_as_a_modification(
+    change: Change, allowed: frozenset[str], approved: frozenset[str], is_blamed: bool
+) -> None:
+    assert is_unexpected(change, allowed, approved) is is_blamed
+
+
+ON_NO_LIST: Final = (
+    ".github/workflows/ci.yml",
+    "tests/support/paths.py",
+    "tests/fixtures/sample.txt",
+    "tests/test_unlisted.py",
+    "src/yakiire/unlisted.py",
+    *sorted(NEVER_ALLOWED_FILES),
+)
+
+
+def seed_with_the_approved_lists(tmp_path: Path) -> Path:
+    """A repository holding every file of the two real lists and some that are on none of them
+    (a workflow, a support module, a fixture, the helpers of the judge), tagged `wave-a-base`."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    for name in (*TEST_EDITS, *SRC_EDITS, *ON_NO_LIST):
+        write(repo, name, "x = 1\n")
+    commit_all(repo, "base")
+    tag_here(repo, TAG)
+    return repo
+
+
+def test_every_file_of_the_two_real_lists_may_be_modified_and_none_may_be_deleted(
+    tmp_path: Path,
+) -> None:
+    repo = seed_with_the_approved_lists(tmp_path)
+    for name in (*TEST_EDITS, *SRC_EDITS):
+        write(repo, name, "x = 2\n")
+    commit_all(repo, "edit them all")
+    allowed = A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
+    assert unexpected_changes(repo, TAG, allowed, TEST_EDITS) == ()
+    for name in (*TEST_EDITS, *SRC_EDITS):
+        git(repo, "rm", "-q", name)
+    commit_all(repo, "delete them all")
+    gone = unexpected_changes(repo, TAG, allowed, TEST_EDITS)
+    assert {(change.status, change.path) for change in gone} == {
+        ("D", name) for name in (*TEST_EDITS, *SRC_EDITS)
+    }
+
+
+def test_a_file_that_is_on_no_list_is_still_blamed_beside_the_two_real_lists(
+    tmp_path: Path,
+) -> None:
+    repo = seed_with_the_approved_lists(tmp_path)
+    for name in ON_NO_LIST:
+        write(repo, name, "x = 3\n")
+    commit_all(repo, "edit what no list names")
+    allowed = A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
+    found = unexpected_changes(repo, TAG, allowed, TEST_EDITS)
+    assert {change.path for change in found} == set(ON_NO_LIST)
+    assert {change.status for change in found} == {"M"}
+
+
 def test_a_change_is_measured_from_the_base_not_from_the_last_commit(tmp_path: Path) -> None:
     repo = seed(tmp_path)
     write(repo, "tests/test_a.py", "def test_a() -> None:\n    assert 1\n")
@@ -284,6 +494,9 @@ def test_the_allowed_lists_are_the_ones_of_the_plan() -> None:
         "src/yakiire/security/cli.py",
     } == LANE_STUBS
     assert {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"} == EXPECTED_DEPENDENCIES_ADDED
+    # The owner's allow-list (OD7) is added to the plan's list against main, and to nothing else.
+    assert allowed_modifications(DiffBase(MAIN, SOME_SHA)) == A2_ALLOWED_VS_MAIN | set(SRC_EDITS)
+    assert set(SRC_EDITS).isdisjoint(A2_ALLOWED_VS_MAIN | LANE_STUBS | DOC_FILES)
 
 
 def test_a_pyproject_with_the_two_requirement_lines_and_nothing_else_is_fine(
@@ -385,8 +598,15 @@ def test_changes_are_listed_with_their_status_in_path_order(tmp_path: Path) -> N
 
 def allowed_modifications(base: DiffBase) -> frozenset[str]:
     """The files besides the judge's folders that may be modified since `base`: the A2 list of the
-    plan against main, the five lane stubs and the four docs against the tag."""
-    return A2_ALLOWED_VS_MAIN if base.is_main else LANE_STUBS | DOC_FILES
+    plan and the source files the owner approved (SRC_EDITS, decision OD7) against main, the five
+    lane stubs and the four docs against the tag."""
+    return (A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)) if base.is_main else LANE_STUBS | DOC_FILES
+
+
+def unexpected_since(repo: Path, base: DiffBase) -> tuple[Change, ...]:
+    """The changes the guard blames since `base`: those that are on none of the allowed lists. A
+    test is excused only when the owner approved its modification (TEST_EDITS, decision OD7)."""
+    return unexpected_changes(repo, base.sha, allowed_modifications(base), TEST_EDITS)
 
 
 def protected_paths(base: DiffBase) -> tuple[str, ...]:
@@ -399,7 +619,7 @@ def test_no_test_or_workflow_file_was_deleted_or_modified_since_the_base() -> No
     base = need_base(REPO_ROOT)
     found = [
         change
-        for change in unexpected_changes(REPO_ROOT, base.sha, allowed_modifications(base))
+        for change in unexpected_since(REPO_ROOT, base)
         if change.path.startswith(("tests/", ".github/"))
     ]
     assert found == [], f"A2: the judge was touched since the diff base {base.label}"
@@ -407,7 +627,7 @@ def test_no_test_or_workflow_file_was_deleted_or_modified_since_the_base() -> No
 
 def test_only_the_allowed_files_were_modified_since_the_base() -> None:
     base = need_base(REPO_ROOT)
-    found = unexpected_changes(REPO_ROOT, base.sha, allowed_modifications(base))
+    found = unexpected_since(REPO_ROOT, base)
     assert found == (), f"A2: modified since the diff base {base.label}"
 
 
@@ -424,7 +644,7 @@ def test_pyproject_is_what_the_base_has_but_for_the_two_requirement_lines() -> N
 
 def test_the_a2_list_of_the_plan_holds_against_main() -> None:
     base = need_main_base(REPO_ROOT)
-    assert unexpected_changes(REPO_ROOT, base.sha, A2_ALLOWED_VS_MAIN) == ()
+    assert unexpected_since(REPO_ROOT, base) == ()
 
 
 def test_the_protected_files_are_untouched_since_main() -> None:
@@ -447,8 +667,7 @@ def base_of(repo: Path) -> DiffBase:
 
 
 def blamed(repo: Path) -> tuple[tuple[str, str], ...]:
-    base = base_of(repo)
-    found = unexpected_changes(repo, base.sha, allowed_modifications(base))
+    found = unexpected_since(repo, base_of(repo))
     return tuple((change.status, change.path) for change in found)
 
 
@@ -533,7 +752,7 @@ def test_the_lists_that_hold_against_the_tag_are_the_strict_ones() -> None:
 def test_the_lists_that_hold_against_main_are_those_of_the_plan() -> None:
     for source in (ORIGIN_MAIN, MAIN):
         from_main = DiffBase(source, SOME_SHA)
-        assert allowed_modifications(from_main) == A2_ALLOWED_VS_MAIN
+        assert allowed_modifications(from_main) == A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
         assert protected_paths(from_main) == PROTECTED_VS_MAIN
 
 

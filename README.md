@@ -14,6 +14,7 @@ yakiire has not been published; install it from a clone of this repository. The 
 uv tool install .
 yakiire unused
 yakiire top --all
+
 ```
 
 That gives you three commands: `yakiire`, its short alias `yk`, and `yakiire-hook` (used only by the experimental collector below). `python -m yakiire` works too. If `yakiire` is not found afterwards, run `uv tool update-shell` and open a new terminal. To upgrade after pulling changes run `uv tool install --reinstall .`; to remove it run `uv tool uninstall yakiire`.

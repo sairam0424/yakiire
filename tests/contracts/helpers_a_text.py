@@ -171,9 +171,26 @@ def write_hostile_skills(parent: Path, position: str) -> HostileTree:
 
 def write_hostile_plugin(parent: Path) -> Path:
     """A plugin root whose own name, manifest name and description, and skill folders (a clean
-    one and one for each piece) hold the hostile pieces; returns the root."""
+    one and one for each piece) hold the hostile pieces; returns the root.
+
+    A file system takes at most 255 BYTES in one name (Linux: NAME_MAX; a Mac counts characters
+    and takes more), so no name here holds every piece. The root name is `plug-` and the leading
+    pieces that fit whole in 240 bytes (a piece is never cut). The pieces left out are the name
+    of the folder `more-...` that holds the root, so the path of the root, which is all that
+    `lint check` prints in its note for a plugin that `claude` cannot validate, still shows
+    every piece. The manifest name and description and the skill folders hold every piece."""
     piece_text = "".join(piece.text for piece in HOSTILE)
-    root = parent / f"plug-{piece_text}"
+    max_root_name_bytes: Final = 240
+    root_name = "plug-"
+    fitted = 0
+    for piece in HOSTILE:
+        if len(f"{root_name}{piece.text}".encode()) > max_root_name_bytes:
+            break
+        root_name = f"{root_name}{piece.text}"
+        fitted += 1
+    left_out = "".join(piece.text for piece in HOSTILE[fitted:])
+    holder = parent / f"more-{left_out}" if left_out else parent
+    root = holder / root_name
     manifest = json.dumps(
         {"name": f"p-{piece_text}", "version": "0.1.0", "description": piece_text}
     )
