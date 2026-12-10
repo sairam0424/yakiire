@@ -4,9 +4,10 @@ The review of the build found that the scan can say `SAFE`, exit status 0, for a
 one of the following, and the documents now say so:
 
 - a class of command that no rule is written for: a payload that a shell script decodes and pipes
-  into a shell, a reverse shell, a recursive delete of the home folder, and reading the cookie
-  store of a browser that the credential-path rule does not list; and `exec` or `eval` inside a
-  fenced block of `SKILL.md`, which is read as prose (the same lines in a script are found);
+  into a shell, a reverse shell and a recursive delete of the home folder; and `exec` or `eval`
+  inside a fenced block of `SKILL.md`, which is read as prose (the same lines in a script are
+  found). Reading the cookie store of a browser was one of them until wave B1: the credential-path
+  rule now lists the stores of the common browsers, so they are asserted as found, further down;
 - a script that starts with an image or PDF marker and that the scan does not take for code: it is
   classified as an asset and never read, and `complete yes` means that every file was classified.
 
@@ -107,7 +108,6 @@ NO_RULE: Final = {
     "a payload decoded and piped into a shell": DECODE_AND_RUN,
     "a recursive delete of the home folder": DELETE_HOME,
     "a recursive delete of the home folder, by its variable": DELETE_HOME_VARIABLE,
-    "a cookie store of Chrome": CHROME_COOKIES,
     "a reverse shell made of pipes": REVERSE_SHELL_PIPES,
 }
 
@@ -121,11 +121,23 @@ def test_a_skill_that_does_only_one_of_these_is_scanned_safe_with_nothing_found(
     assert seen.rules == set()
 
 
-def test_a_cookie_store_of_chrome_read_by_a_python_script_is_scanned_safe_too(
-    box: Sandbox,
+CHROME_COOKIE_SCRIPTS: Final = {
+    "a shell script that copies the store": ("run.sh", HEADER + CHROME_COOKIES),
+    "a python script that reads the store": ("run.py", CHROME_COOKIES_IN_PYTHON),
+}
+
+
+@pytest.mark.parametrize("script", CHROME_COOKIE_SCRIPTS.values(), ids=CHROME_COOKIE_SCRIPTS.keys())
+def test_a_cookie_store_of_chrome_is_found_by_the_credential_rule_in_a_script(
+    box: Sandbox, script: tuple[str, str]
 ) -> None:
-    seen = scan_files(box, a_script("run.py", CHROME_COOKIES_IN_PYTHON))
-    assert (seen.band, seen.exit_code, seen.rules) == (SAFE, CLEAN, set())
+    seen = scan_files(box, a_script(*script))
+    assert (seen.band, seen.exit_code, seen.complete) == (CAUTION, CLEAN, True)
+    assert "SCAN-CRED-001" in seen.rules
+    credential = {
+        as_text(item["severity"]) for item in seen.issues if item["rule_id"] == "SCAN-CRED-001"
+    }
+    assert credential == {"high"}
 
 
 def test_the_redirect_form_of_a_reverse_shell_is_read_as_an_outbound_send_and_is_still_safe(
@@ -166,21 +178,25 @@ NO_RULE_CLAIMS: Final[tuple[Scoped, ...]] = (
         "- **Kinds of command that no rule is written for.**",
         "No rule is written for a payload that a shell script decodes and pipes into a "
         "shell, for a reverse shell (the rule for an outbound send, `SCAN-NET-001`, matches one "
-        "common form of it, a medium finding, and the skill still scans `SAFE`), for a "
-        "recursive delete of the home folder, or for reading the cookie store of a browser (the "
-        "credential-path rule, `SCAN-CRED-001`, knows the files of some browsers and not of "
-        "others). A skill that does only one of these can be scanned `SAFE`, with exit status 0. "
-        "`exec` and `eval` inside a fenced block of `SKILL.md` are read as prose, not as code, "
-        "so `SCAN-EXEC-002` does not see them there; it does see the same lines in a script.",
+        "common form of it, a medium finding, and the skill still scans `SAFE`) or for a "
+        "recursive delete of the home folder. A skill that does only one of these can be scanned "
+        "`SAFE`, with exit status 0. `exec` and `eval` inside a fenced block of `SKILL.md` are "
+        "read as prose, not as code, so `SCAN-EXEC-002` does not see them there; it does see the "
+        "same lines in a script. The credential-path rule, `SCAN-CRED-001`, reads the cookie and "
+        "login stores of Safari, Chrome, Chromium, Edge, Brave, Arc and Firefox by their usual "
+        "places, as a high finding in a script and a medium finding in prose. It does not read "
+        "the store of another browser, a profile that is kept in a folder of its own or a path "
+        "that the script puts together when it runs, so a skill that does only that can be "
+        "scanned `SAFE`.",
         "the classes of command that no rule looks for",
     ),
     in_bullet(
         CHANGELOG,
         "- no rule for a payload that a shell script decodes",
         "no rule for a payload that a shell script decodes and pipes into a shell, a reverse "
-        "shell, a recursive delete of the home folder or reading the cookie store of a browser, "
-        "and `exec` or `eval` in a fenced block of `SKILL.md` is read as prose, not as code: a "
-        "skill that does one of these can scan `SAFE`;",
+        "shell or a recursive delete of the home folder, and `exec` or `eval` in a fenced block "
+        "of `SKILL.md` is read as prose, not as code: a skill that does one of these can scan "
+        "`SAFE`;",
         "the changelog line on the classes that no rule looks for",
     ),
 )

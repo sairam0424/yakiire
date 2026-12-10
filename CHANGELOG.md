@@ -42,7 +42,7 @@ Listed in [SECURITY.md](SECURITY.md) (section "Known limits"); the README's sect
 
 Found by a review of the scanner and listed in SECURITY.md (sections "What the scanner cannot see" and "The caps, and what happens at one"):
 
-- no rule for a payload that a shell script decodes and pipes into a shell, a reverse shell, a recursive delete of the home folder or reading the cookie store of a browser, and `exec` or `eval` in a fenced block of `SKILL.md` is read as prose, not as code: a skill that does one of these can scan `SAFE`;
+- no rule for a payload that a shell script decodes and pipes into a shell, a reverse shell or a recursive delete of the home folder, and `exec` or `eval` in a fenced block of `SKILL.md` is read as prose, not as code: a skill that does one of these can scan `SAFE`;
 - a file that starts with an image or PDF marker is classified as an asset and never read, also when `SKILL.md` tells the agent to run it: `complete yes` means that every file was classified, not that every byte was read;
 - a file is read as code only by its name (one of 15 extensions), an execute bit or a `#!` line: a Python file named `.pyw` or `.txt` gets none of the rules for code;
 - a file of nothing but blank lines costs about 10 seconds of CPU for each MiB, so one of 8 MiB uses the 60 seconds and ends the scan as incomplete;

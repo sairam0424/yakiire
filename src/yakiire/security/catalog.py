@@ -195,9 +195,12 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         category="exfiltration",
         method="regex",
         detection=(
-            "The path of a credential store: .ssh, .aws, .gnupg, keychains, browser data, agent "
-            "credential and settings files. High in code, medium in prose; a .env file counts "
-            "only in code."
+            "The path of a credential store: .ssh, .aws, .gnupg, keychains, agent credential and "
+            "settings files, and the cookie and login stores of Safari, Chrome, Chromium, Edge, "
+            "Brave, Arc and Firefox (Cookies.binarycookies, Network/Cookies, Login Data, "
+            "Cookies.sqlite, logins.json, key4.db, User Data/Local State, and the profile folders "
+            "under Application Support and .config). High in code, medium in prose; a .env file "
+            "counts only in code."
         ),
         basis=("F:skill-security-prior-art-33", "F:skill-security-prior-art-9"),
         patterns=("CRED_001", "CRED_ENVFILE", "CRED_001_BROWSER"),

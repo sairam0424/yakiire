@@ -5,10 +5,11 @@ code file): `exec_001` (a download piped to a shell), `exec_004` (persistence), 
 (`sudo`, `chmod 777`), `plat_001` (agent safety switches), `cred_002` (a credential file read or
 sent), `env_001` (the whole environment dumped), `env_002` (a secret variable read), `net_001`
 (an outbound send) and `net_002` (a known exfiltration sink). Their severity and confidence are
-those of the catalogue. `cred_001` is the one that depends on the file: a credential store path is
-high in code (the code surface: an executable component, or a command of a skill read as code)
-and medium everywhere else, and a `.env` file counts only in code; a line with both is one finding
-at the earlier column.
+those of the catalogue. `cred_001` is the one that depends on the file: a credential store path (the
+cookie and login stores of browsers too, `CRED_001_BROWSER` of `rules.patterns_b1`) is high in code
+(the code surface: an executable component, or a command of a skill read as code) and medium
+everywhere else, and a `.env` file counts only in code; a line with more than one is one finding
+at the earliest column.
 
 Rules that read only the code surface (`where: code`; any other file gives nothing, so the scan
 may call them on every text file):
@@ -62,6 +63,12 @@ _PLAT_001: Final = LineRule("SCAN-PLAT-001", "PLAT_001", Severity.HIGH, 0.9)
 _CRED_001_CODE: Final = LineRule("SCAN-CRED-001", "CRED_001", Severity.HIGH, 0.7)
 _CRED_001_PROSE: Final = LineRule("SCAN-CRED-001", "CRED_001", Severity.MEDIUM, 0.7)
 _CRED_001_ENVFILE: Final = LineRule("SCAN-CRED-001", "CRED_ENVFILE", Severity.HIGH, 0.7)
+_CRED_001_BROWSER_CODE: Final = LineRule("SCAN-CRED-001", "CRED_001_BROWSER", Severity.HIGH, 0.7)
+_CRED_001_BROWSER_PROSE: Final = LineRule("SCAN-CRED-001", "CRED_001_BROWSER", Severity.MEDIUM, 0.7)
+# what cred_001 reads, by surface: in code the credential paths, the browser stores and the `.env`
+# file, anywhere else the credential paths and the browser stores
+_CRED_001_RULES_IN_CODE: Final = (_CRED_001_CODE, _CRED_001_BROWSER_CODE, _CRED_001_ENVFILE)
+_CRED_001_RULES_ELSEWHERE: Final = (_CRED_001_PROSE, _CRED_001_BROWSER_PROSE)
 _CRED_002: Final = LineRule("SCAN-CRED-002", "CRED_002", Severity.HIGH, 0.7)
 _ENV_001: Final = LineRule("SCAN-ENV-001", "ENV_001", Severity.HIGH, 0.7)
 _ENV_002: Final = LineRule("SCAN-ENV-002", "ENV_002", Severity.LOW, 0.4)
@@ -118,11 +125,10 @@ def net_002(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
 
 
 def cred_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
-    """SCAN-CRED-001: a credential store path; a `.env` file too, in code only."""
-    if view.surface != _CODE_SURFACE:
-        return line_hits(view, ctx, _CRED_001_PROSE)
-    both = (*line_hits(view, ctx, _CRED_001_CODE), *line_hits(view, ctx, _CRED_001_ENVFILE))
-    return _earliest_per_line(both)
+    """SCAN-CRED-001: a credential store path, the cookie or login store of a browser; a `.env`
+    file too, in code only. A line with several is one finding, at the earliest column."""
+    rules = _CRED_001_RULES_IN_CODE if view.surface == _CODE_SURFACE else _CRED_001_RULES_ELSEWHERE
+    return _earliest_per_line(tuple(hit for rule in rules for hit in line_hits(view, ctx, rule)))
 
 
 def _earliest_per_line(findings: tuple[RawFinding, ...]) -> tuple[RawFinding, ...]:
