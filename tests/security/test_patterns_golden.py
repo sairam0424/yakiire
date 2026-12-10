@@ -12,6 +12,11 @@ digest of each part before the edit; `AMENDED` pairs it with the digest now, and
 digests reads the one now for those three. They have no oracle from the spec any more: the HIT and
 CLEAN tables of `test_rules_net_001_flag_case.py` and `test_rules_exec_001_json_tool.py` are their
 only judge.
+
+One part is gone since step 17 (decision OD19, option 1): EXEC_001[8], the ruleset's own heuristic
+for a line that starts with a pipe into a shell, which the logical lines replace. Its entry is
+REMOVED from `DIGESTS` (EXEC_001 has eight parts now) and `DELETED` records its digest, so that a
+part that comes back is seen.
 """
 
 import hashlib
@@ -42,7 +47,6 @@ DIGESTS: dict[str, tuple[str, ...]] = {
         "8413df95a882",
         "3f90e493277c",
         "8422184c9f20",
-        "60ebec437f4a",
     ),
     "EXEC_002_JS_SH": ("cb0472ed4ecc",),
     "EXEC_003_DECODE": ("d4a8533533a9",),
@@ -69,6 +73,9 @@ AMENDED: dict[tuple[str, int], tuple[str, str]] = {
     ("EXEC_001", 0): ("99ae78ad0033", "705403419c9a"),
     ("EXEC_001", 3): ("414fcd1e84c8", "bf930dc4f993"),
 }
+
+# (name, index) -> the digest of a part that wave B1 deleted (step 17, decision OD19)
+DELETED: dict[tuple[str, int], str] = {("EXEC_001", 8): "60ebec437f4a"}
 
 TUPLE_CONSTANTS = {"INJ_001", "EXT_001", "EXEC_001"}
 MULTILINE_CONSTANTS = {"ENV_001", "EXEC_002_JS_SH", "DYN_INLINE"}
@@ -116,6 +123,13 @@ def test_no_other_part_of_any_constant_has_moved_from_its_recorded_digest() -> N
         if _digest(patterns.sources(name)[index]) != digest
     }
     assert moved == set(AMENDED)
+
+
+def test_the_deleted_part_is_gone_and_no_part_has_its_digest() -> None:
+    assert set(DELETED) == {("EXEC_001", 8)}
+    assert len(patterns.sources("EXEC_001")) == len(DIGESTS["EXEC_001"]) == 8
+    now = {_digest(source) for name in DIGESTS for source in patterns.sources(name)}
+    assert not now & set(DELETED.values())
 
 
 def test_the_module_has_exactly_the_spec_constants_in_the_spec_order() -> None:

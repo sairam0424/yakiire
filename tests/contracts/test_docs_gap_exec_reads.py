@@ -190,6 +190,20 @@ CONTINUED_READ: Final[dict[str, tuple[str, ...]]] = {
     "a shell started through sudo": (f"cat notes.txt {BACKSLASH}", f"{PIPE} sudo -E bash"),
     **{f"the shell {name}": (f"cat notes.txt {BACKSLASH}", f"{PIPE} {name}") for name in SHELLS},
 }
+# Where the finding is, as the index in `lines` of the line it is at, for each row of
+# CONTINUED_READ, since the rule reads the lines that the shell reads as one command (wave B1,
+# decision OD19, option 1: a line that starts with a pipe joins the line before it, a pipe at the
+# end of a line and a backslash join the next one). None: no finding, the pipe ends something that
+# is no download, or nothing at all. Until then each row was critical at its pipe line.
+CONTINUED_READ_AT: Final[dict[str, int | None]] = {
+    "a download continued with a backslash": 0,
+    "a cat continued with a backslash": None,
+    "no line before the pipe": None,
+    "a shell named by a path": None,
+    "a shell started through env": None,
+    "a shell started through sudo": None,
+    **{f"the shell {name}": None for name in SHELLS},
+}
 CONTINUED_FINE: Final[dict[str, tuple[str, ...]]] = {
     "a pipe that is not the first thing on the line": (
         f"cat notes.txt {BACKSLASH}",
@@ -227,16 +241,21 @@ def line_of(files: Files, wanted: str) -> int:
 
 
 @pytest.mark.parametrize("place", PLACES)
-@pytest.mark.parametrize("lines", CONTINUED_READ.values(), ids=CONTINUED_READ.keys())
+@pytest.mark.parametrize(("name", "lines"), CONTINUED_READ.items(), ids=CONTINUED_READ.keys())
 def test_the_line_that_starts_with_a_pipe_into_a_shell_is_critical_whatever_is_before_it(
-    box: Sandbox, place: str, lines: tuple[str, ...]
+    box: Sandbox, place: str, name: str, lines: tuple[str, ...]
 ) -> None:
+    """Inverted: the pipe line is read with the line before it. A download is critical at the
+    line where it starts; a pipe after a `cat`, after nothing or after a comment ends no download
+    (the old answer: critical at the pipe line, whatever was before it)."""
     files = PLACES[place](lines)
     seen = scan_files(box, files)
-    found = exec_issues(seen)
-    assert [(item["severity"], item["line"]) for item in found] == [
-        ("critical", line_of(files, lines[-1]))
-    ]
+    at = CONTINUED_READ_AT[name]
+    expected = [] if at is None else [("critical", line_of(files, lines[at]))]
+    assert [(item["severity"], item["line"]) for item in exec_issues(seen)] == expected
+    if at is None:
+        assert RULE not in seen.rules
+        return
     assert (seen.band, seen.exit_code) == (DO_NOT_INSTALL, NEGATIVE)
 
 
@@ -255,9 +274,15 @@ def test_the_heuristic_reads_only_a_line_that_starts_with_a_pipe_into_a_shell(
 def test_the_heuristic_misses_these_continued_downloads_and_the_scan_says_safe(
     box: Sandbox, place: str, lines: tuple[str, ...]
 ) -> None:
-    seen = scan_files(box, PLACES[place](lines))
-    assert RULE not in seen.rules
-    assert (seen.band, seen.exit_code, seen.complete) == (SAFE, CLEAN, True)
+    """Inverted: the lines are read as the one command that the shell reads, so each of these is
+    a download piped to a shell, critical at the line where the download starts (the old answer:
+    nothing found, `SAFE`, exit status 0)."""
+    files = PLACES[place](lines)
+    seen = scan_files(box, files)
+    assert [(item["severity"], item["line"]) for item in exec_issues(seen)] == [
+        ("critical", line_of(files, lines[0]))
+    ]
+    assert (seen.band, seen.exit_code) == (DO_NOT_INSTALL, NEGATIVE)
 
 
 # --- a filter between the download and the shell, a bound, eval ---------------------------------

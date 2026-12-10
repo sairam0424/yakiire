@@ -87,7 +87,6 @@ EXT_001: Final = (
 # in its canonical order scanned clean. Every piece is bounded or possessive: no nested unbounded
 # quantifier, so the cost of a line stays linear.
 _RUNNER: Final = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby|php)"
-_SHELL: Final = r"(?:ba|z|da|k)?sh"
 # the start of a command name: not the tail of a longer name (`mybash`, `my-sh`) and not a file
 # extension (`./install.sh "$(curl ...)"` hands a download to a script, it does not run it)
 _NAME_START: Final = r"(?<![\w.-])"
@@ -114,9 +113,9 @@ _NOT_JSON_TOOL: Final = r"(?!python[0-9.]*+\s+-m\s+json\.tool\s*(?:$|[;&)>#]|\x2
 # decision OD4); the rest are this ruleset's own (review finding SECURITY-1), in order: the pipe
 # with a path prefix, env or sudo options and a tee in between (also without the pretty-printer);
 # `sh -c "$(curl ...)"`; `source`, `.` and the interpreters on a process substitution; a PowerShell
-# downloader before the pipe; `iex (irm ...)`; and a line that opens with a pipe into a shell,
-# which is the last line of a download continued with a backslash (the line engine reads one
-# physical line at a time).
+# downloader before the pipe; and `iex (irm ...)`. A download that is continued over lines is read
+# as the one command the shell reads (`rules.logical`, wave B1, decision OD19), so no pattern
+# reads a line that starts with a pipe on its own.
 EXEC_001: Final = (
     (
         r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*(?:sudo\s+)?"
@@ -153,7 +152,6 @@ EXEC_001: Final = (
         r"[^\n|;&]{0,200}\|\s*+(?:iex|invoke-expression)\b"
     ),
     r"(?i)\b(?:iex|invoke-expression)\b[^\n]{0,120}\b(?:irm|invoke-restmethod)\b",
-    r"(?i)^[ \t]*+\|[ \t]*+" + _LAUNCHER + _PATH + _SHELL + r"\b[^|\n]*+$",
 )
 
 # compiled with re.M; [^\S\n] is whitespace without the line break

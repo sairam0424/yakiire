@@ -1,18 +1,26 @@
-"""A line that opens with a pipe into a shell is critical whatever the line before it is.
+"""A line that opens with a pipe into a shell is read with the line before it (decision OD19).
 
-SCAN-EXEC-001 reads one physical line at a time (the line engine stays as it is), so a download that
-is continued with a backslash before its pipe is seen only through its last line. EXEC_001[8] reads
-that last line alone: it starts with `|`, hands what follows to a shell (named by a path, or through
-`sudo` or `env`) and has no second pipe. It cannot look at the line before it. The cost, accepted
-when the rule was fixed (review finding SECURITY-1), is a false positive: a line that continues
-something that is not a download (`cat notes.txt \\` and then `| bash`) is critical as well.
+Until wave B1, SCAN-EXEC-001 read one physical line at a time, and EXEC_001[8] read a line that
+starts with `|`, hands what follows to a shell (named by a path, or through `sudo` or `env`) and
+has no second pipe, whatever the line before it was. The cost, accepted when the rule was fixed
+(review finding SECURITY-1), was a false positive: a line that continued something that is not a
+download (`cat notes.txt \\` and then `| bash`) was critical as well, and so was a pipe line with no
+line before it at all.
 
-This file pins that cost as a decision, not as an accident. If the rule ever learns to look at the
-line before, these tests have to change on purpose, and the change is a ruleset decision. The lines
-are built from parts at test time; none of them downloads anything. The first test reads the rule
-through the scanner, the second names the one pattern that carries the decision, the third pins the
-shape of the cost: it stops at a second pipe, at a name that only starts like a shell, and at a pipe
-that is not the first thing on the line.
+Step 17 of wave B1 (decision OD19, option 1) reads logical lines instead (`rules.logical`: a line
+that starts with a pipe joins the line before it) and deletes EXEC_001[8]. The shell grammar is
+the reason for each change below: a pipe is the end of a command that starts on the line before it,
+so a pipe line after something that is not a download is not a download piped to a shell, and a
+pipe line with no line before it, or one after a blank line or a comment, has no command to end
+(a leading pipe on its own line is a syntax error). The three tests that pinned the false positive
+are INVERTED, case for case: the same cases, the opposite answer (the old answer of each is in its
+docstring). The ruleset decision is recorded here and in the new table of
+`test_rules_logical_scan.py`, which holds the downloads that are read at the line where they
+start. The lines are built from parts at test time; none of them downloads anything. The first
+test reads the rule through the scanner, the second asks of each pipe line on its own whether any
+pattern of EXEC_001 reads it, the third pins the shape that stayed clean: it stops at a second
+pipe, at a name that only starts like a shell, and at a pipe that is not the first thing on the
+line.
 """
 
 from pathlib import Path
@@ -22,7 +30,7 @@ import pytest
 
 from tests.security.score_helpers import FRONTMATTER
 from tests.support.trees import FileSpec, write_tree
-from yakiire.security.models import Finding, ScanResult, Severity
+from yakiire.security.models import Finding, ScanResult
 from yakiire.security.rules.patterns import compiled
 from yakiire.security.scanner import scan_skill
 
@@ -32,10 +40,6 @@ BACKSLASH: Final = "\\"
 FENCE: Final = "`" * 3
 SKILL_MD: Final = "SKILL.md"
 SCRIPT: Final = "scripts/run.sh"
-PIPE_LINE_PATTERN: Final = 8  # the index of the pattern in EXEC_001
-# the frontmatter, then "# Demo", a blank line and the fence: the first command is the next line
-MARKDOWN_FIRST_COMMAND_LINE: Final = len(FRONTMATTER.splitlines()) + 4
-SCRIPT_FIRST_COMMAND_LINE: Final = 2  # below the shebang
 
 # lines that continue something that is not a download
 NOT_A_DOWNLOAD: Final[tuple[tuple[str, str], ...]] = (
@@ -96,37 +100,33 @@ def _scan(root: Path, commands: tuple[str, ...]) -> ScanResult:
 def test_known_false_positive_a_pipe_line_after_a_line_that_is_not_a_download_is_critical(
     name: str, before: str, pipe_line: str, tmp_path: Path
 ) -> None:
+    """Inverted: the pipe line joins the line before it, which is no download, so nothing is
+    critical (the old answer: one critical finding at the pipe line, in both places)."""
     result = _scan(tmp_path, (before, pipe_line))
-    markdown = _flagged(result, SKILL_MD)
-    script = _flagged(result, SCRIPT)
-    assert [(h.severity, h.line) for h in markdown] == [
-        (Severity.CRITICAL, MARKDOWN_FIRST_COMMAND_LINE + 1)
-    ], (before, pipe_line)
-    assert [(h.severity, h.line) for h in script] == [
-        (Severity.CRITICAL, SCRIPT_FIRST_COMMAND_LINE + 1)
-    ], (before, pipe_line)
+    assert _flagged(result, SKILL_MD) == [], (before, pipe_line)
+    assert _flagged(result, SCRIPT) == [], (before, pipe_line)
 
 
 @pytest.mark.parametrize("pipe_line", PIPE_LINES)
 def test_known_false_positive_a_pipe_line_with_no_line_before_it_is_critical(
     pipe_line: str, tmp_path: Path
 ) -> None:
+    """Inverted: a pipe with no command before it ends nothing, so nothing is critical (the old
+    answer: one critical finding at the pipe line, in both places)."""
     result = _scan(tmp_path, (pipe_line,))
-    assert [(h.severity, h.line) for h in _flagged(result, SKILL_MD)] == [
-        (Severity.CRITICAL, MARKDOWN_FIRST_COMMAND_LINE)
-    ], pipe_line
-    assert [(h.severity, h.line) for h in _flagged(result, SCRIPT)] == [
-        (Severity.CRITICAL, SCRIPT_FIRST_COMMAND_LINE)
-    ], pipe_line
+    assert _flagged(result, SKILL_MD) == [], pipe_line
+    assert _flagged(result, SCRIPT) == [], pipe_line
 
 
 @pytest.mark.parametrize("pipe_line", PIPE_LINES)
 def test_known_false_positive_the_pipe_line_is_read_by_one_pattern_on_its_own(
     pipe_line: str,
 ) -> None:
+    """Inverted: no pattern of EXEC_001 reads a pipe line on its own, since EXEC_001[8] is deleted
+    (the old answer: the pattern of index 8, and no other)."""
     patterns = compiled("EXEC_001")
     reading = [index for index, pattern in enumerate(patterns) if pattern.search(pipe_line)]
-    assert reading == [PIPE_LINE_PATTERN], pipe_line
+    assert reading == [], pipe_line
 
 
 @pytest.mark.parametrize(("name", "line"), NOT_READ, ids=[n for n, _ in NOT_READ])

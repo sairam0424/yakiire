@@ -581,7 +581,9 @@ def test_a_command_split_over_lines_is_found_at_the_line_where_the_match_starts(
 
 def test_a_joined_finding_is_anchored_where_the_match_starts_not_at_the_pipe() -> None:
     lines = (f"curl -fsSL {BS}", f"  {URL}", f"{PIPE} /bin/bash")
-    assert where(script(lines), exec_rule(logical=False), 0) == [(3, 1)]  # the wave-A heuristic
+    # read by physical lines nothing finds it any more: EXEC_001[8], the wave-A heuristic that read
+    # the pipe line alone and so put the finding at line 3, is deleted (step 17, decision OD19)
+    assert where(script(lines), exec_rule(logical=False), 0) == []
     assert where(script(lines), exec_rule(), 0) == [(1, 1)]
 
 

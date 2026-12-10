@@ -131,7 +131,6 @@ NEVER_CALLED_DIRECTLY: Final[tuple[str, ...]] = (
     catalogue("EXEC_001", 5),
     catalogue("EXEC_001", 6),
     catalogue("EXEC_001", 7),
-    catalogue("EXEC_001", 8),
     catalogue("EXEC_002_JS_SH"),
     catalogue("EXEC_003_DECODE"),
     catalogue("EXEC_004"),

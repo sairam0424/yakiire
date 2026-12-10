@@ -5,11 +5,14 @@ code file): `exec_001` (a download piped to a shell), `exec_004` (persistence), 
 (`sudo`, `chmod 777`), `plat_001` (agent safety switches), `cred_002` (a credential file read or
 sent), `env_001` (the whole environment dumped), `env_002` (a secret variable read), `net_001`
 (an outbound send) and `net_002` (a known exfiltration sink). Their severity and confidence are
-those of the catalogue. `cred_001` is the one that depends on the file: a credential store path (the
-cookie and login stores of browsers too, `CRED_001_BROWSER` of `rules.patterns_b1`) is high in code
-(the code surface: an executable component, or a command of a skill read as code) and medium
-everywhere else, and a `.env` file counts only in code; a line with more than one is one finding
-at the earliest column.
+those of the catalogue. `exec_001` and `net_001` read logical lines (`rules.logical`): a command
+that is continued with a backslash, or with a pipe at the end of a line or at the start of the
+next, is one line, and a finding is placed at the physical line where its match starts. The other
+rules read physical lines. `cred_001` is the one that depends on the file: a credential store
+path (the cookie and login stores of browsers too, `CRED_001_BROWSER` of `rules.patterns_b1`) is
+high in code (the code surface: an executable component, or a command of a skill read as code) and
+medium everywhere else, and a `.env` file counts only in code; a line with more than one is one
+finding at the earliest column.
 
 Rules that read only the code surface (`where: code`; any other file gives nothing, so the scan
 may call them on every text file):
@@ -55,7 +58,7 @@ _LITERAL_QUOTES: Final = ('"', "'", "`")
 _DESERIALISE_ENDING: Final = ".loads"
 _EXEC_003: Final = "SCAN-EXEC-003"
 
-_EXEC_001: Final = LineRule("SCAN-EXEC-001", "EXEC_001", Severity.CRITICAL, 0.9)
+_EXEC_001: Final = LineRule("SCAN-EXEC-001", "EXEC_001", Severity.CRITICAL, 0.9, logical=True)
 _EXEC_002: Final = LineRule("SCAN-EXEC-002", "EXEC_002_JS_SH", Severity.HIGH, 0.6)
 _EXEC_004: Final = LineRule("SCAN-EXEC-004", "EXEC_004", Severity.HIGH, 0.8)
 _EXEC_005: Final = LineRule("SCAN-EXEC-005", "EXEC_005", Severity.MEDIUM, 0.7)
@@ -72,7 +75,7 @@ _CRED_001_RULES_ELSEWHERE: Final = (_CRED_001_PROSE, _CRED_001_BROWSER_PROSE)
 _CRED_002: Final = LineRule("SCAN-CRED-002", "CRED_002", Severity.HIGH, 0.7)
 _ENV_001: Final = LineRule("SCAN-ENV-001", "ENV_001", Severity.HIGH, 0.7)
 _ENV_002: Final = LineRule("SCAN-ENV-002", "ENV_002", Severity.LOW, 0.4)
-_NET_001: Final = LineRule("SCAN-NET-001", "NET_001", Severity.MEDIUM, 0.6)
+_NET_001: Final = LineRule("SCAN-NET-001", "NET_001", Severity.MEDIUM, 0.6, logical=True)
 _NET_002: Final = LineRule("SCAN-NET-002", "NET_002", Severity.HIGH, 0.8)
 
 
@@ -80,7 +83,8 @@ _NET_002: Final = LineRule("SCAN-NET-002", "NET_002", Severity.HIGH, 0.8)
 
 
 def exec_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
-    """SCAN-EXEC-001: a download piped to a shell or interpreter."""
+    """SCAN-EXEC-001: a download piped to a shell or interpreter, also when it is continued over
+    lines."""
     return line_hits(view, ctx, _EXEC_001)
 
 
@@ -115,7 +119,7 @@ def env_002(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
 
 
 def net_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
-    """SCAN-NET-001: an outbound send."""
+    """SCAN-NET-001: an outbound send, also when its flag is on a continued line."""
     return line_hits(view, ctx, _NET_001)
 
 
