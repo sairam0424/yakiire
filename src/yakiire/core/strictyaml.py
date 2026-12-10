@@ -17,13 +17,24 @@ the indent scan counts the spaces after one of those too. A chain of keys joined
 space at all cannot be seen by a text scan; it is size-capped by the caller and ends as the
 `recursion` problem in about a second, a known limit and not a hang.
 
+The reader is YAML 1.2, where `yes` and `on` are text (BUILD-SPEC 3.1, OD-X2, D-S01-2), and two
+things would make the library read them as booleans again, so both are refused. A `%YAML` directive
+for any version but 1.2 is `yaml_version`, found by a scan of the tokens (no node is built) before
+the parse step and only for a text that has the word `%YAML` in it. A scalar that carries an
+explicit tag other than `!!str` is `explicit_tag`: the library's constructor of `!!bool` knows
+`yes`, `on` and the quoted `'true'`, and the constructors of `!!int`, `!!float` and `!!null` turn
+quoted text and the 1.1 forms into numbers and null. The tag is the resolved one (`!!bool`, a
+verbatim `!<tag:yaml.org,2002:bool>` and a `%TAG` shorthand are the same tag). A tag on a
+collection is left alone: it cannot make a boolean, and `!!set` and `!!pairs` are standard.
+
 Then the library's parse step runs alone. It yields events and expands nothing, so an alias (the
 only way to build a billion-string bomb) is found there and refused before `load`, and so is a
 merge key (`<<`, which silently adds, drops and moves keys). An anchor that nothing refers to is
 harmless and passes. Only then does `load` run, with the safe loader: no tag builds an object, a
 duplicate key is an error, `yes` and `on` stay strings. Every top-level key must be text (`true:`,
 `1:` and `? [a, b]` are refused); keys deeper down are left as the library read them, and the
-schema that sits on this reader checks the ones it knows.
+schema that sits on this reader checks the ones it knows. The explicit tags are judged last, once
+the text has loaded, so that a text the library cannot read is still reported as what it is.
 
 Whatever the library raises (it raises `ValueError`, `KeyError` and `TypeError` as well as its own
 errors, and `RecursionError` under stack pressure) comes back as a problem, never as an exception.
@@ -46,6 +57,7 @@ if TYPE_CHECKING:
     from ruamel.yaml.constructor import ConstructorError
     from ruamel.yaml.events import Event
     from ruamel.yaml.reader import ReaderError
+    from ruamel.yaml.tokens import DirectiveToken
 
 MAX_INDENT: Final = 64  # D-S01-13: a line indented by more spaces than this is refused
 MAX_FLOW_DEPTH: Final = 32  # D-S01-13: `[` and `{` nested deeper than this are refused
@@ -61,6 +73,8 @@ type Reason = Literal[
     "non_text_key",
     "yaml_syntax",
     "recursion",
+    "yaml_version",
+    "explicit_tag",
 ]
 type RootKind = Literal["mapping", "sequence", "scalar"]
 
@@ -76,6 +90,8 @@ _MESSAGES: Final[Mapping[Reason, str]] = MappingProxyType(
         "non_text_key": "a top-level key must be text",
         "yaml_syntax": "YAML syntax error",
         "recursion": "the YAML is nested too deeply to be loaded",
+        "yaml_version": "a %YAML directive may only name version 1.2",
+        "explicit_tag": "a scalar may not carry an explicit YAML tag, except !!str",
     }
 )
 
@@ -85,6 +101,10 @@ _BRACKETS: Final = _OPENERS | _CLOSERS
 _UNKNOWN_TAG_PROBLEM: Final = "could not determine a constructor for the tag"
 _MERGE_KEY: Final = "<<"  # the one plain key the library reads as "merge these keys in"
 _MERGE_TAG: Final = "tag:yaml.org,2002:merge"
+_STR_TAG: Final = "tag:yaml.org,2002:str"  # the one explicit tag that cannot make a non-text value
+_DIRECTIVE_NAME: Final = "YAML"
+_DIRECTIVE_WORD: Final = f"%{_DIRECTIVE_NAME}"
+_YAML_VERSION: Final = (1, 2)  # the only version a `%YAML` directive may name
 _LINE_BREAKS: Final = re.compile(r"\r\n|[\r\n]")  # what the library numbers lines and columns by
 _SCANNER_BREAKS: Final = re.compile(r"[\x85\u2028\u2029]")  # more breaks, for its scanner only
 
@@ -134,14 +154,16 @@ class _Pos:
 
 @dataclass(frozen=True, slots=True)
 class _EventScan:
-    """What the parse step showed: the first alias, the first merge key, the kind of the root and
-    where each top-level key starts (in document order)."""
+    """What the parse step showed: the first alias, the first merge key, the kind of the root,
+    where each top-level key starts (in document order) and the first scalar with an explicit tag
+    other than `!!str`."""
 
     alias: _Pos | None
     merge: _Pos | None
     root: RootKind | None
     root_pos: _Pos
     keys: tuple[_Pos, ...]
+    tag: _Pos | None = None
 
 
 def load_mapping(text: str) -> MappingLoad:
@@ -149,6 +171,9 @@ def load_mapping(text: str) -> MappingLoad:
     guard = _prescan(text)
     if guard is not None:
         return _refused(guard)
+    foreign_version = _foreign_version(text)
+    if foreign_version is not None:
+        return _refused(_problem("yaml_version", foreign_version))
     events = _parse_events(text)
     if isinstance(events, Problem):
         return _refused(events)
@@ -161,7 +186,7 @@ def load_mapping(text: str) -> MappingLoad:
     loaded = _load_value(text)
     if isinstance(loaded, Problem):
         return _refused(loaded)
-    return _with_text_keys(loaded, scan)
+    return _checked_mapping(loaded, scan)
 
 
 def _refused(problem: Problem) -> MappingLoad:
@@ -184,8 +209,9 @@ def _refusal_before_load(scan: _EventScan) -> Problem | None:
     return None
 
 
-def _with_text_keys(loaded: object, scan: _EventScan) -> MappingLoad:
-    """The loaded mapping, once every top-level key is known to be text."""
+def _checked_mapping(loaded: object, scan: _EventScan) -> MappingLoad:
+    """The loaded mapping, once every top-level key is known to be text and no scalar carries an
+    explicit tag. The keys are judged first: a tagged number as a key is a key that is not text."""
     # A root such as `!!set {a}` reads as a mapping to the parser and is a set once loaded.
     if not isinstance(loaded, Mapping):
         return _refused(_problem("not_mapping", scan.root_pos))
@@ -194,6 +220,8 @@ def _with_text_keys(loaded: object, scan: _EventScan) -> MappingLoad:
         if not isinstance(key, str):
             return _refused(_problem("non_text_key", _key_pos(scan, index)))
         mapping[key] = value
+    if scan.tag is not None:
+        return _refused(_problem("explicit_tag", scan.tag))
     return MappingLoad(mapping, None)
 
 
@@ -293,6 +321,34 @@ def _library_silenced() -> Iterator[None]:
         yield
 
 
+def _foreign_version(text: str) -> _Pos | None:
+    """Where a `%YAML` directive names a version other than 1.2, or None.
+
+    Only the tokens are read, and only for a text that has the word in it. A directive the scanner
+    cannot read is left for the parse step that follows: it meets the same error and reports it.
+    """
+    if _DIRECTIVE_WORD not in text:
+        return None
+    from ruamel.yaml import YAML
+    from ruamel.yaml.tokens import DirectiveToken
+
+    try:
+        with _library_silenced():
+            for item in YAML(typ="safe", pure=True).scan(text):
+                if isinstance(item, DirectiveToken) and _names_another_version(item):
+                    return _mark_pos(item.start_mark)
+    except Exception:  # a third-party scanner on hostile text: the parse step reports the error
+        return None
+    return None
+
+
+def _names_another_version(directive: "DirectiveToken") -> bool:
+    if directive.name != _DIRECTIVE_NAME:
+        return False
+    version: object = directive.value  # (major, minor), as the scanner read the two numbers
+    return version != _YAML_VERSION
+
+
 def _parse_events(text: str) -> "list[Event] | Problem":
     from ruamel.yaml import YAML
 
@@ -357,7 +413,21 @@ def _scan_events(events: "Sequence[Event]") -> _EventScan:
             frames.append(True)
         elif isinstance(event, SequenceStartEvent):
             frames.append(None)
-    return _EventScan(None, merge, root, root_pos, tuple(keys))
+    return _EventScan(None, merge, root, root_pos, tuple(keys), _first_explicit_tag(events))
+
+
+def _first_explicit_tag(events: "Sequence[Event]") -> _Pos | None:
+    """Where the first scalar starts that carries an explicit tag other than `!!str`, if any.
+
+    The tag is the library's resolved one. An implicit scalar has none, and a quoted scalar with no
+    tag has none either, so a plain `true` and a quoted `'yes'` never show up here.
+    """
+    from ruamel.yaml.events import ScalarEvent
+
+    for event in events:
+        if isinstance(event, ScalarEvent) and event.tag not in {None, _STR_TAG}:
+            return _event_pos(event)
+    return None
 
 
 def _root_kind(event: "Event") -> RootKind:

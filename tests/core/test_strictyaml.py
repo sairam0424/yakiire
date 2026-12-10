@@ -61,6 +61,8 @@ MESSAGES: Final = {
     "non_text_key": "a top-level key must be text",
     "yaml_syntax": "YAML syntax error",
     "recursion": "the YAML is nested too deeply to be loaded",
+    "yaml_version": "a %YAML directive may only name version 1.2",
+    "explicit_tag": "a scalar may not carry an explicit YAML tag, except !!str",
 }
 
 
@@ -166,6 +168,52 @@ OWN_ROWS: Final = (
     _own("third-key-is-the-bad-one", "a: 1\nb: 2\nnull: 3\n", "non_text_key", 3, 1),
     _own("nested-keys-uncounted", "a:\n  b: 1\n  c: 2\n1: x\n", "non_text_key", 4, 1),
     _own("flow-keys-uncounted", "a: [1, {x: 2}, [3]]\nb: {c: d}\n2: z\n", "non_text_key", 3, 1),
+    # The two loopholes by which the library reads `yes` and `on` as booleans (fix round of step 9):
+    # a `%YAML 1.1` directive, and an explicit tag, whose constructor knows the 1.1 words.
+    _own(
+        "yaml-1-1-directive",
+        "%YAML 1.1\n---\nscanner:\n  approve_without_tty: yes\n",
+        "yaml_version",
+        1,
+        1,
+    ),
+    _own(
+        "yaml-1-1-directive-after-comments",
+        "# note\n\n%YAML 1.1\n# more\n---\non: 1\n",
+        "yaml_version",
+        3,
+        1,
+    ),
+    _own("yaml-1-1-directive-crlf", "%YAML 1.1\r\n---\r\na: 1\r\n", "yaml_version", 1, 1),
+    _own("yaml-1-1-directive-lone-cr", "# c\r%YAML 1.1\r---\ra: 1\r", "yaml_version", 2, 1),
+    _own(
+        "yaml-1-1-directive-with-a-comment", "%YAML 1.1 # old\n---\na: yes\n", "yaml_version", 1, 1
+    ),
+    _own(
+        "bool-tag-on-a-word",
+        "scanner:\n  approve_without_tty: !!bool yes\n",
+        "explicit_tag",
+        2,
+        24,
+    ),
+    _own("bool-tag-on-a-quoted-true", "a: !!bool 'true'\n", "explicit_tag", 1, 4),
+    _own("bool-tag-verbatim", "a: !<tag:yaml.org,2002:bool> true\n", "explicit_tag", 1, 4),
+    _own("bool-tag-on-the-canonical-word", "a: !!bool true\n", "explicit_tag", 1, 4),
+    _own(
+        "bool-tag-by-a-tag-directive",
+        "%TAG !e! tag:yaml.org,2002:\n---\na: !e!bool yes\n",
+        "explicit_tag",
+        3,
+        4,
+    ),
+    _own("int-tag-on-a-quoted-number", "a:\n  b: !!int '12'\n", "explicit_tag", 2, 6),
+    _own("float-tag", "a: !!float 1\n", "explicit_tag", 1, 4),
+    _own("null-tag", "a: !!null x\n", "explicit_tag", 1, 4),
+    _own("non-specific-tag", "a: ! y\n", "explicit_tag", 1, 4),
+    _own("tag-on-a-nested-key", "a:\n  !!bool yes: 1\n", "explicit_tag", 2, 3),
+    _own("tag-in-a-flow-sequence", "a: [1, !!bool yes]\n", "explicit_tag", 1, 8),
+    _own("tag-after-an-anchor", "a: &x !!bool yes\n", "explicit_tag", 1, 4),
+    _own("first-tag-is-the-one-reported", "a: !!int 1\nb: !!bool yes\n", "explicit_tag", 1, 4),
 )
 ALL_ROWS: Final = (*PLAN_ROWS, *MORE_ROWS, *OWN_ROWS)
 SHARED_ROWS: Final = tuple(row for row in ALL_ROWS if row.shared)
@@ -758,6 +806,163 @@ def test_an_alias_wins_over_a_merge_key_that_came_first() -> None:
 
 def test_a_non_text_key_is_found_after_a_valid_one_and_not_before_a_load_error() -> None:
     assert _reason("a: 1\nb: 2\n1: 3\n1: 4\n") == "duplicate_key"
+
+
+# --- the two ways back to the 1.1 words: a %YAML directive and an explicit tag ---------------
+#
+# The loader reads YAML 1.2, where `yes` and `on` are text (BUILD-SPEC 3.1, OD-X2, D-S01-2). The
+# library still reads them as booleans under a `%YAML 1.1` directive, and its constructor of the
+# `!!bool` tag knows them, quoted or not. Both are refused, so that no switch of the settings can be
+# turned on by a word the specification says is text. The `!!str` tag cannot produce anything but
+# text and stays; a tag on a collection stays too (it cannot produce a boolean and the standard
+# tags of a collection are read by the tests above).
+
+BOOL_WORDS: Final = ("yes", "Yes", "YES", "y", "Y", "on", "On", "ON", "no", "No", "n", "off", "OFF")
+
+
+@pytest.mark.parametrize("word", BOOL_WORDS)
+def test_no_word_is_read_as_a_boolean_under_a_yaml_1_1_directive_because_the_text_is_refused(
+    word: str,
+) -> None:
+    assert _at(f"%YAML 1.1\n---\nswitch: {word}\n") == ("yaml_version", 1, 1)
+
+
+def test_a_yaml_1_2_directive_is_read_and_the_words_stay_text() -> None:
+    loaded = _load("%YAML 1.2\n---\na: yes\nb: on\nc: true\n")
+    assert loaded.problem is None
+    assert dict(loaded.mapping or {}) == {"a": "yes", "b": "on", "c": True}
+
+
+def test_a_yaml_1_2_directive_with_a_comment_and_a_crlf_is_read() -> None:
+    loaded = _load("%YAML 1.2 # new\r\n---\r\na: yes\r\n")
+    assert loaded.problem is None
+    assert dict(loaded.mapping or {}) == {"a": "yes"}
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.3", "1.10", "2.0"])
+def test_a_directive_for_any_other_version_is_refused_on_the_line_of_the_directive(
+    version: str,
+) -> None:
+    """Every version but 1.2 gives the same reason and the same place, though the library alone
+    would call 1.0, 1.3, 1.10 and 2.0 syntax errors and place them on the first line."""
+    assert _at(f"# c\n%YAML {version}\n---\na: 1\n") == ("yaml_version", 2, 1)
+
+
+@pytest.mark.parametrize("directive", ["%YAML foo", "%YAML 1.1 extra", "%YAML"])
+def test_a_directive_that_is_not_a_version_is_left_to_the_parse_step_as_a_syntax_error(
+    directive: str,
+) -> None:
+    problem = _only(f"{directive}\n---\na: 1\n")
+    assert (problem.reason, problem.message) == ("yaml_syntax", MESSAGES["yaml_syntax"])
+
+
+def test_a_foreign_version_is_decided_before_anything_is_parsed_or_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = spy_on_yaml(monkeypatch)
+    assert _reason("%YAML 1.1\n---\na: yes\n") == "yaml_version"
+    assert (calls["parsed"], calls["loaded"]) == (0, 0)
+
+
+def test_a_text_without_the_word_of_a_directive_is_not_scanned_a_second_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The parse step and the load build one `YAML` each; a scan for a directive is only made
+    for a text that has the word `%YAML` in it."""
+    calls = spy_on_yaml(monkeypatch)
+    assert _reason("a: 1\n") is None
+    assert calls["constructed"] == 2
+    assert _reason("a: '%YAML 1.1'\n") is None
+    assert calls["constructed"] == 5
+
+
+def test_a_warning_from_the_directive_scan_makes_no_noise_either(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The library quotes the source in the warnings it prints: none gets out of the scan either."""
+
+    class NoisyScan(YAML):
+        def scan(self, *args: Any, **kwargs: Any) -> Any:
+            warnings.warn(LEAK, UserWarning, stacklevel=2)
+            return super().scan(*args, **kwargs)
+
+    monkeypatch.setattr("ruamel.yaml.YAML", NoisyScan)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = _load("%YAML 1.2\n---\na: 1\n")
+    assert loaded.problem is None
+    assert [str(w.message) for w in caught] == []
+
+
+def test_the_scan_the_parse_and_the_load_all_use_the_pure_safe_loader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A compiled extension would be a second reader of the same text, with positions and
+    constructors of its own; the three steps must agree on which reader that is."""
+    built: list[dict[str, object]] = []
+
+    class Recording(YAML):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            assert args == ()
+            built.append(dict(kwargs))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr("ruamel.yaml.YAML", Recording)
+    assert _reason("%YAML 1.2\n---\na: 1\n") is None
+    assert built == [{"typ": "safe", "pure": True}] * 3
+
+
+@pytest.mark.parametrize("text", ["a: '%YAML 1.1'\n", "a: |\n  %YAML 1.1\n", "'%YAML': 1\n"])
+def test_the_words_of_a_directive_inside_a_value_or_a_key_are_only_text(text: str) -> None:
+    assert _reason(text) is None
+
+
+def test_a_foreign_version_is_refused_before_an_alias_is_looked_for() -> None:
+    assert _reason("%YAML 1.1\n---\na: &x 1\nb: *x\n") == "yaml_version"
+
+
+def test_a_foreign_version_is_refused_before_a_root_that_is_not_a_mapping() -> None:
+    assert _reason("%YAML 1.1\n---\n- a\n") == "yaml_version"
+
+
+def test_a_foreign_version_before_a_later_document_is_placed_at_its_own_directive() -> None:
+    """A second document is refused in the end anyway; the 1.1 directive that heads it is what
+    is reported, on its own line (not on the line of the first, 1.2, directive)."""
+    assert _at("%YAML 1.2\n---\na: 1\n...\n%YAML 1.1\n---\nb: 2\n") == ("yaml_version", 5, 1)
+
+
+def test_a_directive_after_another_directive_is_placed_by_its_own_line() -> None:
+    assert _at("%TAG !e! tag:example.com,2026:\n%YAML 1.1\n---\na: 1\n") == ("yaml_version", 2, 1)
+
+
+def test_a_str_tag_is_the_one_explicit_tag_a_scalar_may_carry() -> None:
+    loaded = _load("a: !!str 12\nb: !<tag:yaml.org,2002:str> true\nc: !!str yes\n")
+    assert loaded.problem is None
+    assert dict(loaded.mapping or {}) == {"a": "12", "b": "true", "c": "yes"}
+
+
+def test_a_tag_on_a_collection_is_not_refused_by_the_scalar_rule() -> None:
+    loaded = _load("a: !!seq [1, 2]\nb: !!map {c: 1}\n")
+    assert loaded.problem is None
+    assert dict(loaded.mapping or {}) == {"a": (1, 2), "b": {"c": 1}}
+
+
+@pytest.mark.parametrize("word", BOOL_WORDS)
+def test_an_explicit_bool_tag_cannot_turn_a_word_into_a_boolean(word: str) -> None:
+    assert _reason(f"switch: !!bool {word}\n") == "explicit_tag"
+    assert _reason(f"switch: !!bool '{word}'\n") == "explicit_tag"
+
+
+def test_the_message_of_each_new_reason_is_its_fixed_text_and_never_the_source() -> None:
+    for text, reason in (
+        (f"%YAML 1.1 # {LEAK}\n---\na: 1\n", "yaml_version"),
+        (f"a: !!bool {LEAK}\nb: !!int 1\n", "yaml_syntax"),
+        (f"a: !!int 1\n{LEAK}: !!bool yes\n", "explicit_tag"),
+    ):
+        problem = _only(text)
+        assert problem.reason == reason
+        assert problem.message == MESSAGES[reason]
+        assert LEAK not in problem.message
 
 
 # --- the property: no input makes the loader raise -------------------------------------------
