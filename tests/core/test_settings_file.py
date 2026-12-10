@@ -543,7 +543,22 @@ def test_a_reader_that_gives_neither_a_mapping_nor_a_problem_is_refused_not_defa
     home = _home(tmp_path, APPROVAL_ON)
     error = _refusal(home)
     assert error.exit_code == EXIT_USAGE
-    assert str(error).startswith(f"{home / FILENAME}: ")
+    assert str(error) == f"{home / FILENAME}: the text could not be read as a mapping"
+
+
+def test_only_a_file_that_was_not_there_counts_as_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that fails for another reason is an error even if the operating system's error
+    behind it is a missing file (a file that vanished while it was being read)."""
+    from yakiire.core import settings_file
+
+    def vanished(path: Path, *, max_bytes: int) -> str:
+        raise UnsafeFile("changed", str(path)) from FileNotFoundError()
+
+    monkeypatch.setattr(settings_file, "read_untrusted_text", vanished)
+    home = _home(tmp_path, APPROVAL_ON)
+    assert str(_refusal(home)) == str(UnsafeFile("changed", str(home / FILENAME)))
 
 
 @pytest.mark.parametrize(
@@ -638,6 +653,11 @@ def test_a_relative_folder_is_refused_and_the_working_folder_is_not_read(
     error = _refusal(Path(given))
     assert error.exit_code == EXIT_USAGE
     assert str(error) == f"the state folder must be an absolute path, got '{given}'"
+
+
+def test_a_relative_folder_is_shown_with_its_control_characters_escaped() -> None:
+    error = _refusal(Path("h\x1b[2Jx"))
+    assert str(error) == "the state folder must be an absolute path, got 'h\\x1b[2Jx'"
 
 
 # --- it only reads ----------------------------------------------------------------------------

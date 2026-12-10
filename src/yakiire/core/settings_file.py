@@ -94,7 +94,7 @@ def _settings_of(text: str, label: str) -> Settings:
 
 def _yaml_refusal(label: str, problem: Problem | None) -> str:
     """`load_mapping` gives a mapping or a problem; should it ever give neither, that is refused
-    too, so that nothing turns a gate on or off by default."""
+    too, so that no file passes for "no settings" unseen."""
     if problem is None:
         return f"{label}: the text could not be read as a mapping"
     return f"{label}: line {problem.line}, column {problem.col}: {problem.message}"
