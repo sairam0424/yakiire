@@ -31,7 +31,8 @@ file only when it is on one of them. What is pinned here:
   wave B1 lands (JUDGE-3). Where that commit is not in the clone (a shallow clone) the derivation
   tests skip with a reason that names it; in a whole clone they fail;
 - a SIMULATED LANDING: a throwaway clone of HEAD, with `origin/main` moved to HEAD, runs this file,
-  IC-20 and the static guards: none fails, and each skip is the missing planning folder;
+  IC-20 and the static guards: none fails, each of the three shows a passed test (`-rsp`), and each
+  skip is the missing planning folder;
 - the derivation is run on small invented inputs, so that a loosened rule of it fails too.
 """
 
@@ -50,6 +51,8 @@ import pytest
 
 from tests.contracts.guards_b import (
     A2_ALLOWED_VS_MAIN,
+    NO_PLANNING,
+    PLANNING_FOLDER,
     PROTECTED,
     CommitGap,
     commit_all,
@@ -58,6 +61,9 @@ from tests.contracts.guards_b import (
     git,
     init_repo,
     landed_clone,
+    landing_problem,
+    planning_files,
+    tracked_paths,
 )
 from tests.contracts.need_base import need_main_base
 from tests.contracts.owner_approved_edits import (
@@ -78,12 +84,10 @@ JUDGE_FILES: Final = (
 )
 JUDGE_REASON: Final = "OD7: the judge change approved by the owner"
 LANE_ROOTS: Final = {"X-scanner": "src/yakiire/security/", "C-config-doctor": "src/yakiire/"}
-PLANNING_FOLDER: Final = "scratch-pad"
 SECTION_START: Final = "\n## 1."
 SECTION_END: Final = "\n## 3."
 ONLY_IF: Final = "only if"
 NOT_A_PREMISE_EDIT: Final = "NOT-A-PREMISE-EDIT"
-NO_PLANNING: Final = f"no {PLANNING_FOLDER}/ with yakiire-wave-b1/RED-SET.md"
 
 # Main as the owner merged wave A on 10 December 2026 (tag wave-a-2026-12-10), in full.
 WAVE_A_COMMIT: Final = "039920756723a411d5da3bb1117c42a599d51132"
@@ -128,17 +132,6 @@ def digest(listed: Mapping[str, str]) -> str:
 
 
 # --- the derivation --------------------------------------------------------------------------
-
-
-def planning_files(start: Path) -> tuple[Path, Path] | None:
-    """RED-SET.md and PLAN-B1.json of the first `scratch-pad/` above `start` that has both."""
-    for folder in start.parents:
-        planning = folder / PLANNING_FOLDER
-        red_set = planning / "yakiire-wave-b1" / "RED-SET.md"
-        plan = planning / "yakiire-wave-b" / "PLAN-B1.json"
-        if red_set.is_file() and plan.is_file():
-            return red_set, plan
-    return None
 
 
 def red_set_region(text: str) -> str:
@@ -261,12 +254,6 @@ def derivation_gaps(listed: Mapping[str, str], derived: Mapping[str, str]) -> li
         if listed[path] != derived[path]
     ]
     return gaps
-
-
-def tracked_paths(repo: Path, rev: str) -> frozenset[str]:
-    """Every path of the tree of `rev`."""
-    out = git(repo, "ls-tree", "-r", "--name-only", "-z", rev)
-    return frozenset(path for path in out.split("\0") if path)
 
 
 # --- the derivation, on invented inputs -----------------------------------------------------------
@@ -607,6 +594,30 @@ def test_a_run_in_a_landed_clone_is_clean_when_it_passed_and_skipped_only_the_pl
         assert (landing_problem(done, beside) is None) == clean, (code, output, beside)
 
 
+def test_a_run_in_a_landed_clone_must_show_a_passed_test_of_each_file() -> None:
+    both = ("tests/a.py", "tests/x/b.py")
+    shown = "PASSED tests/a.py::t[1::2]\nPASSED tests/x/b.py::C::t\n2 passed in 1s\n"
+    cases = {  # what a `-rsp` run shows: the files that it shows no passed test of
+        shown: set(),
+        shown.replace("a.py::t", "a.py:t"): {"tests/a.py"},  # the id of a test has two colons
+        shown.replace("\nPASSED", "\n PASSED"): {"tests/x/b.py"},  # a line begins with it
+        shown.replace("PASSED tests/x", "FAILED tests/x"): {"tests/x/b.py"},
+        "2 passed in 1s\n": set(both),
+    }
+    for output, absent in cases.items():
+        problem = landing_problem(subprocess.CompletedProcess([], 0, output), True, both)
+        assert (problem is None) == (not absent), output
+        assert {path for path in both if path in (problem or "")} == absent, (output, problem)
+
+
+def test_a_failed_run_shows_the_end_of_what_failed_and_not_the_list_of_what_passed() -> None:
+    passed = "PASSED tests/a.py::t\n" * 500
+    output = "head\n" + "x" * 5000 + "\nFAILED tests/a.py::t - boom\n" + passed + "1 failed\n"
+    problem = landing_problem(subprocess.CompletedProcess([], 1, output), True) or ""
+    assert len(problem) == 4000 and problem.endswith("boom\n1 failed")
+    assert "head" not in problem and "PASSED" not in problem
+
+
 def test_a_digest_changes_with_a_path_a_reason_or_a_row() -> None:
     base = {"a": "OD1: x", "b": "OD1: y"}
     assert digest(base) == digest(dict(reversed(base.items()))), "the order of rows does not count"
@@ -709,19 +720,6 @@ def test_every_listed_path_exists_in_the_diff_base() -> None:
     assert missing == [], f"not in {base.label}: a list cannot allow a file that is new"
 
 
-def landing_problem(done: subprocess.CompletedProcess[str], planning_beside: bool) -> str | None:
-    """Why a run of the guards in a landed clone is not clean, or None: it passed something, failed
-    nothing, and skipped only for the missing planning folder, where none is beside the clone."""
-    skips = [line for line in done.stdout.splitlines() if line.startswith("SKIPPED")]
-    if done.returncode != 0 or " passed" not in done.stdout:
-        return done.stdout[-4000:]
-    if any(NO_PLANNING not in line for line in skips):
-        return f"a skip that is not the missing planning folder: {skips}"
-    if bool(skips) == planning_beside:
-        return f"{len(skips)} skips, planning folder beside the clone: {planning_beside}"
-    return None
-
-
 def need_commit(repo: Path, commit: str) -> str:
     """`commit` when `repo` has it; else a skip or a failure, as `commit_gap` says."""
     gap = commit_gap(repo, commit)
@@ -742,8 +740,8 @@ def planning() -> tuple[str, Plan]:
     found = planning_files(REPO_ROOT)
     if found is None:
         pytest.skip(
-            f"no {PLANNING_FOLDER}/ with yakiire-wave-b1/RED-SET.md and "
-            f"yakiire-wave-b/PLAN-B1.json above {REPO_ROOT}: the derivation is not re-run"
+            f"{NO_PLANNING} and yakiire-wave-b/PLAN-B1.json above {REPO_ROOT}: "
+            "the derivation is not re-run"
         )
     red_set, plan = found
     return red_set.read_text(encoding="utf-8"), json.loads(plan.read_text(encoding="utf-8"))
@@ -791,9 +789,9 @@ def test_a_checkout_where_the_branch_has_landed_passes_the_guards_and_the_deriva
     if found is not None:
         (tmp_path / PLANNING_FOLDER).symlink_to(found[0].parents[1], target_is_directory=True)
     clone = landed_clone(REPO_ROOT, tmp_path)
-    assert set(JUDGE_FILES[:2]) <= set(LANDED_TESTS), "the guards that read the lists are run"
+    assert set(LANDED_TESTS) == {*JUDGE_FILES[:2], f"tests/contracts/{Path(__file__).name}"}
     command = [sys.executable, "-m", "pytest", *LANDED_TESTS, "--deselect", request.node.nodeid]
-    command += ["-k", f"not {request.node.name}", "-rs", "-p", "no:cacheprovider"]
+    command += ["-k", f"not {request.node.name}", "-rsp", "-p", "no:cacheprovider"]
     done = subprocess.run(command, cwd=clone, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
-    problem = landing_problem(done, found is not None)
+    problem = landing_problem(done, found is not None, LANDED_TESTS)
     assert problem is None, problem

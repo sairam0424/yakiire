@@ -5,8 +5,10 @@ BASE...HEAD` (the changes of this branch since it left BASE). Which base that is
 is decided by `tests/contracts/diff_base.py` (the merge base with the nearer of `origin/main` and
 `main`, else the tag `wave-a-base`); nothing here names a base. Nothing here writes to the
 repository it is asked about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which
-build a throwaway repository below `tmp_path`, and so do `commit_gap`, `exists_at` and
-`landed_clone` (a throwaway CLONE of a repository, in which `origin/main` is moved to HEAD).
+build a throwaway repository below `tmp_path`, and so do `commit_gap`, `exists_at`, `tracked_paths`
+and `landed_clone` (a throwaway CLONE of a repository, in which `origin/main` is moved to HEAD),
+whose run of pytest `landing_problem` judges; `planning_files` finds the planning folder that sits
+above a checkout of the owner's, where there is one.
 
 Git is started with the user and system configuration switched off, so the diff does not depend on
 the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test
@@ -18,15 +20,21 @@ OD7). A file that was deleted, renamed away or retyped, and any file under .gith
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Container, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 GIT_TIMEOUT_S: Final = 60
+PLANNING_FOLDER: Final = "scratch-pad"
+NO_PLANNING: Final = f"no {PLANNING_FOLDER}/ with yakiire-wave-b1/RED-SET.md"
+# A line of the short summary of `pytest -rp`: the id of a test that passed, `PASSED path::name`.
+PASSED_LINE: Final = re.compile(r"^PASSED ([^\s:]+)::", re.MULTILINE)
+TAIL_CHARS: Final = 4000
 TESTS_PREFIX: Final = "tests/"
 WORKFLOWS_PREFIX: Final = ".github/"
 MODIFIED: Final = "M"
@@ -282,6 +290,12 @@ def exists_at(repo: Path, rev: str, path: str) -> bool:
     return succeeds(repo, "cat-file", "-e", f"{rev}:{path}")
 
 
+def tracked_paths(repo: Path, rev: str) -> frozenset[str]:
+    """Every path of the tree of `rev`."""
+    out = git(repo, "ls-tree", "-r", "--name-only", "-z", rev)
+    return frozenset(path for path in out.split("\0") if path)
+
+
 @dataclass(frozen=True, slots=True)
 class CommitGap:
     """Why a commit cannot be read in a clone, and whether that is a reason to skip (no git, no
@@ -311,3 +325,36 @@ def landed_clone(repo: Path, work: Path) -> Path:
     git(work, "clone", "--quiet", str(repo), str(clone))
     git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
     return clone
+
+
+def landing_problem(
+    done: subprocess.CompletedProcess[str], planning_beside: bool, files: Iterable[str] = ()
+) -> str | None:
+    """Why a `pytest -rsp` run of `files` in a landed clone is not clean, or None: it passed
+    something, failed nothing, showed a passed test of each of `files` (a run that was handed
+    fewer files than it should have been would still pass), and skipped only for the missing
+    planning folder, where none is beside the clone. What it says of a run that failed is the end
+    of its output without the list of the tests that passed, which would push the failure out."""
+    lines = done.stdout.splitlines()
+    skips = [line for line in lines if line.startswith("SKIPPED")]
+    if done.returncode != 0 or " passed" not in done.stdout:
+        return "\n".join(line for line in lines if not PASSED_LINE.match(line))[-TAIL_CHARS:]
+    unshown = sorted(set(files) - set(PASSED_LINE.findall(done.stdout)))
+    if unshown:
+        return f"no passed test is shown for: {', '.join(unshown)}"
+    if any(NO_PLANNING not in line for line in skips):
+        return f"a skip that is not the missing planning folder: {skips}"
+    if bool(skips) == planning_beside:
+        return f"{len(skips)} skips, planning folder beside the clone: {planning_beside}"
+    return None
+
+
+def planning_files(start: Path) -> tuple[Path, Path] | None:
+    """RED-SET.md and PLAN-B1.json of the first `scratch-pad/` above `start` that has both."""
+    for folder in start.parents:
+        planning = folder / PLANNING_FOLDER
+        red_set = planning / "yakiire-wave-b1" / "RED-SET.md"
+        plan = planning / "yakiire-wave-b" / "PLAN-B1.json"
+        if red_set.is_file() and plan.is_file():
+            return red_set, plan
+    return None
