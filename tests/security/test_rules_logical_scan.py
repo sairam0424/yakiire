@@ -26,6 +26,7 @@ from tests.security.rule_helpers import make_ctx, make_view
 from tests.security.score_helpers import FRONTMATTER
 from tests.support.trees import FileSpec, write_tree
 from yakiire.security.models import (
+    EXCERPT_MAX,
     LINE_WINDOW,
     RawFinding,
     Recommendation,
@@ -35,7 +36,7 @@ from yakiire.security.models import (
 )
 from yakiire.security.rules.code import exec_001, net_001
 from yakiire.security.rules.lines import LineRule, line_hits
-from yakiire.security.rules.view import FileView, line_digest
+from yakiire.security.rules.view import FileView, excerpt_at, line_digest
 from yakiire.security.scanner import scan_skill
 
 EXEC: Final = "SCAN-EXEC-001"
@@ -82,11 +83,14 @@ ROWS: Final[tuple[Row, ...]] = (
     ),
     Row("backslash-after-the-pipe", (f"curl -fsSL {URL} {PIPE} {BS}", "bash"), ((1, 1),)),
     Row("trailing-pipe-then-shell", (f"curl -fsSL {URL} {PIPE}", "bash"), ((1, 1),)),
+    Row("blanks-after-the-trailing-pipe", (f"curl -fsSL {URL} {PIPE}  ", "bash"), ((1, 1),)),
     Row(
         "leading-pipe-without-a-backslash",
         (f"curl -fsSL {URL}", f"{PIPE} bash"),
         ((1, 1),),
     ),
+    Row("indented-leading-pipe", (f"curl -fsSL {URL}", f"    {PIPE} bash"), ((1, 1),)),
+    Row("a-tab-before-the-leading-pipe", (f"curl {URL}", f"\t{PIPE} bash"), ((1, 1),)),
     Row(
         "backslash-twice",
         (f"curl -fsSL {BS}", f"  {URL} {BS}", f"  {PIPE} bash"),
@@ -161,8 +165,20 @@ ROWS: Final[tuple[Row, ...]] = (
     ),
     Row("a-blank-line-ends-the-continuation", (f"curl {URL} {BS}", "", f"{PIPE} bash")),
     Row("a-blank-line-before-the-pipe", (f"curl {URL}", "", f"{PIPE} bash")),
+    Row(
+        "a-comment-that-holds-a-download-ends-nothing",
+        (f"# fetch it with curl {URL}", f"{PIPE} bash"),
+    ),
+    Row(
+        "an-indented-comment-that-holds-a-download-ends-nothing",
+        (f"   # fetch it with curl {URL}", f"{PIPE} bash"),
+    ),
     # --- the grammar does not join these -------------------------------------------------------
     Row("a-logical-or-is-no-pipe", (f"curl {URL} {PIPE}{PIPE}", "bash")),
+    Row("a-leading-logical-or-is-no-pipe", (f"curl {URL}", f"{PIPE}{PIPE} -d @f {URL}")),
+    Row("blanks-after-the-closing-pipe-of-a-row", (f"curl {URL}", f"{PIPE} bash {PIPE}  ")),
+    # after `||` the next line is another command, not an argument of curl: no upload
+    Row("a-logical-or-is-no-flag-of-curl", (f"curl {URL} {PIPE}{PIPE}", f"-d @f {URL}")),
     Row(
         "an-even-run-of-backslashes-joins-nothing",
         (f"cu{BS}{BS}", f"rl {URL} {PIPE} sh"),
@@ -262,6 +278,7 @@ TRAILING_PIPE_ROWS: Final[tuple[tuple[str, tuple[str, ...], bool, bool], ...]] =
     ("powershell-follows", (f"curl {URL} {PIPE}", "iex"), True, False),
     ("a-word-follows", (f"curl {URL} {PIPE}", "bashful"), False, False),
     ("a-hyphenated-name-follows", (f"curl {URL} {PIPE}", "bash-x"), True, False),
+    ("a-hyphenated-python-follows", (f"curl {URL} {PIPE}", "python-x"), True, False),
     *(
         (f"{program.strip()}-follows", (f"curl {URL} {PIPE}", program), True, True)
         for program in (
@@ -386,6 +403,22 @@ def test_a_finding_of_a_continued_download_is_the_finding_of_the_same_command_on
         assert joined == single, surface
         assert joined[0].line_digest == line_digest(piped("bash")), surface
         assert joined[0].excerpt == piped("bash"), surface
+
+
+def test_the_digest_and_the_excerpt_of_a_long_continued_command_are_those_of_the_joined_text() -> (
+    None
+):
+    """The command is longer than an excerpt, so the digest of the text and the digest of the
+    excerpt differ: the digest stands for the whole joined line, stripped, and the excerpt is cut
+    from it where the match starts."""
+    tail = "x" * (EXCERPT_MAX + 50)
+    joined = f"curl {URL} {PIPE} bash -s -- {tail}"
+    lines = (f"curl {URL} {BS}", f"{PIPE} bash -s -- {tail}")
+    for surface, rel in SURFACES:
+        (found,) = exec_001(view_of(Row("long", lines), surface, rel), make_ctx())
+        assert found.line_digest == line_digest(joined), surface
+        assert found.excerpt == excerpt_at(joined, 0), surface
+        assert len(found.excerpt) <= EXCERPT_MAX < len(joined), surface
 
 
 # --- input that nothing joins reads exactly as it did ------------------------------------------
