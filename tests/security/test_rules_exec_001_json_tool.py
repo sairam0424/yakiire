@@ -90,6 +90,11 @@ CLEAN: Final[tuple[tuple[str, str], ...]] = (
     ("redirect-glued-to-the-module", f"{_PLAIN}>out.json"),
     ("and-glued-to-the-module", f"{_PLAIN}&&echo ok"),
     ("comment-glued-to-the-module", f"{_PLAIN}#pretty"),
+    # a run of blanks around the option is as good as one blank: the lookahead takes `\s+` there
+    ("two-blanks-before-the-option", piped("curl -s", "python3  -m json.tool")),
+    ("two-blanks-after-the-option", piped("curl -s", "python3 -m  json.tool")),
+    ("three-blanks-around-the-option", piped("curl -s", "python3   -m   json.tool")),
+    ("two-blanks-around-the-option-of-a-path", piped("curl -s", "/usr/bin/python3  -m  json.tool")),
 )
 
 # Rows that are read as text: a fenced block, a shell file and a line of a hook file. A hook is
@@ -104,6 +109,10 @@ CLEAN_AS_TEXT: Final[tuple[tuple[str, str], ...]] = (
     ("closing-quote-then-blanks", f'"command": "{_PLAIN}"   '),
     ("closing-quote-before-a-bracket", f'["{_PLAIN}"]'),
     ("closing-quote-then-blanks-and-a-brace", f'{{"command": "{_PLAIN}"  }}'),
+    # a tab is a blank in every place of the lookahead, not only between the words
+    ("tab-after-the-module-at-the-end-of-the-line", f"{_PLAIN}\t"),
+    ("closing-quote-then-a-tab", f'"command": "{_PLAIN}"\t'),
+    ("mixed-blanks-around-the-option", piped("curl -s", "python3 \t-m \tjson.tool")),
 )
 
 # a pipe that goes on after the module, or a program that is not the module: the download runs.

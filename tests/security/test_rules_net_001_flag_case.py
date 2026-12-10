@@ -60,9 +60,13 @@ HITS: Final[tuple[tuple[str, str], ...]] = (
     ("value-glued-to-the-flag", f"curl -d@file {URL}"),
     ("upload-after-a-telnet-option", f"curl -t foo -T f {URL}"),
     ("data-after-a-header-dump", f"curl -D - -d x {URL}"),
+    # any blank before the option is enough, a tab as well as a space
+    ("tab-before-the-data-option", f"curl\t-d x {URL}"),
+    ("tab-before-the-form-option", f"curl -s\t-F a=b {URL}"),
 )
 
-# a line that sends nothing: the options whose letter is another case of d, F or T
+# a line that sends nothing: the options whose letter is another case of d, F or T, and a name that
+# only ends in one of them
 CLEAN: Final[tuple[tuple[str, str], ...]] = (
     ("fail-and-silent", f"curl -f -s {URL}"),
     ("dump-headers", f"curl -D - {URL}"),
@@ -76,6 +80,12 @@ CLEAN: Final[tuple[tuple[str, str], ...]] = (
     ("long-fail", f"curl --fail -s {URL}"),
     ("output-file", f"curl -s {URL} -o f"),
     ("fail-glued-to-silent", f"curl -sf {URL}"),
+    # an option is a word of its own: `-d`, `-F` or `-T` that follows a letter is the end of a name
+    # (a file or the path of a URL), whatever comes after it
+    ("d-ends-a-file-name", f"curl -o file-d.json {URL}"),
+    ("F-ends-a-file-name", f"curl -o file-F {URL}"),
+    ("T-ends-a-path-of-the-url", "curl https://x.example/my-T.txt"),
+    ("d-ends-a-path-of-the-url", "curl https://x.example/a-d b"),
 )
 
 # short options glued together are not read as one of the three, before and after this fix
