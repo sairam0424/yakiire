@@ -26,7 +26,7 @@ GOLDEN: tuple[tuple[str, str, str], ...] = (
     ("SCAN-AST-005", "69d5f4dea7f1", "be4b9154d551"),
     ("SCAN-AST-006", "83f9374d360e", "20ecd89c830b"),
     ("SCAN-CHAIN-001", "8d27e9f6d67a", "47fa9f8b70d8"),
-    ("SCAN-CRED-001", "28f40997bcb4", "70a591051d6d"),
+    ("SCAN-CRED-001", "28f40997bcb4", "e67d58cef6ea"),
     ("SCAN-CRED-002", "8ebadb301f23", "aa3a390edcdf"),
     ("SCAN-DEP-001", "06498f6f5094", "73f81e777cfe"),
     ("SCAN-DEP-002", "88233ea07c44", "172339afb52d"),

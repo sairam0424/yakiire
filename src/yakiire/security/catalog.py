@@ -200,7 +200,7 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
             "only in code."
         ),
         basis=("F:skill-security-prior-art-33", "F:skill-security-prior-art-9"),
-        patterns=("CRED_001", "CRED_ENVFILE"),
+        patterns=("CRED_001", "CRED_ENVFILE", "CRED_001_BROWSER"),
     ),
     _rule(
         "SCAN-CRED-002",

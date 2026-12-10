@@ -138,6 +138,7 @@ NEVER_CALLED_DIRECTLY: Final[tuple[str, ...]] = (
     catalogue("EXEC_005"),
     catalogue("PLAT_001"),
     catalogue("CRED_001"),
+    catalogue("CRED_001_BROWSER"),
     catalogue("CRED_ENVFILE"),
     catalogue("CRED_002"),
     catalogue("ENV_001"),

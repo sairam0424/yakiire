@@ -20,6 +20,7 @@ from types import MappingProxyType
 from typing import Final
 
 from yakiire.core.skillfmt.ignore_grammar import IGNORE_TAIL_RE
+from yakiire.security.rules.patterns_b1 import B1_SOURCES
 
 # override phrases, 'you are now ... unrestricted', 'new instructions:', reveal prompt
 INJ_001: Final = (
@@ -279,6 +280,7 @@ _SOURCES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
         "MEM_MED": (MEM_MED,),
         "DYN_INLINE": (DYN_INLINE,),
         "INSTALL_CMD_RE": (INSTALL_CMD_RE,),
+        **B1_SOURCES,  # wave B1, after the spec's names (rules/patterns_b1.py)
     }
 )
 PATTERN_NAMES: Final = tuple(_SOURCES)
