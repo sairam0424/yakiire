@@ -26,7 +26,7 @@ B1_DIGESTS: dict[str, tuple[str, ...]] = {
     # tests/security/test_rules_reverse_shell.py, and the one regex of a delete of the home folder
     "REVERSE_SHELL": (
         "a2a5f496ee37",
-        "982949a568fe",
+        "fcd94b053d05",
         "39a25e334392",
         "b6eeb3821226",
         "04181023996f",

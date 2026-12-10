@@ -602,10 +602,11 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         category="exfiltration",
         method="regex",
         detection=(
-            "A shell handed to a remote host: bash or sh with its streams on /dev/tcp, /dev/udp "
-            "or one descriptor (<&3 >&3), exec on a /dev/tcp descriptor followed by a shell or a "
-            "loop that runs what it reads, nc, ncat or netcat told to run a shell (-e, -c, "
-            "--exec, --sh-exec), a mkfifo between a shell and nc, telnet or openssl s_client, "
+            "A shell handed to a remote host: bash or sh with its streams on /dev/tcp or "
+            "/dev/udp, or with its input and its output on the same descriptor that is not 0, 1 "
+            "or 2 (<&3 >&3), exec on a /dev/tcp descriptor followed by a shell or a loop that "
+            "runs what it reads, nc, ncat or netcat told to run a shell (-e, -c, --exec, "
+            "--sh-exec), a mkfifo between a shell and nc, telnet or openssl s_client, "
             "socat with exec: or system:, a PowerShell TCPClient whose stream is run with iex, a "
             "Python socket.socket handed to dup2 or pty.spawn, and a PHP fsockopen followed by "
             "exec, system or a call like them. A shell command that only reads or writes "
