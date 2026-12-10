@@ -5,6 +5,13 @@ obtained by executing the spec's own code block (plan, REGEX DIGESTS), not by re
 of the module under test, so a transcription slip, a lost escape or a changed quantifier changes
 a digest and fails here. The pattern strings are split over several source lines to respect
 ruff's column limit; the split is invisible to the digests because adjacent literals concatenate.
+
+Three parts are the exception since wave B1 (step 16, decision OD4 of the B1 plan): NET_001 and
+parts 0 and 3 of EXEC_001 are edited in place to end two known false alarms. `DIGESTS` keeps the
+digest of each part before the edit; `AMENDED` pairs it with the digest now, and the test of the
+digests reads the one now for those three. They have no oracle from the spec any more: the HIT and
+CLEAN tables of `test_rules_net_001_flag_case.py` and `test_rules_exec_001_json_tool.py` are their
+only judge.
 """
 
 import hashlib
@@ -56,6 +63,13 @@ DIGESTS: dict[str, tuple[str, ...]] = {
     "INSTALL_CMD_RE": ("71623690869e",),
 }
 
+# (name, index) -> (digest before the edit of wave B1, digest now): the three parts of decision OD4
+AMENDED: dict[tuple[str, int], tuple[str, str]] = {
+    ("NET_001", 0): ("4e3f92ebefba", "a125c130e38c"),
+    ("EXEC_001", 0): ("99ae78ad0033", "705403419c9a"),
+    ("EXEC_001", 3): ("414fcd1e84c8", "bf930dc4f993"),
+}
+
 TUPLE_CONSTANTS = {"INJ_001", "EXT_001", "EXEC_001"}
 MULTILINE_CONSTANTS = {"ENV_001", "EXEC_002_JS_SH", "DYN_INLINE"}
 
@@ -63,7 +77,12 @@ MULTILINE_CONSTANTS = {"ENV_001", "EXEC_002_JS_SH", "DYN_INLINE"}
 SPEC_HTML_IGNORE_TAIL = r'\s*yakiire:ignore\s+SK-[A-Z]+-\d{3}\s+reason="[^"]{3,200}"\s*-->'
 
 PARTS = [
-    pytest.param(name, index, digest, id=f"{name}[{index}]")
+    pytest.param(
+        name,
+        index,
+        AMENDED[name, index][1] if (name, index) in AMENDED else digest,
+        id=f"{name}[{index}]",
+    )
     for name, digests in DIGESTS.items()
     for index, digest in enumerate(digests)
 ]
@@ -75,7 +94,28 @@ def _digest(text: str) -> str:
 
 @pytest.mark.parametrize(("name", "index", "digest"), PARTS)
 def test_each_pattern_string_has_the_digest_of_the_spec(name: str, index: int, digest: str) -> None:
+    """The digest of the spec, except for the three amended parts: those have the digest now."""
     assert _digest(patterns.sources(name)[index]) == digest
+
+
+def test_the_amended_parts_are_exactly_the_three_that_decision_od4_names() -> None:
+    assert set(AMENDED) == {("NET_001", 0), ("EXEC_001", 0), ("EXEC_001", 3)}
+
+
+def test_the_digest_before_the_edit_of_each_amended_part_is_still_recorded() -> None:
+    for (name, index), (before, now) in AMENDED.items():
+        assert DIGESTS[name][index] == before, (name, index)
+        assert before != now, (name, index)
+
+
+def test_no_other_part_of_any_constant_has_moved_from_its_recorded_digest() -> None:
+    moved = {
+        (name, index)
+        for name, digests in DIGESTS.items()
+        for index, digest in enumerate(digests)
+        if _digest(patterns.sources(name)[index]) != digest
+    }
+    assert moved == set(AMENDED)
 
 
 def test_the_module_has_exactly_the_spec_constants_in_the_spec_order() -> None:

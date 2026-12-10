@@ -13,6 +13,8 @@ level of the bare regexes are in `test_patterns_oracles.py`):
   file must give.
 
 The known false positives and gaps are pinned, not fixed: a change to them is a ruleset change.
+Two of them, `curl -f` read as a form upload and `| python3 -m json.tool` read as running a
+download, were fixed in wave B1 (step 16, decision OD4): their tests assert the fixed reading.
 Stand-in rules (the `SCAN-ENV-001`, `SCAN-EXEC-001`, `SCAN-EXEC-002` and `SCAN-NET-001` below) carry
 a severity and a confidence of no meaning: only whether a line is a hit is asked of them.
 """
@@ -157,16 +159,24 @@ def test_the_spec_negatives_that_every_rule_must_leave_alone_are_left_alone() ->
 
 
 def test_known_false_positive_curl_f_s_is_read_as_a_form_upload() -> None:
-    """NET_001 is case-insensitive, so `-f` (fail on error) reads as `-F` (multipart form)."""
-    assert _engine_hit("NET_001", "curl -f -s https://x.example/health")
-    assert _engine_hit("NET_001", "curl -D - https://x.example/health")
+    """Fixed in wave B1 (step 16, decision OD4): the short options are case-exact in NET_001, so
+    `-f` (fail on error) and `-D` (dump the headers) are no longer read as `-F` (multipart form)
+    and `-d` (a body), while `-F` and `-T` still are."""
+    assert not _engine_hit("NET_001", "curl -f -s https://x.example/health")
+    assert not _engine_hit("NET_001", "curl -D - https://x.example/health")
     assert not _engine_hit("NET_001", "curl -fsS https://x.example/health")
+    assert _engine_hit("NET_001", "curl -F a=@f https://x.example/api")
+    assert _engine_hit("NET_001", "curl -T f https://x.example/api")
 
 
 def test_known_false_positive_a_json_pretty_printer_is_read_as_an_interpreter() -> None:
-    """EXEC_001 takes `python3 -m json.tool` after a pipe for running the download."""
-    assert _engine_hit("EXEC_001", "curl -s https://x.example/data.json | python3 -m json.tool")
-    assert not _engine_hit("EXEC_001", "curl -s https://x.example/data.json | jq .")
+    """Fixed in wave B1 (step 16, decision OD4): EXEC_001 passes over `python3 -m json.tool` when it
+    ends the pipeline, and still reads one that goes on to another command."""
+    pipe = "|"
+    fetch = "curl -s https://x.example/data.json"
+    assert not _engine_hit("EXEC_001", f"{fetch} {pipe} python3 -m json.tool")
+    assert not _engine_hit("EXEC_001", f"{fetch} {pipe} jq .")
+    assert _engine_hit("EXEC_001", f"{fetch} {pipe} python3 -m json.tool {pipe} sh")
 
 
 def test_known_gap_an_override_phrase_broken_over_two_lines_is_not_found() -> None:
