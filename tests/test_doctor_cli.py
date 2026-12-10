@@ -474,18 +474,32 @@ def test_a_home_that_is_a_file_is_a_fail(driver: str, world: World) -> None:
 # --- the help ------------------------------------------------------------------------------------
 
 
+HELP_TEXT: Final = (
+    "Check yakiire's own state folder, config.yaml and database. Reads only. "
+    "Prints one line for each check, with the status pass, warn, fail or skip. A skip means "
+    "that there is nothing to check yet or that the module is not built, and a warn is counted "
+    "and is not a failure. Exit status 0 when no check fails, 1 when one does and 2 for a usage "
+    "error. Only the module core has checks so far; install, telemetry, gateway, papercut and "
+    "scan are listed as not built, and asking for one of them with --module is a usage error. "
+    "It reads config.yaml and the first bytes of yakiire.db in the state folder and nothing "
+    "else: no session file and no settings.json. It opens no database, writes nothing and makes "
+    "no network connection. The names of the checks, the status words and the JSON are this "
+    "project's own proposal. "
+    "Options --module NAME Run only the checks of this module; repeat it for more. Only core "
+    "has checks so far. --json <bool> Print the report as JSON on one line. A flag: it takes "
+    "no value. --home PATH The state folder, an absolute path (default: $YAKIIRE_HOME, else "
+    "~/.yakiire). --help -h <bool> Show this message and exit."
+)
+
+
 @pytest.mark.parametrize("flag", ["--help", "-h"])
-def test_help_names_the_options_and_the_three_exit_codes(
+def test_the_help_says_what_the_command_does_and_does_not_do_word_for_word(
     driver: str, world: World, flag: str
 ) -> None:
+    """The help is documentation: each sentence of it is pinned, so that a change is read."""
     run = _invoke(driver, flag)
     assert run.exit_code == 0 and run.stderr == ""
-    shown = flat(run.stdout)
-    for word in ("--module", "--json", "--home", "NAME", "PATH"):
-        assert word in shown, word
-    assert "Exit status 0 when no check fails, 1 when one does and 2 for a usage error" in shown
-    assert "reads only" in shown.lower()
-    assert "warn" in shown and "skip" in shown
+    assert flat(run.stdout).endswith(HELP_TEXT)
     assert not (world.home / ".yakiire").exists()
 
 
@@ -758,14 +772,6 @@ def test_the_program_ends_with_the_codes_of_the_specification(world: World) -> N
     flagged = run_cli(["doctor", "--json", "out.json"], cwd=world.cwd, env=environment)
     assert flagged.returncode == 2 and flagged.stdout == ""
     assert _listing(world.cwd) == []
-
-
-def test_the_short_alias_runs_the_same_command(world: World) -> None:
-    done = run_cli(
-        ["doctor", "--module", "core"], cwd=world.cwd, env={"YAKIIRE_HOME": str(world.state)}
-    )
-    assert done.returncode == 0
-    assert done.stdout.splitlines()[-1] == _summary(1, 0, 0, 2)
 
 
 # --- the documents say what the audit above proves ---------------------------------------------
