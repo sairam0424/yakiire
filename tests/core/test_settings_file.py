@@ -540,6 +540,76 @@ def test_a_refused_value_is_never_repeated_in_the_message(tmp_path: Path) -> Non
     assert LEAK not in str(_refusal(_home(tmp_path, text)))
 
 
+# --- the two ways back to the YAML 1.1 words: a %YAML directive and an explicit tag -------------
+#
+# YAML 1.2 reads `yes` and `on` as text, and the settings refuse text for a switch (OD12, D-S01-2).
+# The library reads them as booleans under a `%YAML 1.1` directive, and its `!!bool` constructor
+# knows them, quoted or not. A file that does either is refused, for each of the four switches.
+
+VERSION_MESSAGE: Final = "a %YAML directive may only name version 1.2"
+TAG_MESSAGE: Final = "a scalar may not carry an explicit YAML tag, except !!str"
+DIRECTIVE_1_1: Final = "%YAML 1.1\n---\n"
+BOOL_TAGGED: Final = {
+    "bool-tag-on-yes": "!!bool yes",
+    "bool-tag-on-on": "!!bool on",
+    "bool-tag-on-a-quoted-true": "!!bool 'true'",
+    "bool-tag-on-the-canonical-true": "!!bool true",
+    "bool-tag-verbatim": "!<tag:yaml.org,2002:bool> true",
+}
+
+
+def _switch_as(path: tuple[str, ...], value: str, prologue: str = "") -> str:
+    """A file that sets only the switch at `path` to `value` as written, after `prologue`."""
+    lines = [f"{'  ' * depth}{name}:" for depth, name in enumerate(path[:-1])]
+    lines.append(f"{'  ' * (len(path) - 1)}{path[-1]}: {value}")
+    return prologue + "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("word", ["yes", "on"])
+@pytest.mark.parametrize("path", FLAGS, ids=_dotted)
+def test_a_yaml_1_1_directive_cannot_turn_a_switch_on_with_a_word(
+    tmp_path: Path, path: tuple[str, ...], word: str
+) -> None:
+    home = _home(tmp_path, _switch_as(path, word, DIRECTIVE_1_1))
+    error = _refusal(home)
+    assert error.exit_code == EXIT_USAGE
+    assert str(error) == f"{home / FILENAME}: line 1, column 1: {VERSION_MESSAGE}"
+
+
+@pytest.mark.parametrize("spelling", BOOL_TAGGED.values(), ids=list(BOOL_TAGGED))
+@pytest.mark.parametrize("path", FLAGS, ids=_dotted)
+def test_an_explicit_bool_tag_cannot_turn_a_switch_on(
+    tmp_path: Path, path: tuple[str, ...], spelling: str
+) -> None:
+    text = _switch_as(path, spelling)
+    line = len(path)  # the switch is the last line of the file, one line per key of its path
+    column = text.splitlines()[line - 1].index("!") + 1
+    home = _home(tmp_path, text)
+    error = _refusal(home)
+    assert error.exit_code == EXIT_USAGE
+    assert str(error) == f"{home / FILENAME}: line {line}, column {column}: {TAG_MESSAGE}"
+
+
+@pytest.mark.parametrize("path", FLAGS, ids=_dotted)
+def test_a_yaml_1_2_directive_and_a_plain_true_still_open_the_switch(
+    tmp_path: Path, path: tuple[str, ...]
+) -> None:
+    home = _home(tmp_path, _switch_as(path, "true", "%YAML 1.2\n---\n"))
+    assert _read(_load(home), path) is True
+
+
+def test_a_str_tag_on_a_text_value_is_still_read(tmp_path: Path) -> None:
+    home = _home(tmp_path, "discover:\n  servers: [!!str https://a.example/mcp]\n")
+    assert _load(home).discover.servers == ("https://a.example/mcp",)
+
+
+def test_a_str_tag_on_a_word_does_not_make_it_a_boolean(tmp_path: Path) -> None:
+    home = _home(tmp_path, "scanner:\n  approve_without_tty: !!str true\n")
+    assert str(_refusal(home)) == (
+        f"{home / FILENAME}: scanner.approve_without_tty: expected true or false, got text"
+    )
+
+
 def test_a_reader_that_gives_neither_a_mapping_nor_a_problem_is_refused_not_defaulted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
