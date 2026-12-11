@@ -29,11 +29,14 @@ anchor what they find at the place the text came from:
   `SKILL.md` (a load-time command runs when the skill loads, so what it holds is code);
 - the commands of the hooks of a plugin (`hooks/hooks.json` and the `hooks` key of the manifest,
   see `hookcmd`) are decoded as the JSON strings they are and read as code, as an executable
-  component, with the note `hook command`, by `RESCAN_RULE_IDS` and the decode calls. A finding
-  stands at the line and column where the string of its command starts, one for each rule and
-  line, and it replaces the finding of the same rule on that line that the text of the file gave:
-  the text is read as before, so what that found is never lost, and a file that is not JSON gives
-  the text alone.
+  component, with the note `hook command`, by every rule that reads a script (`HOOK_RULE_IDS`:
+  all but the four that need a Markdown file, a `SKILL.md` or its frontmatter), by the two passes
+  above (the blobs and the tag characters that the command holds) and by the decode calls. A
+  finding stands at the line and column where the string of its command starts, one for each rule
+  and line, and it replaces the finding of the same rule on that line that the text of the file
+  gave, the ones of the passes above included (the pass of the commands runs last): the text is
+  read as before, so what that found is never lost, and a file that is not JSON gives the text
+  alone.
 
 `rules` limits a run to some rule ids and `without` leaves some out; the decoding passes follow
 the rule they belong to. Standard library only; no regex is compiled at import.
@@ -132,6 +135,9 @@ DECODE_RULE_IDS: Final = frozenset(
     }
 )
 RESCAN_RULE_IDS: Final = frozenset(CODE_RULES) | {"SCAN-DEP-001", "SCAN-DEP-002", SECRET_RULE_ID}
+# The rules that read a command of a hook: every rule of a file but those that need the file to be
+# Markdown (INJ-003), a `SKILL.md` (DYN-001) or to have the frontmatter of one (PERM-001, 002).
+HOOK_RULE_IDS: Final = FILE_RULE_IDS - {"SCAN-INJ-003", _DYN_001, _PERM_001, _PERM_002}
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,13 +242,11 @@ class _Run:
         for rule_id, rule in self._file_rules(parsed):
             self._apply(rule_id, rule)
         self._decode_calls()
-        self._hook_commands()
-        if self.wants(_INJ_006):
-            self._blobs()
-        if self.wants(_INJ_002):
-            self._tags()
+        for text, line, col in self._hidden_texts(self.view):
+            self._decoded(text, line, col)
         if self.wants(_DYN_001):
             self._commands()
+        self._hook_commands()  # last: what it finds replaces what the passes above found
 
     # --- the rules of the file ------------------------------------------------------------------
 
@@ -330,14 +334,20 @@ class _Run:
 
     # --- the passes over text that is not a file of its own -------------------------------------
 
-    def _blobs(self) -> None:
-        self.ctx.deadline.check()
-        for blob in self._guarded(_INJ_006, lambda: blobs(self.view, self.ctx)):
-            for text in decode_blobs(blob.text):
-                self._decoded(text, blob.line, blob.col)
+    def _hidden_texts(self, view: FileView) -> Iterator[tuple[str, int, int]]:
+        """The texts that the lines of `view` hide, each with the line and column (from 1) of what
+        hides it: what its base64 blobs decode to (INJ-006), then what its tag characters spell
+        (INJ-002). A pass follows the rule it belongs to."""
+        if self.wants(_INJ_006):
+            self.ctx.deadline.check()
+            for blob in self._guarded(_INJ_006, lambda: blobs(view, self.ctx)):
+                for text in decode_blobs(blob.text):
+                    yield text, blob.line, blob.col
+        if self.wants(_INJ_002):
+            yield from self._tag_texts(view)
 
-    def _tags(self) -> None:
-        for number, line in enumerate(self.view.lines, start=1):
+    def _tag_texts(self, view: FileView) -> Iterator[tuple[str, int, int]]:
+        for number, line in enumerate(view.lines, start=1):
             if line.isascii():
                 continue
             text = decode_tag_chars(line)
@@ -345,23 +355,27 @@ class _Run:
                 self.ctx.deadline.check()
                 # a tag character is always a hidden one, so there is a first
                 first, _ = next(iter_hidden(line))
-                self._decoded(text, number, first + 1)
+                yield text, number, first + 1
 
     def _decoded(self, text: str, line: int, col: int) -> None:
         """Read `text`, found hidden at (`line`, `col`) of the file, with the decode rules."""
-        note = join_notes(self.view.note, DECODED_NOTE)
+        for found in self._read_decoded(self.view, text):
+            self._take(tuple(replace(each, line=line, col=col) for each in found))
+
+    def _read_decoded(self, base: FileView, text: str) -> Iterator[tuple[RawFinding, ...]]:
+        """What each decode rule finds in `text`, which `base` hides: one tuple for each rule, with
+        the surface, the executable flag and the note of `base` and then the note `decoded`."""
         view = FileView.of(
-            self.view.rel,
+            base.rel,
             text,
-            surface=self.view.surface,
-            executable=self.view.executable,
-            note=note,
+            surface=base.surface,
+            executable=base.executable,
+            note=join_notes(base.note, DECODED_NOTE),
         )
         for rule_id, rule in _rules_of(DECODE_RULE_IDS):
             if self.wants(rule_id):
                 self.ctx.deadline.check()
-                found = self._found(rule_id, rule, view)
-                self._take(tuple(replace(each, line=line, col=col) for each in found))
+                yield self._found(rule_id, rule, view)
 
     def _commands(self) -> None:
         if not self.view.is_skill_md:
@@ -408,8 +422,9 @@ class _Run:
         found: dict[tuple[str, int], RawFinding],
         calls: dict[int, RawFinding],
     ) -> None:
-        """Read one hook command with the code rules; the first finding of a rule on a line of
-        the file stays, and so does the first decode call."""
+        """Read one hook command as a script is read: with the rules of `HOOK_RULE_IDS`, with the
+        texts its blobs and its tag characters hide, and with the decode calls. The first finding
+        of a rule on a line of the file stays, and so does the first decode call."""
         view = FileView.of(
             self.view.rel,
             command.text,
@@ -417,19 +432,29 @@ class _Run:
             executable=True,
             note=HOOK_COMMAND_NOTE,
         )
-        for rule_id, rule in _rules_of(RESCAN_RULE_IDS):
-            if not self.wants(rule_id):
-                continue
-            self.ctx.deadline.check()
-            hits = self._found(rule_id, rule, view)
-            self._watch_cap(hits)
-            for each in hits:
-                moved = _at_string(each, command)
-                found.setdefault((moved.rule_id, moved.line), moved)
+        for rule_id, rule in _rules_of(HOOK_RULE_IDS):
+            if self.wants(rule_id):
+                self.ctx.deadline.check()
+                self._keep(found, command, self._found(rule_id, rule, view))
+        for text, _, _ in self._hidden_texts(view):
+            for hits in self._read_decoded(view, text):
+                self._keep(found, command, hits)
         if not self.wants(_EXEC_003):
             return
         for each in self._guarded(_EXEC_003, lambda: decode_calls(view, self.ctx)):
             calls.setdefault(command.line, _at_string(each, command))
+
+    def _keep(
+        self,
+        found: dict[tuple[str, int], RawFinding],
+        command: HookCommand,
+        hits: tuple[RawFinding, ...],
+    ) -> None:
+        """Keep the first finding of a rule on a line of the file, put at its command's string."""
+        self._watch_cap(hits)
+        for each in hits:
+            moved = _at_string(each, command)
+            found.setdefault((moved.rule_id, moved.line), moved)
 
 
 def _rules_of(ids: frozenset[str]) -> tuple[tuple[str, RuleFn], ...]:
