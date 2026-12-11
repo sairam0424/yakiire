@@ -11,12 +11,13 @@ followed by a command that a shell runs on its own.
 
 The decision (the lead's, final): reading must never lose a finding that reading each physical
 line on its own finds. For each unit of two physical lines or more a rule reads the joined text
-and then each physical line of the unit alone, with the same patterns, windows and deadline. The
-physical line that holds the hit of the joined read keeps it, its column and its digest, and is
-not read again (a hit that both reads find is one finding, and what the joined read found does not
-change); every other physical line that holds a hit gives a finding of its own. The fingerprint of
-a finding of the joined read is the stripped joined text, the fingerprint of one of a physical
-read the stripped physical line (OD4 e).
+and then each physical line of the unit alone, with the same patterns, windows and deadline. A
+physical line that holds a hit gives one finding, the earlier by column of its hit in the joined
+read and its hit alone: the joined hit keeps the line on a tie (what the joined read found does not
+change), a hit of the line alone that starts earlier takes it (the first match of a line can be
+glued away by the join; `test_rules_logical_earliest.py` holds that case). The fingerprint of a
+finding of the joined read is the stripped joined text, the fingerprint of one of a physical read
+the stripped physical line (OD4 e).
 
 This file holds the oracle table (written from the decision, not from the code), the scans of a
 script, of a fenced block of `SKILL.md` and of prose, the digests, the regex calls and the
@@ -420,16 +421,18 @@ def test_a_unit_of_several_lines_is_read_whole_and_line_by_line_and_nothing_else
     assert clock_reads(reader, view) == reads_of(view)
 
 
-def test_the_line_that_holds_the_hit_of_the_joined_read_is_not_read_again() -> None:
-    """Both reads would find the same hit there and the joined one is kept, so the physical read
-    of that line is left out: the hit on line 1 costs the joined read and line 2; the hit on
-    line 2, the joined read and line 1."""
+def test_the_line_that_holds_the_hit_of_the_joined_read_is_read_alone_too() -> None:
+    """The hit of the joined read is the first match of the unit, which is not always the earliest
+    of its line: the join can glue the first match of that line to the word before it, as in
+    `x` and a backslash above a line that holds a download twice. So the line of that hit is read
+    alone as well, and a hit of a unit costs the joined read and each of its lines, whatever line
+    the hit is on."""
     first = view_of((f"{DOWNLOAD} {BS}", "echo done"), "code", SCRIPT)
     second = view_of((f"echo go {BS}", DOWNLOAD), "code", SCRIPT)
     assert places_of(exec_001(first, make_ctx())) == ((1, 1),)
     assert places_of(exec_001(second, make_ctx())) == ((2, 1),)
-    assert clock_reads(exec_001, first) == 1 + 1
-    assert clock_reads(exec_001, second) == 1 + 1
+    assert clock_reads(exec_001, first) == 1 + 2
+    assert clock_reads(exec_001, second) == 1 + 2
     # the other three rules find nothing there, so they read the joined text and both lines
     assert clock_reads(net_001, first) == 1 + 2
 

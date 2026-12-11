@@ -27,12 +27,15 @@ and the excerpt of a finding of that read are those of the joined text, and it i
 physical line and column where its match starts. A line that nothing joins reads exactly as it did
 without the flag, which is off by default. A join may only add findings: a logical line of two
 physical lines or more is read whole and then each of its physical lines alone, with the same
-patterns, windows and deadline. The physical line that holds the hit of the joined read keeps that
-hit (and is not read again); each of the others gives a finding of its own when it holds a hit,
-fingerprinted over its own line as before the join existed. The joined text drops a trailing
-backslash with nothing in its place, so it can glue the last word of a line to the first word of
-the next and lose a boundary that a pattern needs, as in a comment or a line of prose that ends in
-a backslash.
+patterns, windows and deadline. A physical line that holds a hit gives one finding, at the earlier
+column of its hit in the joined read (the one at which the match of the joined text starts on that
+line) and of its hit alone: the joined hit keeps the line when both start at the same column, so
+its digest is the joined text, and a hit of the line alone that starts earlier takes the line, with
+a digest of its own line as before the join existed. The joined text drops a trailing backslash with
+nothing in its place, so it can glue the last word of a line to the first word of the next and lose
+a boundary that a pattern needs, as in a comment or a line of prose that ends in a backslash: the
+joined read then skips the first match of that line, or all of them, and the read of the line alone
+finds what wave A found.
 
 A rule with `extra_patterns` reads more than one constant: the patterns of all of them are read in
 one pass, so the match that starts first places the finding and a line, or a logical line, that
@@ -195,8 +198,11 @@ def _unit_hits(
     """The hits of `unit` in the order of the file, one for each physical line at most. A join may
     only add findings: the text of the unit is read first, then each of its physical lines alone
     (the join can glue the word before a line to the first word of that line, and so destroy the
-    boundary that a pattern asks for). The line that the joined read has a hit on keeps that hit,
-    its column and its digest, and is not read again: both reads find the same hit there."""
+    boundary that a pattern asks for). A line that both reads have a hit on keeps the earlier of the
+    two (by column), and the joined one when they start at the same column, which keeps the digest
+    that the joined read has always given. The read of the joined text hits the line where its
+    match starts: when the glue hides the first match of that line, the read of the line alone
+    starts earlier and is the hit that wave A reported."""
     hits: dict[int, _Hit] = {}
     joined = _first_hit(ctx, unit.text, patterns, whole=whole, shadow=shadow)
     if joined is not None:
@@ -204,10 +210,11 @@ def _unit_hits(
         hits[number] = _Hit(number, col, unit.text, joined[1])
     for index, line in enumerate(unit.parts):
         number = unit.first + index
-        if number in hits:
-            continue
         alone = _first_hit(ctx, line, patterns, whole=whole, shadow=shadow)
-        if alone is not None:
+        if alone is None:
+            continue
+        kept = hits.get(number)
+        if kept is None or alone[0] + 1 < kept.col:
             hits[number] = _Hit(number, alone[0] + 1, line, alone[1])
     return [hits[number] for number in sorted(hits)]
 

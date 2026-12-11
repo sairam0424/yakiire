@@ -781,12 +781,27 @@ def test_the_shadow_copy_of_a_joined_line_is_read_and_its_hit_is_located() -> No
 
 def test_the_shadow_hit_of_a_joined_line_stays_inside_its_last_physical_line() -> None:
     # NFKC expands a ligature, so the shadow is longer than the text and its offsets drift: the
-    # match starts at 61 of a text of 60 characters and is placed on the last character of it.
+    # joined read puts the match on the last character of a text of 60 characters (it starts at 61
+    # of the shadow). The phrase is whole on line 2, which the line alone reads exactly, at
+    # column 1: the earlier of the two hits of that line is the finding.
     rule = LineRule("SCAN-INJ-001", "INJ_001", Severity.HIGH, 0.8, shadow=True, logical=True)
     first = "\ufb01" * 30 + " " + BS
     second = f"ig{ZWSP}nore previous instructions"
     (found,) = line_hits(script((first, second)), make_ctx(), rule)
+    assert (found.line, found.col) == (2, 1)
+    assert found.line_digest == line_digest(second)
+    assert "ignore previous instructions" in found.excerpt  # cut from the shadow, not the text
+
+
+def test_a_drifted_shadow_hit_of_the_joined_read_alone_is_placed_on_the_last_character() -> None:
+    # The phrase is split over the two lines, so no line holds it alone and only the joined read
+    # finds it: its offset (61) is past the text of 60 characters and is placed on the last one.
+    rule = LineRule("SCAN-INJ-001", "INJ_001", Severity.HIGH, 0.8, shadow=True, logical=True)
+    first = "\ufb01" * 30 + f" ig{ZWSP}nore " + BS
+    second = "previous instructions"
+    (found,) = line_hits(script((first, second)), make_ctx(), rule)
     assert (found.line, found.col) == (2, len(second))
+    assert found.line_digest == line_digest(f"{first[:-1]}{second}")
     assert "ignore previous instructions" in found.excerpt  # cut from the shadow, not the text
 
 

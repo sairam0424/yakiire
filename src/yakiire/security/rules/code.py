@@ -10,7 +10,8 @@ confidence are those of the catalogue. `exec_001`, `net_001`, `exec_006` and `ne
 lines (`rules.logical`): a command that is continued with a backslash, or with a pipe at the end of
 a line or at the start of the next, is one line, and a finding is placed at the physical line where
 its match starts. A join only adds findings: each physical line of a joined line is read on its own
-as well, so a comment or a line of prose that ends in a backslash does not hide the line below it.
+as well, so a comment or a line of prose that ends in a backslash does not hide the line below it,
+and a line that both reads find a match on is reported at the earlier of the two columns.
 `exec_001` reads the constants `EXEC_001` and `EXEC_001_DECODE` in one pass, so a
 line that holds a match of each is one finding at the earliest column. The other rules read
 physical lines. Three depend on the file. `cred_001`: a credential store path (the cookie and login
