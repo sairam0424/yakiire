@@ -14,31 +14,29 @@ Contract text (plan, exit criteria, FINAL ACCEPTANCE SCRIPT, and IC-20):
 
 Reading. The acceptance script reads `git diff main...HEAD`, so the guards are held to the diff base
 that `tests/contracts/diff_base.py` resolves: the merge base of HEAD and the nearer of `origin/main`
-and `main` (the one with the fewer commits to HEAD), else of HEAD and the tag `wave-a-base` (the
-state of the repository when the lanes were forked), else none. Since the base, no path under
-tests/ or .github/ was deleted, modified or
-changed in type (a rename counts as a delete and an add, so a moved test is seen). What else may
-be modified depends on the base: against `main` the A2 list of the plan (the base of the wave
-itself changed pyproject.toml, uv.lock, clock.py and core/__init__.py, and added .gitattributes,
-and A2 and A4 allow that), against the tag only the five stubs the two lanes replace and the four
-files of the docs wave. The protected files are not touched at all (not even by an added file
-under .github/): against `main` that is the list without the three files the base of the wave
-changed (pyproject.toml, uv.lock, .gitattributes), against the tag the whole list. pyproject.toml
-gained only the two requirement lines of A4.
+and `main`, else of HEAD and the tag `wave-a-base`, else none. Since the base, no path under tests/
+or .github/ was deleted, modified or changed in type (a rename counts as a delete and an add). What
+else may be modified depends on the base: against `main` the A2 list of the plan, against the tag
+only the five stubs the two lanes replace and the four files of the docs wave. The protected files
+are not touched at all, against `main` as against the tag: the whole list, `uv.lock`,
+`pyproject.toml` and `.gitattributes` included (J3, 12 December 2026: they were exempt against
+`main` before wave A was on it). pyproject.toml gained only the two requirement lines of A4. No file
+that decides how the tests are found, hooked and run (`guards_b.JUDGE_FILE_NAMES`: a `conftest.py`,
+a pytest configuration file) was added or changed, in any folder: a test says so, and so does an
+error at import, which a `conftest.py` that skips every test cannot skip.
 
 The owner's allow-list. Wave B1 must edit existing wave-A tests and scanner sources, which these
 guards refuse by design once wave A is on `main`. On 10 December 2026 the owner approved a closed
 list of those edits (decision OD7, `tests/contracts/owner_approved_edits.py`): a test of
-`TEST_EDITS` may be MODIFIED, and against `main` a source file of `SRC_EDITS` may be modified
-besides the A2 list. Nothing else is excused: a listed test that is deleted, renamed away or changed
-in type is still blamed, no workflow is ever excused, and a test or source file that is on no list
-is blamed as before.
+`APPROVED_TEST_EDITS` (`TEST_EDITS` and the late rows of 12 December 2026) may be MODIFIED, and
+against `main` a source file of `SRC_EDITS` may be modified besides the A2 list. Nothing else is
+excused: a listed test that is deleted, renamed away or changed in type is still blamed, no
+workflow is ever excused, and a test or source file that is on no list is blamed as before.
 
 A checkout where no base resolves, or without git, skips these tests and prints why; the detectors
-and the resolution are run on throwaway repositories
-below `tmp_path` (one of them shaped like this branch after `main` was merged into it), so a guard
-that cannot see a changed test, or that blames `main` for its own change, fails here and not only
-on someone else's machine.
+and the resolution are run on throwaway repositories below `tmp_path` (one of them shaped like this
+branch after `main` was merged into it), so a guard that cannot see a changed test, or that blames
+`main` for its own change, fails here and not only on someone else's machine.
 """
 
 import os
@@ -65,24 +63,28 @@ from tests.contracts.guards_b import (
     EXPECTED_DEPENDENCIES_ADDED,
     LANE_STUBS,
     PROTECTED,
-    PROTECTED_VS_MAIN,
     Change,
     GuardError,
     changes,
     commit_all,
+    describe_changes,
     git,
     init_repo,
     is_approved_test_edit,
     is_unexpected,
+    judge_file_changes,
     protected_changes,
     pyproject_problems,
+    refuse_judge_file_changes,
     tag_here,
     unavailable,
     unexpected_changes,
 )
 from tests.contracts.need_base import need_base, need_main_base
-from tests.contracts.owner_approved_edits import NEVER_ALLOWED_FILES, SRC_EDITS, TEST_EDITS
+from tests.contracts.owner_approved_edits import APPROVED_TEST_EDITS, NEVER_ALLOWED_FILES, SRC_EDITS
 from tests.support.paths import REPO_ROOT
+
+refuse_judge_file_changes(REPO_ROOT)  # at collection: a skipping conftest.py skips the tests
 
 # --- the detectors, on a repository made for the test -------------------------------------------
 
@@ -370,7 +372,7 @@ def seed_with_the_approved_lists(tmp_path: Path) -> Path:
     (a workflow, a support module, a fixture, the helpers of the judge), tagged `wave-a-base`."""
     repo = tmp_path / "repo"
     init_repo(repo)
-    for name in (*TEST_EDITS, *SRC_EDITS, *ON_NO_LIST):
+    for name in (*APPROVED_TEST_EDITS, *SRC_EDITS, *ON_NO_LIST):
         write(repo, name, "x = 1\n")
     commit_all(repo, "base")
     tag_here(repo, TAG)
@@ -381,17 +383,17 @@ def test_every_file_of_the_two_real_lists_may_be_modified_and_none_may_be_delete
     tmp_path: Path,
 ) -> None:
     repo = seed_with_the_approved_lists(tmp_path)
-    for name in (*TEST_EDITS, *SRC_EDITS):
+    for name in (*APPROVED_TEST_EDITS, *SRC_EDITS):
         write(repo, name, "x = 2\n")
     commit_all(repo, "edit them all")
     allowed = A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
-    assert unexpected_changes(repo, TAG, allowed, TEST_EDITS) == ()
-    for name in (*TEST_EDITS, *SRC_EDITS):
+    assert unexpected_changes(repo, TAG, allowed, APPROVED_TEST_EDITS) == ()
+    for name in (*APPROVED_TEST_EDITS, *SRC_EDITS):
         git(repo, "rm", "-q", name)
     commit_all(repo, "delete them all")
-    gone = unexpected_changes(repo, TAG, allowed, TEST_EDITS)
+    gone = unexpected_changes(repo, TAG, allowed, APPROVED_TEST_EDITS)
     assert {(change.status, change.path) for change in gone} == {
-        ("D", name) for name in (*TEST_EDITS, *SRC_EDITS)
+        ("D", name) for name in (*APPROVED_TEST_EDITS, *SRC_EDITS)
     }
 
 
@@ -403,7 +405,7 @@ def test_a_file_that_is_on_no_list_is_still_blamed_beside_the_two_real_lists(
         write(repo, name, "x = 3\n")
     commit_all(repo, "edit what no list names")
     allowed = A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
-    found = unexpected_changes(repo, TAG, allowed, TEST_EDITS)
+    found = unexpected_changes(repo, TAG, allowed, APPROVED_TEST_EDITS)
     assert {change.path for change in found} == set(ON_NO_LIST)
     assert {change.status for change in found} == {"M"}
 
@@ -457,21 +459,24 @@ def test_the_protected_files_are_the_ones_of_a3_and_the_three_of_the_base() -> N
 
 
 def test_the_protected_files_against_main_are_those_the_base_of_the_wave_left_alone() -> None:
-    assert set(PROTECTED_VS_MAIN) == {
+    # J3 (12 December 2026). The name is kept: this pinned the three files that the base of the
+    # wave changed against the main of that time (pyproject.toml, uv.lock, .gitattributes), which
+    # were left out of the protected files against main. Wave A is on main: nothing is left out.
+    assert set(PROTECTED) == {
         ".github/",
         "src/yakiire/core/store_schema.sql",
         "src/yakiire/core/folderhash.py",
         "src/yakiire/core/redact.py",
-    }
-    assert set(PROTECTED) - set(PROTECTED_VS_MAIN) == {
         "pyproject.toml",
         "uv.lock",
         ".gitattributes",
     }
-    assert all(path in PROTECTED_VS_MAIN or path.startswith(".github/") for path in A3_PATHS), (
+    assert all(path in PROTECTED or path.startswith(".github/") for path in A3_PATHS), (
         "every path of A3 is held, directly or through the folder .github/"
     )
-    assert set(A2_ALLOWED_VS_MAIN).isdisjoint(PROTECTED_VS_MAIN)
+    assert set(A2_ALLOWED_VS_MAIN) & set(PROTECTED) == {"pyproject.toml", "uv.lock"}, (
+        "A2 as the plan wrote it allows these two to be modified; the protection refuses them"
+    )
 
 
 def test_the_allowed_lists_are_the_ones_of_the_plan() -> None:
@@ -605,14 +610,16 @@ def allowed_modifications(base: DiffBase) -> frozenset[str]:
 
 def unexpected_since(repo: Path, base: DiffBase) -> tuple[Change, ...]:
     """The changes the guard blames since `base`: those that are on none of the allowed lists. A
-    test is excused only when the owner approved its modification (TEST_EDITS, decision OD7)."""
-    return unexpected_changes(repo, base.sha, allowed_modifications(base), TEST_EDITS)
+    test is excused only when the owner approved its modification (APPROVED_TEST_EDITS)."""
+    return unexpected_changes(repo, base.sha, allowed_modifications(base), APPROVED_TEST_EDITS)
 
 
-def protected_paths(base: DiffBase) -> tuple[str, ...]:
-    """The paths that may not differ at all since `base`: those of PROTECTED that the base of the
-    wave left alone against main, the whole list against the tag."""
-    return PROTECTED_VS_MAIN if base.is_main else PROTECTED
+FIXTURE_BASE_FILES: Final = (".gitattributes", "pyproject.toml", "uv.lock")  # the fixture's own
+
+
+def protected_since(repo: Path, base: DiffBase) -> tuple[str, ...]:
+    """The paths of PROTECTED that differ in any way since `base`, main or the tag alike (J3)."""
+    return protected_changes(repo, base.sha, PROTECTED)
 
 
 def test_no_test_or_workflow_file_was_deleted_or_modified_since_the_base() -> None:
@@ -633,7 +640,7 @@ def test_only_the_allowed_files_were_modified_since_the_base() -> None:
 
 def test_the_protected_files_are_untouched_since_the_base() -> None:
     base = need_base(REPO_ROOT)
-    found = protected_changes(REPO_ROOT, base.sha, protected_paths(base))
+    found = protected_since(REPO_ROOT, base)
     assert found == (), f"A3: changed since the diff base {base.label}"
 
 
@@ -657,6 +664,12 @@ def test_pyproject_gained_only_the_two_requirement_lines_since_main() -> None:
     assert pyproject_problems(REPO_ROOT, base.sha, allowed=EXPECTED_DEPENDENCIES_ADDED) == ()
 
 
+def test_no_conftest_or_pytest_configuration_file_was_added_or_changed_since_the_base() -> None:
+    base = need_base(REPO_ROOT)
+    found = judge_file_changes(REPO_ROOT, base.sha)
+    assert found == (), f"A2: a conftest.py or pytest config changed: {describe_changes(found)}"
+
+
 # --- the guards, on a branch that has main merged into it -----------------------------------------
 
 
@@ -678,7 +691,7 @@ def test_what_main_changed_and_the_branch_merged_is_not_blamed_on_the_branch(
     base = base_of(repo)
     assert base.is_main
     assert blamed(repo) == ()
-    assert protected_changes(repo, base.sha, protected_paths(base)) == ()
+    assert protected_since(repo, base) == FIXTURE_BASE_FILES, "its own files, not what main changed"
     assert pyproject_problems(repo, base.sha) == ()
     assert unexpected_changes(repo, TAG, LANE_STUBS | DOC_FILES) != (), "the tag would blame main"
 
@@ -703,7 +716,7 @@ def test_a_workflow_changed_again_on_top_of_the_change_of_main_is_seen(tmp_path:
     commit_all(repo, "ci")
     base = base_of(repo)
     assert blamed(repo) == (("M", WORKFLOW),)
-    assert protected_changes(repo, base.sha, protected_paths(base)) == (WORKFLOW,)
+    assert protected_since(repo, base) == tuple(sorted((WORKFLOW, *FIXTURE_BASE_FILES)))
 
 
 def test_a_workflow_added_after_the_merge_is_a_protected_change(tmp_path: Path) -> None:
@@ -711,9 +724,8 @@ def test_a_workflow_added_after_the_merge_is_a_protected_change(tmp_path: Path) 
     write(repo, ".github/workflows/new.yml", "name: new\n")
     commit_all(repo, "a new workflow")
     base = base_of(repo)
-    assert protected_changes(repo, base.sha, protected_paths(base)) == (
-        ".github/workflows/new.yml",
-    )
+    added = ".github/workflows/new.yml"
+    assert protected_since(repo, base) == tuple(sorted((added, *FIXTURE_BASE_FILES)))
 
 
 def test_a_protected_source_file_changed_after_the_merge_is_seen(tmp_path: Path) -> None:
@@ -721,7 +733,7 @@ def test_a_protected_source_file_changed_after_the_merge_is_seen(tmp_path: Path)
     write(repo, REDACT, "x = 2\n")
     commit_all(repo, "edit redact")
     base = base_of(repo)
-    assert protected_changes(repo, base.sha, protected_paths(base)) == (REDACT,)
+    assert protected_since(repo, base) == tuple(sorted((REDACT, *FIXTURE_BASE_FILES)))
     assert blamed(repo) == (("M", REDACT),)
 
 
@@ -746,14 +758,12 @@ def test_a_third_requirement_added_after_the_merge_is_a_problem(tmp_path: Path) 
 def test_the_lists_that_hold_against_the_tag_are_the_strict_ones() -> None:
     from_the_tag = DiffBase(TAG, SOME_SHA)
     assert allowed_modifications(from_the_tag) == LANE_STUBS | DOC_FILES
-    assert protected_paths(from_the_tag) == PROTECTED
 
 
 def test_the_lists_that_hold_against_main_are_those_of_the_plan() -> None:
     for source in (ORIGIN_MAIN, MAIN):
         from_main = DiffBase(source, SOME_SHA)
         assert allowed_modifications(from_main) == A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
-        assert protected_paths(from_main) == PROTECTED_VS_MAIN
 
 
 def test_a_test_or_workflow_is_seen_even_when_the_allowed_list_names_it(tmp_path: Path) -> None:

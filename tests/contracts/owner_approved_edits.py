@@ -44,16 +44,24 @@ for the owner.
 What may never be on a list: `NEVER_ALLOWED_PREFIXES` and `NEVER_ALLOWED_FILES` (the workflows, the
 support modules, the fixtures and the helpers of the judge that the guards are built from), and the
 protected source files of A3. A path that is not in the diff base (a new file) is not an edit and
-does not belong here.
+does not belong here. Nor does a file that decides how the tests are found, hooked and run
+(`conftest.py`, the pytest configuration files): the guards refuse one that is added or changed
+whatever a list says (`guards_b.JUDGE_FILE_NAMES`).
 
-When wave B1 lands. The lists are NOT emptied by hand: they stay on `main` as the frozen record of
-what wave B1 was allowed to change. The diff base moves to the merge and no listed path differs
-from it, so the lists excuse nothing of that diff; they would excuse a later edit of a listed file,
-and a later wave replaces them in a judge step that the owner approves then. Emptying them by hand
-is no step that works: it edits two files that are on no list, which these guards blame, and tests
-assert that the lists are not empty. The derivation tests do not change when wave B1 lands either,
-because an existing file is a file of the wave-A commit (`WAVE_A_COMMIT` in
-`test_owner_approved_edits.py`), not a file of the diff base.
+`LATE_TEST_EDITS`, the rows after the plan. A row of `TEST_EDITS` must have a source in RED-SET.md
+or in the plan, which `test_owner_approved_edits.py` re-derives and which must stay strict. A file
+that the owner approved AFTER the plan has no such source, so it is not in `TEST_EDITS`: it is a row
+of `LATE_TEST_EDITS`, a separate read-only mapping that the derivation does not read, with the same
+shape as the others (an existing test, never a workflow, a fixture, a support module, a helper of
+the judge, a `conftest.py` or an absolute or `..` path), pinned by its own row count and digest in
+`test_judge_j3_late_rows.py`, and disjoint from `TEST_EDITS`. `APPROVED_TEST_EDITS` is the two
+together: the mapping that IC-20 and A2 read. A row enters `LATE_TEST_EDITS` only by an answer of
+the owner, and its reason begins `OD7: owner-approved <date>` and records what the answer was for.
+The one row is the owner's answer of 12 December 2026 to the question on three things, `One judge
+step, all three (Recommended)`: the late row of `tests/contracts/test_docs_gap_scan_budget.py` (the
+docs lane of the final review, DOCS-3, measured that a file of blank lines costs about 24 seconds
+per MiB, not 10, and corrected the sentence and the recorded figure of that wave-A test), the
+refusal of an added or modified `conftest.py`, and the protection of `uv.lock`.
 """
 
 import re
@@ -63,6 +71,12 @@ from typing import Final
 
 # What the reason of a row begins with: the id of the decision that allows it, `OD1: ...`.
 DECISION_ID: Final = re.compile(r"^OD\d+: \S")
+# What the reason of a late row begins with: `OD7: owner-approved 12 December 2026, why`.
+LATE_DECISION: Final = re.compile(
+    r"^OD7: owner-approved (?:[1-9]|[12]\d|3[01]) "
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December) "
+    r"\d{4}, \S"
+)
 NEVER_ALLOWED_PREFIXES: Final = (".github/", "tests/support/", "tests/fixtures/")
 NEVER_ALLOWED_FILES: Final = frozenset(
     {
@@ -127,3 +141,14 @@ SRC_EDITS: Final[Mapping[str, str]] = MappingProxyType(
         "src/yakiire/security/text.py": _LANE_X,
     }
 )
+
+LATE_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "tests/contracts/test_docs_gap_scan_budget.py": (
+            "OD7: owner-approved 12 December 2026, final review DOCS-3, "
+            "the recorded cost of a file of blank lines"
+        ),
+    }
+)
+
+APPROVED_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType({**TEST_EDITS, **LATE_TEST_EDITS})

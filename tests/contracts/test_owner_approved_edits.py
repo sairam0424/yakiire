@@ -1,38 +1,36 @@
 """The edits of existing files that the owner approved for wave B1, and where each one comes from.
 
-`tests/contracts/owner_approved_edits.py` holds two read-only lists (decisions OD1 and OD7; its
-docstring records the owner's approval). The diff guards (IC-20 and A2 to A4) accept a modified
-file only when it is on one of them. What is pinned here:
+`owner_approved_edits.py` holds two derived read-only lists (decisions OD1 and OD7) and
+`LATE_TEST_EDITS`, the owner's rows of 12 December 2026 (`test_judge_j3_late_rows.py`). The diff
+guards (IC-20, A2 to A4) accept a modified file only when it is on one of them. What is pinned here:
 
-- the lists are read-only mappings from a repository path to a reason that begins with a decision
-  id; they name no workflow, no fixture, no support module and none of the helpers of the judge
-  (`ratio_b.py`, `diff_base.py`, `need_base.py`, `diff_base_repos.py`), no protected source file,
-  and nothing the A2 list already allows; the three judge files are the only rows of OD7;
-- every listed path exists in the diff base (so a list cannot allow a new file) and in the wave-A
-  commit (below);
-- the lists are the ones the owner approved (34 test rows, 8 source rows): the digest of each is
-  pinned, so a path added, dropped or re-worded by hand is a red test everywhere. The pin is a
-  change detector and not an authority (JUDGE-1): it does not stop a deliberate edit of a list and
-  of its pin in one diff, and the owner's review of that diff is the gate;
-- the lists are DERIVED, and the derivation is re-run here from the planning folder (a
+- the lists are read-only mappings from a path to a reason that begins with a decision id; they name
+  no workflow, no fixture, no support module, no helper of the judge, no protected source file and
+  nothing the A2 list already allows; the three judge files are the only OD7 rows of the two;
+- every listed path, a late row too, exists in the diff base (so a list cannot allow a new file) and
+  in the wave-A commit (below);
+- the lists are the ones the owner approved (34 + 8 rows): the digest of each is pinned, so a hand
+  edit fails everywhere. The pin is a change detector, not an authority (JUDGE-1): an edit of a list
+  and of its pin in one diff gets through, and the owner's review of that diff is the gate;
+- the two lists are DERIVED, and the derivation is re-run here from the planning folder (a
   `scratch-pad/` above the repository holds `yakiire-wave-b1/RED-SET.md` and
-  `yakiire-wave-b/PLAN-B1.json`; the test is skipped, with the reason printed, where it does not).
+  `yakiire-wave-b/PLAN-B1.json`; skipped, with the reason printed, where it is not there).
   TEST_EDITS is the union of: every test file in the `By file` table of RED-SET.md, in the heading
-  of one of its per-test blocks (sections 1 and 2; the notes of sections 3 to 5 do not count), or
-  named bare or in braces in the `why:` line of such a block and found exactly once among the
-  tests of the wave-A commit; the leading path of each entry of `existingTestsAffected` of each
-  step of the plan; and the three judge files (OD7). A block whose kind is NOT-A-PREMISE-EDIT (a
-  timing limit that flakes under load: re-run on a quiet machine, never edited) gives no row and
-  no name (JUDGE-4). SRC_EDITS is every existing source file that the owned paths of the lanes
-  X-scanner and C-config-doctor name, apart from a clause that says `only if` and from the paths
-  the A2 list already allows (`src/yakiire/cli.py`). A path added by hand, without a source, fails;
+  of one of its per-test blocks (sections 1 and 2, not the notes of 3 to 5), or named bare or in
+  braces in the `why:` line of such a block and found exactly once among the tests of the wave-A
+  commit; the leading path of each `existingTestsAffected` entry of each step of the plan; and the
+  three judge files (OD7). A block of kind NOT-A-PREMISE-EDIT (a timing limit that flakes under
+  load: re-run on a quiet machine, never edited) gives no row and no name (JUDGE-4). SRC_EDITS is
+  every existing source file that the owned paths of the lanes X-scanner and C-config-doctor name,
+  apart from a clause that says `only if` and from the A2 paths (`src/yakiire/cli.py`). A path added
+  by hand, without a source, fails;
 - an existing file is a file of the wave-A commit, pinned in full (`WAVE_A_COMMIT`, main 0399207)
-  and read with git: not of the working tree, not of the diff base, which moves to the merge when
-  wave B1 lands (JUDGE-3). Where that commit is not in the clone (a shallow clone) the derivation
-  tests skip with a reason that names it; in a whole clone they fail;
+  and read with git, not of the working tree or of the diff base, which moves to the merge when wave
+  B1 lands (JUDGE-3); without that commit (a shallow clone) the derivation tests skip, in a whole
+  clone they fail;
 - a SIMULATED LANDING: a throwaway clone of HEAD, with `origin/main` moved to HEAD, runs this file,
-  IC-20 and the static guards: none fails, each of the three shows a passed test (`-rsp`), and each
-  skip is the missing planning folder;
+  IC-20, the static guards and the late-row tests: none fails, each shows a passed test (`-rsp`)
+  and each skip is the missing planning folder;
 - the derivation is run on small invented inputs, so that a loosened rule of it fails too.
 """
 
@@ -67,7 +65,9 @@ from tests.contracts.guards_b import (
 )
 from tests.contracts.need_base import need_main_base
 from tests.contracts.owner_approved_edits import (
+    APPROVED_TEST_EDITS,
     DECISION_ID,
+    LATE_TEST_EDITS,
     NEVER_ALLOWED_FILES,
     NEVER_ALLOWED_PREFIXES,
     SRC_EDITS,
@@ -671,7 +671,7 @@ def test_the_test_edits_use_od1_for_premise_edits_and_od7_for_the_three_judge_fi
 
 
 def test_a_path_is_a_clean_repository_relative_python_file_of_the_right_folder() -> None:
-    for listed, folder in ((TEST_EDITS, "tests/"), (SRC_EDITS, "src/yakiire/")):
+    for listed, folder in ((APPROVED_TEST_EDITS, "tests/"), (SRC_EDITS, "src/yakiire/")):
         for path in listed:
             assert path.startswith(folder), path
             assert path.endswith(".py"), path
@@ -682,11 +682,12 @@ def test_a_path_is_a_clean_repository_relative_python_file_of_the_right_folder()
 
 def test_the_two_lists_share_no_path_and_the_source_list_adds_nothing_a2_allows() -> None:
     assert set(TEST_EDITS).isdisjoint(SRC_EDITS)
+    assert set(LATE_TEST_EDITS).isdisjoint(TEST_EDITS), "the derivation must not see a late row"
     assert set(SRC_EDITS).isdisjoint(A2_ALLOWED_VS_MAIN)
 
 
 def test_no_list_names_a_workflow_a_fixture_a_support_module_or_a_helper_of_the_judge() -> None:
-    for path in (*TEST_EDITS, *SRC_EDITS):
+    for path in (*APPROVED_TEST_EDITS, *SRC_EDITS):
         assert not path.startswith(NEVER_ALLOWED_PREFIXES), path
         assert path not in NEVER_ALLOWED_FILES, path
         assert not path.startswith(PROTECTED), path
@@ -716,7 +717,7 @@ def test_the_lists_are_the_ones_the_owner_approved() -> None:
 
 def test_every_listed_path_exists_in_the_diff_base() -> None:
     base = need_main_base(REPO_ROOT)
-    missing = sorted((set(TEST_EDITS) | set(SRC_EDITS)) - tracked_paths(REPO_ROOT, base.sha))
+    missing = sorted(set(APPROVED_TEST_EDITS).union(SRC_EDITS) - tracked_paths(REPO_ROOT, base.sha))
     assert missing == [], f"not in {base.label}: a list cannot allow a file that is new"
 
 
@@ -775,7 +776,7 @@ def test_the_pinned_commit_is_wave_a_and_every_listed_path_is_in_it(wave_a: str)
     assert FULL_COMMIT_ID.fullmatch(wave_a)
     git(REPO_ROOT, "merge-base", "--is-ancestor", wave_a, "HEAD")  # a failure: not behind HEAD
     assert not [p for p in WAVE_B1_FILES if exists_at(REPO_ROOT, wave_a, p)], "wave B1 adds them"
-    paths = (*TEST_EDITS, *SRC_EDITS, *LOAD_FLAKES)
+    paths = (*APPROVED_TEST_EDITS, *SRC_EDITS, *LOAD_FLAKES)
     missing = sorted(p for p in paths if not exists_at(REPO_ROOT, wave_a, p))
     assert missing == [], f"not in {wave_a}: a list cannot allow a file that is new"
 
@@ -789,7 +790,8 @@ def test_a_checkout_where_the_branch_has_landed_passes_the_guards_and_the_deriva
     if found is not None:
         (tmp_path / PLANNING_FOLDER).symlink_to(found[0].parents[1], target_is_directory=True)
     clone = landed_clone(REPO_ROOT, tmp_path)
-    assert set(LANDED_TESTS) == {*JUDGE_FILES[:2], f"tests/contracts/{Path(__file__).name}"}
+    readers = (Path(__file__).name, "test_judge_j3_late_rows.py")
+    assert set(LANDED_TESTS) == {*JUDGE_FILES[:2], *(f"tests/contracts/{name}" for name in readers)}
     command = [sys.executable, "-m", "pytest", *LANDED_TESTS, "--deselect", request.node.nodeid]
     command += ["-k", f"not {request.node.name}", "-rsp", "-p", "no:cacheprovider"]
     done = subprocess.run(command, cwd=clone, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
