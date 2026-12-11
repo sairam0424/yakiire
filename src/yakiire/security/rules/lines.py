@@ -23,9 +23,16 @@ asked before each regex call: once per line, and once per window of a long line.
 A rule with `logical` set reads logical lines (`rules.logical`: a command continued with a
 backslash or a pipe is one line) instead of physical ones. Everything above then holds for the
 joined text (a logical line of more than `LINE_WINDOW` characters is read in windows), the digest
-and the excerpt of a finding are those of the joined text, and the finding is placed at the
+and the excerpt of a finding of that read are those of the joined text, and it is placed at the
 physical line and column where its match starts. A line that nothing joins reads exactly as it did
-without the flag, which is off by default.
+without the flag, which is off by default. A join may only add findings: a logical line of two
+physical lines or more is read whole and then each of its physical lines alone, with the same
+patterns, windows and deadline. The physical line that holds the hit of the joined read keeps that
+hit (and is not read again); each of the others gives a finding of its own when it holds a hit,
+fingerprinted over its own line as before the join existed. The joined text drops a trailing
+backslash with nothing in its place, so it can glue the last word of a line to the first word of
+the next and lose a boundary that a pattern needs, as in a comment or a line of prose that ends in
+a backslash.
 
 A rule with `extra_patterns` reads more than one constant: the patterns of all of them are read in
 one pass, so the match that starts first places the finding and a line, or a logical line, that
@@ -112,8 +119,8 @@ def _leftmost(
 
 
 def line_hits(view: FileView, ctx: ScanContext, rule: LineRule) -> tuple[RawFinding, ...]:
-    """One finding for each line of `view` that holds a hit of `rule` (each logical line, for a
-    `logical` rule), at most `MAX_FINDINGS`.
+    """One finding for each line of `view` that holds a hit of `rule`, at most `MAX_FINDINGS`; for
+    a `logical` rule, each physical line that holds a hit of the joined text or of itself.
 
     Raises DeadlineExpired when the budget of `ctx` is spent.
     """
@@ -122,39 +129,87 @@ def line_hits(view: FileView, ctx: ScanContext, rule: LineRule) -> tuple[RawFind
     )
     whole = rule.pattern in WHOLE_LINE_PATTERNS
     found: list[RawFinding] = []
-    for first, text, starts in _units(view, logical=rule.logical):
-        hit = _first_hit(ctx, text, patterns, whole=whole, shadow=rule.shadow)
-        if hit is None:
-            continue
-        offset, excerpt = hit
-        number, col = _locate(first, starts, offset)
-        found.append(
-            make_finding(
-                view,
-                rule.rule_id,
-                rule.severity,
-                rule.confidence,
-                line=number,
-                col=col,
-                digest_of=text,
-                excerpt=excerpt,
-                note=rule.note,
+    for unit in _units(view, logical=rule.logical):
+        for hit in _unit_hits(ctx, unit, patterns, whole=whole, shadow=rule.shadow):
+            found.append(
+                make_finding(
+                    view,
+                    rule.rule_id,
+                    rule.severity,
+                    rule.confidence,
+                    line=hit.line,
+                    col=hit.col,
+                    digest_of=hit.digest_of,
+                    excerpt=hit.excerpt,
+                    note=rule.note,
+                )
             )
-        )
-        if len(found) >= MAX_FINDINGS:
-            break
+            if len(found) >= MAX_FINDINGS:
+                return tuple(found)
     return tuple(found)
 
 
-def _units(view: FileView, *, logical: bool) -> Iterator[tuple[int, str, Sequence[int]]]:
-    """What a rule reads, in order: (number of the first physical line, text, offsets at which its
-    physical lines begin in the text). A physical line is a unit of its own."""
+@dataclass(frozen=True, slots=True)
+class _Unit:
+    """What a rule reads at once: the number of its first physical line, its text, the offsets at
+    which its physical lines begin in the text and, when it joins two physical lines or more, those
+    lines (a unit of one line has no other way to be read)."""
+
+    first: int
+    text: str
+    starts: Sequence[int]
+    parts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Hit:
+    """A hit placed at a physical line and column (both from 1), with the text whose digest stands
+    for it and its excerpt."""
+
+    line: int
+    col: int
+    digest_of: str
+    excerpt: str
+
+
+def _units(view: FileView, *, logical: bool) -> Iterator[_Unit]:
+    """What a rule reads, in order. A physical line is a unit of its own, unless `logical` joins
+    it to the lines after it; a joined unit holds its physical lines as well."""
     if logical:
         for unit in logical_lines(view):
-            yield unit.first, unit.text, unit.starts
+            parts = view.lines[unit.first - 1 : unit.last] if unit.last > unit.first else ()
+            yield _Unit(unit.first, unit.text, unit.starts, parts)
         return
     for number, line in enumerate(view.lines, start=1):
-        yield number, line, _ONE_LINE
+        yield _Unit(number, line, _ONE_LINE)
+
+
+def _unit_hits(
+    ctx: ScanContext,
+    unit: _Unit,
+    patterns: Sequence[re.Pattern[str]],
+    *,
+    whole: bool,
+    shadow: bool,
+) -> list[_Hit]:
+    """The hits of `unit` in the order of the file, one for each physical line at most. A join may
+    only add findings: the text of the unit is read first, then each of its physical lines alone
+    (the join can glue the word before a line to the first word of that line, and so destroy the
+    boundary that a pattern asks for). The line that the joined read has a hit on keeps that hit,
+    its column and its digest, and is not read again: both reads find the same hit there."""
+    hits: dict[int, _Hit] = {}
+    joined = _first_hit(ctx, unit.text, patterns, whole=whole, shadow=shadow)
+    if joined is not None:
+        number, col = _locate(unit.first, unit.starts, joined[0])
+        hits[number] = _Hit(number, col, unit.text, joined[1])
+    for index, line in enumerate(unit.parts):
+        number = unit.first + index
+        if number in hits:
+            continue
+        alone = _first_hit(ctx, line, patterns, whole=whole, shadow=shadow)
+        if alone is not None:
+            hits[number] = _Hit(number, alone[0] + 1, line, alone[1])
+    return [hits[number] for number in sorted(hits)]
 
 
 def _locate(first: int, starts: Sequence[int], offset: int) -> tuple[int, int]:

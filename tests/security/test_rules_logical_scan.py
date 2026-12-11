@@ -119,7 +119,13 @@ ROWS: Final[tuple[Row, ...]] = (
     Row("upper-case", (f"CURL {URL} {BS}", f"{PIPE} BASH"), ((1, 1),)),
     Row("powershell-backslash", (f"iwr -useb {URL} {BS}", f"{PIPE} iex"), ((1, 1),)),
     Row("powershell-leading-pipe", (f"iwr -useb {URL}", f"{PIPE} iex"), ((1, 1),)),
-    Row("split-inside-the-runner-word", (f"ba{BS}", f'sh -c "$(curl {URL})"'), ((1, 1),)),
+    # line 2 is a download run by a shell on its own too, which wave A found at line 2: a join may
+    # only add findings (ENGINE-1), so the joined hit at (1, 1) is joined by the one of line 2
+    Row(
+        "split-inside-the-runner-word",
+        (f"ba{BS}", f'sh -c "$(curl {URL})"'),
+        ((1, 1), (2, 1)),
+    ),
     Row(
         "command-substitution-split-before-the-download",
         (f'bash -c "$({BS}', f'curl {URL})"'),
