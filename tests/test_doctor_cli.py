@@ -471,6 +471,52 @@ def test_a_home_that_is_a_file_is_a_fail(driver: str, world: World) -> None:
     assert f"fail core.home: {world.state} exists and is not a folder" in _lines(run)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can look into a folder with no mode bits")
+@pytest.mark.parametrize(
+    "kind", ["folder-without-mode-bits", "folder-below-a-closed-folder", "file-without-mode-bits"]
+)
+def test_a_home_the_user_cannot_read_is_the_same_report_through_home_and_the_environment(
+    driver: str, world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The state of the state folder is what doctor reports: `--home` must not turn it into exit 2.
+
+    Review finding DOCTOR-1: Typer checked the path of `--home` for read access and refused it as a
+    usage error (exit 2, nothing on standard output) before the check `core.home` could say that it
+    cannot be looked at. The same path in `$YAKIIRE_HOME` gave one fail and exit 1.
+    """
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    target = closed / "state"
+    target.mkdir()
+    locked = closed
+    if kind == "file-without-mode-bits":
+        target = tmp_path / "state-file"
+        target.write_text("a file with no mode bits\n", encoding="utf-8")
+        locked = target
+    elif kind == "folder-without-mode-bits":
+        locked = target
+    locked.chmod(0)
+    try:
+        through_home = _invoke(driver, "--home", str(target), "--module", "core")
+        monkeypatch.setenv("YAKIIRE_HOME", str(target))
+        through_environment = _invoke(driver, "--module", "core")
+    finally:
+        locked.chmod(PRIVATE_DIR)
+    assert through_environment.exit_code == 1 and through_environment.stderr == ""
+    assert through_home.exit_code == 1 and through_home.stderr == ""
+    assert through_home.stdout == through_environment.stdout
+    expected = {
+        "folder-without-mode-bits": (
+            f"fail core.config: {target / CONFIG_NAME} cannot be looked at (PermissionError)"
+        ),
+        "folder-below-a-closed-folder": (
+            f"fail core.home: {target} cannot be looked at (PermissionError)"
+        ),
+        "file-without-mode-bits": f"fail core.home: {target} exists and is not a folder",
+    }
+    assert expected[kind] in _lines(through_home)
+
+
 # --- the help ------------------------------------------------------------------------------------
 
 

@@ -37,6 +37,9 @@ HomeOption = Annotated[
     typer.Option(
         "--home",
         metavar="PATH",
+        # Typer would refuse an unreadable path as a usage error (exit 2) before the check
+        # core.home could report it; what the user can read is exactly what doctor tells them.
+        readable=False,
         help="The state folder, an absolute path (default: $YAKIIRE_HOME, else ~/.yakiire).",
     ),
 ]
