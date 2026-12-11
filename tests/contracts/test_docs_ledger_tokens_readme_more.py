@@ -98,7 +98,7 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "**A plugin.** `yakiire scan",
         (
             cmd("", "yakiire scan plugin PATH...", "lint", "scan"),
-            code("skills", "SKILL.md", "Skills"),
+            code("skills", "SKILL.md", "Skills", "command", "hooks", "hooks/hooks.json"),
             rule("SCAN-AST-003"),
         ),
     ),
