@@ -24,11 +24,14 @@ from tests.contracts.test_docs_ledger_reasons import (
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
+from tests.security.test_patterns_golden import AMENDED
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
 # the figure of the design document that the ruleset no longer has (the code has 38 rules)
 R_DESIGN_FIGURE: Final = "a figure of the design document that this version does not follow"
+# the parts of the catalogue that are edited in place (decision OD4), of the execution rule
+AMENDED_EXEC_PARTS: Final = sum(1 for name, _ in AMENDED if name == "EXEC_001")
 
 CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 3
@@ -158,6 +161,29 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("version counts [38] and does", t.N_SCAN_RULES),
     prose("follow the [second] half of", R_ORDINARY),
     prose("the second [half] of that", R_ORDINARY),
+    # the section "Differences from the design document" (the spec-defect list of decision OD4):
+    # its introduction, then the bullets on the join, the three edited expressions, the count and
+    # the version, the shadow copy and the fingerprint
+    prose("design document (S[12] of the", R_NAME),
+    prose("chose each [one], and each", R_ORDINARY),
+    prose("The specification (S[12], section 5.2,", R_NAME),
+    prose("(S12, section [5.2], step 3)", R_NAME),
+    prose("5.2, step [3]) has every", R_NAME),
+    tie("- **[Three] regular expressions", len(AMENDED)),
+    tie("except these [three], because that", len(AMENDED)),
+    prose("text has [two] defects. The", R_COUNT),
+    tie("exact case. [Two] expressions of", AMENDED_EXEC_PARTS),
+    prose("from decision D-S[12]-8 of the", R_NAME),
+    prose("from decision D-S12-[8] of the", R_NAME),
+    prose("count at [36] and asks", R_DESIGN_FIGURE),
+    tie("version counts [38] and keeps", t.N_SCAN_RULES),
+    tie("and keeps [1.0.0], for the", t.RULESET),
+    prose("The specification (S[12], section 5.2,", R_NAME),
+    prose("(S12, section [5.2], step 4)", R_NAME),
+    prose("5.2, step [4]) makes the", R_NAME),
+    prose("after those [two] steps (the", R_COUNT),
+    prose("The specification (S[12], section 5.3)", R_NAME),
+    prose("(S12, section [5.3]) makes the", R_NAME),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),

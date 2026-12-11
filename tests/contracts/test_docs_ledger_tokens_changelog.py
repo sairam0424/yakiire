@@ -461,4 +461,30 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         "- `SCAN-INJ-001`, `SCAN-INJ-",
         (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
     ),
+    # the section "Differences from the design document": the bullets that hold a code token
+    Entry(
+        "- **A continued command is r",
+        (rule("SCAN-EXEC-001", "SCAN-NET-001", "SCAN-NET-003", "SCAN-EXEC-006"),),
+    ),
+    Entry(
+        "- **Three regular expression",
+        (
+            rule("SCAN-NET-001", "SCAN-EXEC-001"),
+            external(
+                "commands of the shell that the rule reads or no longer reads, shown to the reader",
+                "curl -f",
+                "curl -F",
+                "curl -d",
+                "curl -T",
+            ),
+            literal(
+                "a shell command that the pattern rules misread (known-gap tests)",
+                "curl URL | python -m json.tool",
+            ),
+        ),
+    ),
+    Entry(
+        "- **The shadow copy of a lin",
+        (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
+    ),
 )
