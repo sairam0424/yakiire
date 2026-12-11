@@ -25,6 +25,18 @@ changes since the base) and `checkout_judge_file_changes` (the checkout as it is
 modified, deleted or retyped, and `describe_changes` names it for the message of a failure. Not
 refused: a `pyproject.toml`, `ruff.toml` or `mypy.ini` below the root (the root ones are read by the
 tool-table guards of IC-20); a deliberate edit of this module is the owner's review to catch.
+
+What that refusal does not stop (the residual, shown in `test_judge_j3_ignored_modules.py`).
+`refuse_judge_file_changes` runs when the test modules of IC-20 and A2 are imported, so it stops a
+`conftest.py` that skips or deselects tests (those modules are still imported, and the error ends
+the run at collection). It cannot stop a `conftest.py` that keeps them from being imported at all,
+by naming them in `collect_ignore`, `collect_ignore_glob` or a `pytest_ignore_collect` hook: a
+`conftest.py` is code that runs first, in the same process, and `pytest tests/contracts` then ends
+with 0 and none of those tests collected. That is a deliberate act, and a review of the diff sees
+it as an added `conftest.py`. What closes it is the same call in a module that every test passes
+through: `refuse_judge_file_changes` in `tests/__init__.py`, which pytest imports before it imports
+a `conftest.py` below `tests/` (a later judge step for the owner, since it edits a file under
+tests/; that test file runs the call in a throwaway clone and does not apply it).
 """
 
 import os
@@ -233,7 +245,11 @@ def refuse_judge_file_changes(repo: Path) -> None:
 
     The test modules of IC-20 and A2 call it when they are IMPORTED, besides their own tests: a
     `conftest.py` that marks every test as skipped skips those tests as well, and pytest then ends
-    with 0 and everything skipped, while an error at collection cannot be skipped that way."""
+    with 0 and everything skipped, while an error at collection cannot be skipped that way.
+
+    The residual (module docstring): a `conftest.py` that keeps those modules from being imported,
+    by naming them in `collect_ignore_glob`, `collect_ignore` or `pytest_ignore_collect`, is not
+    stopped by a call that lives in them; the same call in `tests/__init__.py` would stop it."""
     from tests.contracts.diff_base import resolve_diff_base  # which imports this module
 
     base = resolve_diff_base(repo).base

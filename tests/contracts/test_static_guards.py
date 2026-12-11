@@ -23,7 +23,7 @@ are not touched at all, against `main` as against the tag: the whole list, `uv.l
 `main` before wave A was on it). pyproject.toml gained only the two requirement lines of A4. No file
 that decides how the tests are found, hooked and run (`guards_b.JUDGE_FILE_NAMES`: a `conftest.py`,
 a pytest configuration file) was added or changed, in any folder: a test says so, and so does an
-error at import, which a `conftest.py` that skips every test cannot skip.
+error at import. A `conftest.py` that ignores this module avoids that: the residual of `guards_b`.
 
 The owner's allow-list. Wave B1 must edit existing wave-A tests and scanner sources, which these
 guards refuse by design once wave A is on `main`. On 10 December 2026 the owner approved a closed
@@ -84,7 +84,7 @@ from tests.contracts.need_base import need_base, need_main_base
 from tests.contracts.owner_approved_edits import APPROVED_TEST_EDITS, NEVER_ALLOWED_FILES, SRC_EDITS
 from tests.support.paths import REPO_ROOT
 
-refuse_judge_file_changes(REPO_ROOT)  # at collection: a skipping conftest.py skips the tests
+refuse_judge_file_changes(REPO_ROOT)  # at import (residual: a conftest.py that ignores this module)
 
 # --- the detectors, on a repository made for the test -------------------------------------------
 

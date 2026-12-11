@@ -34,10 +34,18 @@ changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the bra
 - no file named like one of `JUDGE_FILE_NAMES` (`conftest.py`, `pytest.toml`, `.pytest.toml`,
   `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`) was added, modified, deleted
   or retyped, in any folder and in any case, committed or staged or only in the working tree, and
-  no list excuses one (finding TESTS-1: a new `conftest.py` that skips or ignores the whole suite
-  passed every guard, and with it the guards themselves were skipped). The module also checks this
-  when it is IMPORTED, because a `conftest.py` that skips every test skips the test of it as well:
-  pytest then stops with an error at collection that names the file;
+  no list excuses one (finding TESTS-1: a new `conftest.py` that skips the whole suite passed every
+  guard, and with it the guards themselves were skipped). The module also checks this when it is
+  IMPORTED, because a `conftest.py` that skips every test skips the test of it as well: pytest then
+  stops with an error at collection that names the file, and so it does for one that deselects the
+  tests. The residual, which this check does not close: a `conftest.py` that keeps the guard modules
+  from being imported at all, by naming them in `collect_ignore_glob`, `collect_ignore` or a
+  `pytest_ignore_collect` hook (the "ignores" variant of TESTS-1), is code that runs first in the
+  same process, and `pytest tests/contracts` then ends with 0 and none of the guard tests
+  collected. It is a deliberate act that shows in a review as an added `conftest.py`. Only a check
+  in a module that every test passes through closes it, `refuse_judge_file_changes` in
+  `tests/__init__.py` (a later judge step for the owner; `test_judge_j3_ignored_modules.py` runs
+  that call in a throwaway clone and pins what stops and what does not);
 - the `[tool.*]` tables of `pyproject.toml` are those of the base (ruff, mypy, pytest and its
   markers, hatch), so no rule was loosened, no marker added to skip a test and no path ignored;
 - no file that overrides those tables was added or changed at the root (`pytest.ini`, `tox.ini`,
@@ -83,7 +91,7 @@ from tests.contracts.owner_approved_edits import (
 )
 from tests.support.paths import REPO_ROOT
 
-refuse_judge_file_changes(REPO_ROOT)  # at collection: a skipping conftest.py skips the tests
+refuse_judge_file_changes(REPO_ROOT)  # at import (residual: a conftest.py that ignores this module)
 
 GUARDED: Final = ("tests", ".github")
 OVERRIDES: Final = (

@@ -26,7 +26,9 @@ tests of `test_ic_20_judge_not_weakened.py` and `test_static_guards.py`):
   that marks every test as skipped (which skips the tests of the guards too: pytest ends with 0)
   stops the run at collection instead: shown in a throwaway clone for a `tests/conftest.py`, a
   root `conftest.py`, a nested one and two pytest configuration files, with a clean clone as the
-  control.
+  control. What a `conftest.py` gets past that keeps the guard modules from being imported at all
+  (`collect_ignore_glob`, `collect_ignore`, `pytest_ignore_collect`) is in
+  `test_judge_j3_ignored_modules.py`.
 """
 
 import os
