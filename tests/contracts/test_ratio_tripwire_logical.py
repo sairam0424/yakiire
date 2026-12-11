@@ -11,8 +11,10 @@ table of that file cannot see. This file is its tripwire and its measure:
   through the two measures below;
 - for each of them, on files that are nothing but continued lines (the shapes of `SHAPES`), the
   number of regex calls (the deadline is asked before each one, so a clock that counts its reads
-  counts them) is the number of windows of the logical lines, and grows with the file and not
-  faster: four times the file, at most four times the calls (it times nothing);
+  counts them) is the number of windows of the logical lines plus the number of windows of the
+  physical lines of each logical line that joins two lines or more (a join may only add findings,
+  so such a line is read whole and then line by line: finding ENGINE-1), and grows with the file
+  and not faster: four times the file, at most four times the calls (it times nothing);
 - four times such a file takes under eight times as long, for each rule and shape (slow: it times
   the whole rule, and gates an acceptance run on a quiet machine, `pytest -m slow`).
 """
@@ -120,12 +122,29 @@ def regex_calls(reader: RuleFn, view: FileView) -> int:
     return clock.reads - CLOCK_READS_AT_START
 
 
-def windows_read(view: FileView) -> int:
-    """The calls that a read without a hit makes, from the logical lines of `view`."""
+def windows_of(text: str) -> int:
+    return 1 if len(text) <= LINE_WINDOW else len(list(iter_windows(text)))
+
+
+def logical_windows(view: FileView) -> int:
+    """The calls that a read of the joined text of each logical line of `view` makes."""
+    return sum(windows_of(unit.text) for unit in logical_lines(view))
+
+
+def physical_windows(view: FileView) -> int:
+    """The calls that a read of each physical line alone makes, for the logical lines of `view`
+    that join two physical lines or more (a line that nothing joins is read once, whole)."""
     total = 0
     for unit in logical_lines(view):
-        total += 1 if len(unit.text) <= LINE_WINDOW else len(list(iter_windows(unit.text)))
+        if unit.last > unit.first:
+            total += sum(windows_of(line) for line in view.lines[unit.first - 1 : unit.last])
     return total
+
+
+def windows_read(view: FileView) -> int:
+    """The calls that a read without a hit makes: the joined text and, where lines were joined,
+    each of their physical lines."""
+    return logical_windows(view) + physical_windows(view)
 
 
 READER_IDS: Final = [f"{rule}-{constant}" for rule, constant in READERS]
@@ -140,7 +159,8 @@ def test_the_regex_calls_for_a_file_of_continued_lines_are_the_windows_of_its_lo
     view = shape.view(SMALL_BYTES)
     calls = regex_calls(reader, view)
     assert calls == windows_read(view)
-    assert calls < len(view.lines), "the join must make fewer reads than physical lines"
+    assert logical_windows(view) < len(view.lines), "the join must make fewer reads than lines"
+    assert physical_windows(view) > 0, "every shape joins lines, so each is read alone as well"
 
 
 @pytest.mark.parametrize("shape", SHAPES, ids=SHAPE_IDS)

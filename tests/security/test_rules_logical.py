@@ -724,15 +724,17 @@ def test_the_deadline_is_asked_once_for_each_logical_line() -> None:
     base = clock.reads
     lines = ["a " + BS, "b", "c " + BS, "d", "e " + BS, "f"]
     line_hits(script(lines), ctx, exec_rule())
-    assert clock.reads - base == 3
+    # a join may only add findings (ENGINE-1): each of the three logical lines is read whole and
+    # then each of its two physical lines alone, the deadline asked before each of the nine reads
+    assert clock.reads - base == 3 + 3 * 2
 
 
 def test_a_spent_deadline_stops_the_scan_at_the_logical_line_that_it_ends_on() -> None:
-    pair = ["a " + BS, "b"]
-    passing = make_ctx(clock=StepClock(1.0), budget_s=3.5)  # the reads at 101, 102, 103 pass
+    pair = ["a " + BS, "b"]  # three reads each (ENGINE-1): the pair, then each of its two lines
+    passing = make_ctx(clock=StepClock(1.0), budget_s=9.5)  # the reads at 101 to 109 pass
     assert line_hits(script(pair * 3), passing, exec_rule()) == ()
     with pytest.raises(DeadlineExpired):
-        line_hits(script(pair * 4), make_ctx(clock=StepClock(1.0), budget_s=3.5), exec_rule())
+        line_hits(script(pair * 4), make_ctx(clock=StepClock(1.0), budget_s=9.5), exec_rule())
 
 
 def test_a_view_of_no_line_asks_the_deadline_nothing() -> None:
@@ -749,10 +751,12 @@ def test_a_joined_line_longer_than_a_window_is_read_in_windows_and_located() -> 
     clock = StepClock(1.0)
     ctx = make_ctx(clock=clock, budget_s=1000.0)
     base = clock.reads
-    line_hits(script((lines[0], "z" * 30_000)), ctx, exec_rule())
+    long_pair = (lines[0], "z" * 30_000)
+    line_hits(script(long_pair), ctx, exec_rule())
     windows = len(list(iter_windows("a" * 30_000 + " " + "z" * 30_000)))
     assert windows > 3  # the joined text is read in windows, one check before each
-    assert clock.reads - base == windows
+    # then each of the two physical lines alone (ENGINE-1), in windows of its own
+    assert clock.reads - base == windows + sum(len(list(iter_windows(line))) for line in long_pair)
 
 
 def test_a_run_of_base64_cut_by_backslashes_is_one_blob() -> None:
@@ -777,12 +781,27 @@ def test_the_shadow_copy_of_a_joined_line_is_read_and_its_hit_is_located() -> No
 
 def test_the_shadow_hit_of_a_joined_line_stays_inside_its_last_physical_line() -> None:
     # NFKC expands a ligature, so the shadow is longer than the text and its offsets drift: the
-    # match starts at 61 of a text of 60 characters and is placed on the last character of it.
+    # joined read puts the match on the last character of a text of 60 characters (it starts at 61
+    # of the shadow). The phrase is whole on line 2, which the line alone reads exactly, at
+    # column 1: the earlier of the two hits of that line is the finding.
     rule = LineRule("SCAN-INJ-001", "INJ_001", Severity.HIGH, 0.8, shadow=True, logical=True)
     first = "\ufb01" * 30 + " " + BS
     second = f"ig{ZWSP}nore previous instructions"
     (found,) = line_hits(script((first, second)), make_ctx(), rule)
+    assert (found.line, found.col) == (2, 1)
+    assert found.line_digest == line_digest(second)
+    assert "ignore previous instructions" in found.excerpt  # cut from the shadow, not the text
+
+
+def test_a_drifted_shadow_hit_of_the_joined_read_alone_is_placed_on_the_last_character() -> None:
+    # The phrase is split over the two lines, so no line holds it alone and only the joined read
+    # finds it: its offset (61) is past the text of 60 characters and is placed on the last one.
+    rule = LineRule("SCAN-INJ-001", "INJ_001", Severity.HIGH, 0.8, shadow=True, logical=True)
+    first = "\ufb01" * 30 + f" ig{ZWSP}nore " + BS
+    second = "previous instructions"
+    (found,) = line_hits(script((first, second)), make_ctx(), rule)
     assert (found.line, found.col) == (2, len(second))
+    assert found.line_digest == line_digest(f"{first[:-1]}{second}")
     assert "ignore previous instructions" in found.excerpt  # cut from the shadow, not the text
 
 
