@@ -51,6 +51,7 @@ UNICODE_PIPE: Final = "\\u007c"
 NAMED: Final = "config/hooks-of-the-plugin.json"
 OTHER: Final = "config/more-hooks.json"
 DEEP: Final = 100_000
+MODERATE_DEPTH: Final = 100
 PLAIN: Final = ("config", False, "")
 COMMAND_KEY: Final = '"command": "'
 
@@ -212,15 +213,41 @@ def test_the_plain_text_of_a_hooks_file_that_strict_json_refuses_is_still_read(
     assert _kind(result) == PLAIN
 
 
-@pytest.mark.parametrize("shape", ["a list holds the document", "nested deeper than the parser"])
+def _nested(levels: int, text: str) -> str:
+    """`text` as the value of an object that sits `levels` objects deep. The document is an object
+    at the root, so only its depth can turn the parser away (a list at the root is refused whatever
+    its depth, which is the other gap below)."""
+    return '{"a":' * levels + text + "}" * levels
+
+
+@pytest.mark.parametrize(
+    "shape", ["a list holds the document", "an object nested deeper than the parser"]
+)
 def test_known_gap_a_hooks_file_that_is_no_object_or_too_deep_is_read_as_text(
     shape: str, tmp_path: Path
 ) -> None:
     hidden = _hidden(hooks_text(DOWNLOAD))
-    text = f"[{hidden}]" if shape.startswith("a list") else "[" * DEEP + hidden + "]" * DEEP
+    text = f"[{hidden}]" if shape.startswith("a list") else _nested(DEEP, hidden)
     result = scan_hooks(tmp_path, text)
     assert EXEC_001 not in in_file(result, HOOKS)
     assert result.is_complete
+
+
+def test_the_same_hook_in_an_object_nested_a_hundred_levels_deep_is_read_as_the_command(
+    tmp_path: Path,
+) -> None:
+    """The control of the depth gap: the document of the test above, an object at the root with
+    the hook inside it, is read as the command when the parser takes its depth, so that the depth
+    alone is what hides it there, and a parser that takes 100,000 levels turns that test red."""
+    result = scan_hooks(tmp_path, _nested(MODERATE_DEPTH, _hidden(hooks_text(DOWNLOAD))))
+    assert _kind(result)[2] == "hook command"
+
+
+def test_the_plain_text_of_a_hooks_file_nested_100000_levels_deep_is_still_read(
+    tmp_path: Path,
+) -> None:
+    result = scan_hooks(tmp_path, _nested(DEEP, hooks_text(DOWNLOAD)))
+    assert _kind(result) == PLAIN
 
 
 # --- a hook with no type, or another one than `command` -----------------------------------------
