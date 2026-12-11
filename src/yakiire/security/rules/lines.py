@@ -27,6 +27,12 @@ and the excerpt of a finding are those of the joined text, and the finding is pl
 physical line and column where its match starts. A line that nothing joins reads exactly as it did
 without the flag, which is off by default.
 
+A rule with `extra_patterns` reads more than one constant: the patterns of all of them are read in
+one pass, so the match that starts first places the finding and a line, or a logical line, that
+holds a match of each is one finding. Two rules merged by line would give two findings for a
+logical line whose matches start on two of its physical lines, with one fingerprint (the digest is
+that of the joined text).
+
 Standard library only.
 """
 
@@ -58,7 +64,8 @@ class LineRule:
 
     `pattern` is the constant's name, `note` is added to each finding (it is part of the merge key
     and of the fingerprint), `shadow` makes the rule read the NFKC shadow copy of a line when the
-    line itself holds no match, `logical` makes it read logical lines instead of physical ones.
+    line itself holds no match, `logical` makes it read logical lines instead of physical ones,
+    `extra_patterns` names further constants that the rule reads in the same pass.
     """
 
     rule_id: str
@@ -68,6 +75,7 @@ class LineRule:
     note: str = ""
     shadow: bool = False
     logical: bool = False
+    extra_patterns: tuple[str, ...] = ()
 
 
 def earliest_match(
@@ -109,7 +117,9 @@ def line_hits(view: FileView, ctx: ScanContext, rule: LineRule) -> tuple[RawFind
 
     Raises DeadlineExpired when the budget of `ctx` is spent.
     """
-    patterns = compiled(rule.pattern)
+    patterns = tuple(
+        pattern for name in (rule.pattern, *rule.extra_patterns) for pattern in compiled(name)
+    )
     whole = rule.pattern in WHOLE_LINE_PATTERNS
     found: list[RawFinding] = []
     for first, text, starts in _units(view, logical=rule.logical):
