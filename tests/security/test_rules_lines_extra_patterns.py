@@ -25,6 +25,7 @@ RULE: Final = "SCAN-CRED-001"
 PRIMARY: Final = "CRED_001"
 EXTRA: Final = "CRED_001_BROWSER"
 BACKSLASH: Final = "\\"
+AND: Final = "&& "  # what the second line of a continued command starts with below
 CREDENTIAL: Final = "cat ~/.ssh/id_rsa"
 STORE: Final = "cp ~/.config/chromium/Default/Cookies /tmp"
 CREDENTIAL_AT: Final = CREDENTIAL.index(".ssh") + 1
@@ -95,16 +96,24 @@ def test_the_extra_constants_are_read_in_the_windows_of_a_long_line() -> None:
 
 
 def test_a_logical_line_is_one_finding_whichever_line_each_match_starts_on() -> None:
-    """The credential path starts on line 1 and the store on line 2 of one command: one finding,
-    at the line where the first match starts. Two rules merged by line would give one at each
-    line, with one fingerprint."""
+    """The credential path starts on line 1 and the store on line 2 of one command: the read of
+    the joined text gives one finding, at the line where the first match starts (two rules merged
+    by line would give one at each line, with one fingerprint). Line 2 holds the store by itself
+    too, and a join may only add findings (ENGINE-1), so the read of that line alone adds a
+    finding of its own, with the digest of its own line."""
     text = f"{CREDENTIAL} {BACKSLASH}\n&& {STORE}\n"
-    assert found(text, rule(extra=(EXTRA,), logical=True)) == [(RULE, 1, CREDENTIAL_AT)]
+    assert found(text, rule(extra=(EXTRA,), logical=True)) == [
+        (RULE, 1, CREDENTIAL_AT),
+        (RULE, 2, len(AND) + STORE_AT),
+    ]
 
 
 def test_a_logical_line_whose_store_comes_first_is_one_finding_at_the_store() -> None:
     text = f"{STORE} {BACKSLASH}\n&& {CREDENTIAL}\n"
-    assert found(text, rule(extra=(EXTRA,), logical=True)) == [(RULE, 1, STORE_AT)]
+    assert found(text, rule(extra=(EXTRA,), logical=True)) == [
+        (RULE, 1, STORE_AT),
+        (RULE, 2, len(AND) + CREDENTIAL_AT),
+    ]
 
 
 def test_a_logical_line_whose_only_match_is_of_the_extra_constant_is_placed_where_it_starts() -> (
@@ -120,7 +129,11 @@ def test_a_physical_line_rule_with_an_extra_constant_reads_each_line_on_its_own(
         (RULE, 1, CREDENTIAL_AT),
         (RULE, 2, 4 + STORE.index(".config")),
     ]
-    assert found(text, rule(extra=(EXTRA,), logical=True)) == [(RULE, 1, CREDENTIAL_AT)]
+    # the join adds nothing to what the two lines give alone (ENGINE-1), and keeps its own hit
+    assert found(text, rule(extra=(EXTRA,), logical=True)) == [
+        (RULE, 1, CREDENTIAL_AT),
+        (RULE, 2, len(AND) + STORE_AT),
+    ]
 
 
 def test_the_extra_constants_are_part_of_the_value_of_a_rule() -> None:
