@@ -34,9 +34,12 @@ anchor what they find at the place the text came from:
   above (the blobs and the tag characters that the command holds) and by the decode calls. A
   finding stands at the line and column where the string of its command starts, one for each rule
   and line, and it replaces the finding of the same rule on that line that the text of the file
-  gave, the ones of the passes above included (the pass of the commands runs last): the text is
-  read as before, so what that found is never lost, and a file that is not JSON gives the text
-  alone.
+  gave, the ones of the passes above included (the pass of the commands runs last), unless that
+  one is stronger (`outranks`: a higher severity, then a higher confidence), which stays instead:
+  a minified file puts every string on line 1, and a command must not lower what the text of its
+  line found. Of two commands on one line the stronger stays, the first of two equally strong
+  ones. The text is read as before, so what that found is never lost, and a file that is not JSON
+  gives the text alone.
 
 `rules` limits a run to some rule ids and `without` leaves some out; the decoding passes follow
 the rule they belong to. Standard library only; no regex is compiled at import.
@@ -50,7 +53,7 @@ from typing import Final
 from yakiire.security.errors import ScanInternalError
 from yakiire.security.frontmatter import Frontmatter, read_frontmatter
 from yakiire.security.hookcmd import HOOK_COMMAND_NOTE, HookCommand, hook_commands
-from yakiire.security.models import MAX_FINDINGS, RawFinding, Severity
+from yakiire.security.models import MAX_FINDINGS, SEVERITY_POINTS, RawFinding, Severity
 from yakiire.security.names import display_name
 from yakiire.security.rules.code import CODE_RULES, decode_calls, exec_003
 from yakiire.security.rules.deps import dep_001, dep_002
@@ -139,6 +142,9 @@ RESCAN_RULE_IDS: Final = frozenset(CODE_RULES) | {"SCAN-DEP-001", "SCAN-DEP-002"
 # Markdown (INJ-003), a `SKILL.md` (DYN-001) or to have the frontmatter of one (PERM-001, 002).
 HOOK_RULE_IDS: Final = FILE_RULE_IDS - {"SCAN-INJ-003", _DYN_001, _PERM_001, _PERM_002}
 
+# where a finding stands for the merge of the findings of the commands: its rule and its line
+type _Place = tuple[str, int]
+
 
 @dataclass(frozen=True, slots=True)
 class FileScan:
@@ -182,6 +188,16 @@ def scan_view(
     except DeadlineExpired:
         run.reasons.add(REASON_TIME_BUDGET)
     return run.outcome()
+
+
+def outranks(found: RawFinding, other: RawFinding) -> bool:
+    """True when `found` is stronger than `other`: of a higher severity, or of the same severity
+    and a higher confidence. Two equally strong findings outrank neither way."""
+    return _strength(found) > _strength(other)
+
+
+def _strength(found: RawFinding) -> tuple[int, float]:
+    return SEVERITY_POINTS[found.severity], found.confidence
 
 
 def gap_finding(rel: str, note: str, digest: str, *, executable: bool = False) -> RawFinding:
@@ -397,34 +413,33 @@ class _Run:
         """Read the commands of the hooks of a plugin as code, at the line of their strings.
 
         What the pass has found replaces the finding of the same rule on the same line that the
-        text of the file gave, also when the budget runs out half way through.
+        text of the file gave, unless that one is stronger, also when the budget runs out half way
+        through.
         """
         if self.ctx.kind != _PLUGIN_KIND:
             return
         commands = self._guarded(_AST_005, lambda: hook_commands(self.view))
         if not commands:
             return
-        found: dict[tuple[str, int], RawFinding] = {}
+        found: dict[_Place, RawFinding] = {}
         calls: dict[int, RawFinding] = {}
         try:
             for command in commands:
                 self._read_hook(command, found, calls)
         finally:
-            self.findings = [
-                *(each for each in self.findings if (each.rule_id, each.line) not in found),
-                *found.values(),
-            ]
+            self.findings = _with_commands(self.findings, found)
             self.decode_calls = (*self.decode_calls, *calls.values())
 
     def _read_hook(
         self,
         command: HookCommand,
-        found: dict[tuple[str, int], RawFinding],
+        found: dict[_Place, RawFinding],
         calls: dict[int, RawFinding],
     ) -> None:
         """Read one hook command as a script is read: with the rules of `HOOK_RULE_IDS`, with the
-        texts its blobs and its tag characters hide, and with the decode calls. The first finding
-        of a rule on a line of the file stays, and so does the first decode call."""
+        texts its blobs and its tag characters hide, and with the decode calls. The strongest
+        finding of a rule on a line of the file stays (the first of equally strong ones), and so
+        does the first decode call."""
         view = FileView.of(
             self.view.rel,
             command.text,
@@ -446,15 +461,35 @@ class _Run:
 
     def _keep(
         self,
-        found: dict[tuple[str, int], RawFinding],
+        found: dict[_Place, RawFinding],
         command: HookCommand,
         hits: tuple[RawFinding, ...],
     ) -> None:
-        """Keep the first finding of a rule on a line of the file, put at its command's string."""
+        """Keep the strongest finding of a rule on a line of the file, put at its command's
+        string: a later one replaces the one kept only when it outranks it."""
         self._watch_cap(hits)
         for each in hits:
             moved = _at_string(each, command)
-            found.setdefault((moved.rule_id, moved.line), moved)
+            place = (moved.rule_id, moved.line)
+            held = found.get(place)
+            if held is None or outranks(moved, held):
+                found[place] = moved
+
+
+def _with_commands(findings: list[RawFinding], found: dict[_Place, RawFinding]) -> list[RawFinding]:
+    """`findings` of the text with `found`, the findings of the commands, put in the place of the
+    findings of the same rule and line. A finding of a command that a finding of the text on its
+    line outranks is left out, and the findings of the text on that line stay as they are."""
+    left_out: set[_Place] = set()
+    for each in findings:
+        place = (each.rule_id, each.line)
+        if place in found and outranks(each, found[place]):
+            left_out.add(place)
+    commands = {place: each for place, each in found.items() if place not in left_out}
+    return [
+        *(each for each in findings if (each.rule_id, each.line) not in commands),
+        *commands.values(),
+    ]
 
 
 def _rules_of(ids: frozenset[str]) -> tuple[tuple[str, RuleFn], ...]:
