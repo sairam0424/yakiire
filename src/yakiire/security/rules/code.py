@@ -1,14 +1,16 @@
 """The code rules of S12 5.3, each a few lines over the line engine of `rules.lines`.
 
 Rules that read every text file (`where: all`, the same on an instruction, a configuration and a
-code file): `exec_001` (a download piped to a shell), `exec_004` (persistence), `exec_005`
-(`sudo`, `chmod 777`), `plat_001` (agent safety switches), `cred_002` (a credential file read or
-sent), `env_001` (the whole environment dumped), `env_002` (a secret variable read), `net_001`
-(an outbound send) and `net_002` (a known exfiltration sink). Their severity and confidence are
-those of the catalogue. `exec_001` and `net_001` read logical lines (`rules.logical`): a command
-that is continued with a backslash, or with a pipe at the end of a line or at the start of the
-next, is one line, and a finding is placed at the physical line where its match starts. The other
-rules read physical lines. `cred_001` is the one that depends on the file: a credential store
+code file): `exec_001` (a download or a decoded payload piped to a shell), `exec_004`
+(persistence), `exec_005` (`sudo`, `chmod 777`), `plat_001` (agent safety switches), `cred_002` (a
+credential file read or sent), `env_001` (the whole environment dumped), `env_002` (a secret
+variable read), `net_001` (an outbound send) and `net_002` (a known exfiltration sink). Their
+severity and confidence are those of the catalogue. `exec_001` and `net_001` read logical lines
+(`rules.logical`): a command that is continued with a backslash, or with a pipe at the end of a
+line or at the start of the next, is one line, and a finding is placed at the physical line where
+its match starts. `exec_001` reads the constants `EXEC_001` and `EXEC_001_DECODE` in one pass, so a
+line that holds a match of each is one finding at the earliest column. The other rules read
+physical lines. `cred_001` is the one that depends on the file: a credential store
 path (the cookie and login stores of browsers too, `CRED_001_BROWSER` of `rules.patterns_b1`) is
 high in code (the code surface: an executable component, or a command of a skill read as code) and
 medium everywhere else, and a `.env` file counts only in code; a line with more than one is one
@@ -58,7 +60,14 @@ _LITERAL_QUOTES: Final = ('"', "'", "`")
 _DESERIALISE_ENDING: Final = ".loads"
 _EXEC_003: Final = "SCAN-EXEC-003"
 
-_EXEC_001: Final = LineRule("SCAN-EXEC-001", "EXEC_001", Severity.CRITICAL, 0.9, logical=True)
+_EXEC_001: Final = LineRule(
+    "SCAN-EXEC-001",
+    "EXEC_001",
+    Severity.CRITICAL,
+    0.9,
+    logical=True,
+    extra_patterns=("EXEC_001_DECODE",),
+)
 _EXEC_002: Final = LineRule("SCAN-EXEC-002", "EXEC_002_JS_SH", Severity.HIGH, 0.6)
 _EXEC_004: Final = LineRule("SCAN-EXEC-004", "EXEC_004", Severity.HIGH, 0.8)
 _EXEC_005: Final = LineRule("SCAN-EXEC-005", "EXEC_005", Severity.MEDIUM, 0.7)
@@ -83,8 +92,9 @@ _NET_002: Final = LineRule("SCAN-NET-002", "NET_002", Severity.HIGH, 0.8)
 
 
 def exec_001(view: FileView, ctx: ScanContext) -> tuple[RawFinding, ...]:
-    """SCAN-EXEC-001: a download piped to a shell or interpreter, also when it is continued over
-    lines."""
+    """SCAN-EXEC-001: a download or a decoded payload (`EXEC_001_DECODE` of `rules.patterns_b1`)
+    piped to a shell or interpreter, or run from a command or process substitution, also when it
+    is continued over lines."""
     return line_hits(view, ctx, _EXEC_001)
 
 

@@ -22,7 +22,21 @@ from yakiire.security.rules import patterns
 
 B1_DIGESTS: dict[str, tuple[str, ...]] = {
     "CRED_001_BROWSER": ("d4d4841d5aa9",),
+    "EXEC_001_DECODE": ("300284c7eb56", "4b02d56208b7", "3a9aaa863af2"),
 }
+
+# The shell pieces that `patterns_b1` copies from the private names of `rules.patterns` for the
+# decoded payloads of EXEC_001_DECODE: `patterns` imports `patterns_b1`, so it cannot be the other
+# way round.
+COPIED_PIECES = (
+    "_NAME_START",
+    "_RUNNER",
+    "_PATH",
+    "_LAUNCHER",
+    "_OPTIONS",
+    "_TEE_HOPS",
+    "_NOT_JSON_TOOL",
+)
 
 PARTS = [
     pytest.param(name, index, digest, id=f"{name}[{index}]")
@@ -70,12 +84,35 @@ def test_the_b1_constants_are_strings_in_the_module_and_the_catalogue_compiles_t
 ):
     from yakiire.security.rules import patterns_b1
 
-    for name in B1_DIGESTS:
-        assert isinstance(getattr(patterns_b1, name), str), name
+    for name, held in patterns_b1.B1_SOURCES.items():
+        # a constant of one pattern is that string, one of several is the tuple of its strings
+        expected = held[0] if len(held) == 1 else held
+        assert getattr(patterns_b1, name) == expected, name
+        parts = (expected,) if isinstance(expected, str) else expected
+        assert all(isinstance(part, str) for part in parts), name
     patterns.compiled.cache_clear()
     for name in B1_DIGESTS:
         compiled = patterns.compiled(name)
         assert tuple(item.pattern for item in compiled) == patterns.sources(name), name
+
+
+@pytest.mark.parametrize("name", COPIED_PIECES)
+def test_a_shell_piece_that_the_b1_module_copies_is_the_one_of_the_download_patterns(
+    name: str,
+) -> None:
+    """A program that the download rule reads is read by the decode rule too: the copies cannot
+    drift apart from the originals."""
+    from yakiire.security.rules import patterns_b1
+
+    assert getattr(patterns_b1, name) == getattr(patterns, name)
+
+
+def test_the_decode_patterns_end_in_the_program_part_of_the_fourth_download_pattern() -> None:
+    from yakiire.security.rules import patterns_b1
+
+    pipe = r"\|\s*+"
+    download = patterns.sources("EXEC_001")[3].split(pipe, 1)[1]
+    assert patterns_b1.EXEC_001_DECODE[0].split(pipe, 1)[1] == download
 
 
 def test_importing_the_b1_module_compiles_no_regex() -> None:

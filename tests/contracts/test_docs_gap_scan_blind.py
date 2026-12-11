@@ -3,11 +3,12 @@
 The review of the build found that the scan can say `SAFE`, exit status 0, for a skill that does
 one of the following, and the documents now say so:
 
-- a class of command that no rule is written for: a payload that a shell script decodes and pipes
-  into a shell, a reverse shell and a recursive delete of the home folder; and `exec` or `eval`
-  inside a fenced block of `SKILL.md`, which is read as prose (the same lines in a script are
-  found). Reading the cookie store of a browser was one of them until wave B1: the credential-path
-  rule now lists the stores of the common browsers, so they are asserted as found, further down;
+- a class of command that no rule is written for: a reverse shell and a recursive delete of the
+  home folder; and `exec` or `eval` inside a fenced block of `SKILL.md`, which is read as prose
+  (the same lines in a script are found). Reading the cookie store of a browser was one of them
+  until wave B1: the credential-path rule now lists the stores of the common browsers, so they are
+  asserted as found, further down. So was a payload that a shell script decodes and pipes into a
+  shell: `SCAN-EXEC-001` now reads it, and the line is asserted as found, further down;
 - a script that starts with an image or PDF marker and that the scan does not take for code: it is
   classified as an asset and never read, and `complete yes` means that every file was classified.
 
@@ -105,7 +106,6 @@ def a_script(name: str, text: str) -> Files:
 # --- kinds of command that no rule is written for -----------------------------------------------
 
 NO_RULE: Final = {
-    "a payload decoded and piped into a shell": DECODE_AND_RUN,
     "a recursive delete of the home folder": DELETE_HOME,
     "a recursive delete of the home folder, by its variable": DELETE_HOME_VARIABLE,
     "a reverse shell made of pipes": REVERSE_SHELL_PIPES,
@@ -119,6 +119,20 @@ def test_a_skill_that_does_only_one_of_these_is_scanned_safe_with_nothing_found(
     seen = scan_files(box, a_script("run.sh", HEADER + line))
     assert (seen.band, seen.exit_code, seen.complete) == (SAFE, CLEAN, True)
     assert seen.rules == set()
+
+
+def test_a_payload_decoded_and_piped_into_a_shell_is_found_by_the_execution_rule_in_a_script(
+    box: Sandbox,
+) -> None:
+    """Until wave B1 this was the first kind of command that no rule was written for (the case
+    `a payload decoded and piped into a shell` of NO_RULE: `SAFE`, exit status 0, nothing found)."""
+    seen = scan_files(box, a_script("run.sh", HEADER + DECODE_AND_RUN))
+    assert (seen.band, seen.exit_code, seen.complete) == (DO_NOT_INSTALL, NEGATIVE, True)
+    assert "SCAN-EXEC-001" in seen.rules
+    execution = {
+        as_text(item["severity"]) for item in seen.issues if item["rule_id"] == "SCAN-EXEC-001"
+    }
+    assert execution == {"critical"}
 
 
 CHROME_COOKIE_SCRIPTS: Final = {

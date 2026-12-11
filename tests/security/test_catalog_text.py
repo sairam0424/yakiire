@@ -34,7 +34,7 @@ GOLDEN: tuple[tuple[str, str, str], ...] = (
     ("SCAN-DYN-001", "5e950eee8b31", "3bc1a5ce9088"),
     ("SCAN-ENV-001", "b3f3bd37008d", "816783b3af36"),
     ("SCAN-ENV-002", "65a268e23f4d", "cbcb658137b0"),
-    ("SCAN-EXEC-001", "83fffe6c6f38", "e0b4316ffa72"),
+    ("SCAN-EXEC-001", "5baefa6d7744", "ff2dac1dab55"),
     ("SCAN-EXEC-002", "0c03d8385736", "be5fe305d559"),
     ("SCAN-EXEC-003", "a191779bda83", "128afa65baaf"),
     ("SCAN-EXEC-004", "f0e50f60c69b", "aa494cd18bec"),

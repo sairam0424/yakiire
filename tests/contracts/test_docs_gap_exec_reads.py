@@ -70,7 +70,7 @@ SHELLS: Final = ("sh", "bash", "zsh", "dash", "ksh")
 INTERPRETERS: Final = ("python", "node", "perl", "ruby", "php")
 PROGRAMS: Final = (*SHELLS, *INTERPRETERS)
 SUBSTITUTION_TARGETS: Final = (*PROGRAMS, "source", ".")
-FILTERS: Final = ("base64 -d", "gunzip", "sed s/a/b/", "tr a b", "cat")
+FILTERS: Final = ("gunzip", "sed s/a/b/", "tr a b", "cat")
 FAR_APART: Final = "-H x " * 100  # 500 characters between the download and its pipe
 NEAR: Final = "-H x " * 4
 TEE: Final = f"tee /tmp/a {PIPE}"
@@ -298,6 +298,18 @@ def test_a_filter_other_than_tee_between_the_download_and_the_shell_is_not_read(
     seen = scan_files(box, PLACES[place]((piped(f"{filter_} {PIPE} sh"),)))
     assert RULE not in seen.rules
     assert (seen.band, seen.exit_code, seen.complete) == (SAFE, CLEAN, True)
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_decoder_between_the_download_and_the_shell_is_read_as_a_decoded_payload(
+    box: Sandbox, place: str
+) -> None:
+    """Inverted: `base64 -d` was one of the filters in the test above, and the line scanned `SAFE`;
+    since wave B1 (step 18) a decoder piped into a shell is a critical finding of this rule,
+    whatever comes before it."""
+    seen = scan_files(box, PLACES[place]((piped(f"base64 -d {PIPE} sh"),)))
+    assert [item["severity"] for item in exec_issues(seen)] == ["critical"]
+    assert (seen.band, seen.exit_code) == (DO_NOT_INSTALL, NEGATIVE)
 
 
 @pytest.mark.parametrize("place", PLACES)
