@@ -17,7 +17,7 @@ read to the end. It never raises because of what the text holds:
 - a rule that fails is not wrapped in a result: it is a `ScanInternalError` that names the rule
   and the file, and the cause is chained to it, never swallowed.
 
-Three passes read text that is not a file of its own, each part of the rule it comes from, and
+Four passes read text that is not a file of its own, each part of the rule it comes from, and
 anchor what they find at the place the text came from:
 
 - the base64 blobs of SCAN-INJ-006 are decoded (depth two) and read by `DECODE_RULE_IDS`, with the
@@ -26,7 +26,14 @@ anchor what they find at the place the text came from:
   at the first hidden character of their line;
 - the load-time commands of SCAN-DYN-001 (a `SKILL.md` only) are read again as code, as an
   executable component, with no note, by `RESCAN_RULE_IDS`, at the line they stand on in the
-  `SKILL.md` (a load-time command runs when the skill loads, so what it holds is code).
+  `SKILL.md` (a load-time command runs when the skill loads, so what it holds is code);
+- the commands of the hooks of a plugin (`hooks/hooks.json` and the `hooks` key of the manifest,
+  see `hookcmd`) are decoded as the JSON strings they are and read as code, as an executable
+  component, with the note `hook command`, by `RESCAN_RULE_IDS` and the decode calls. A finding
+  stands at the line and column where the string of its command starts, one for each rule and
+  line, and it replaces the finding of the same rule on that line that the text of the file gave:
+  the text is read as before, so what that found is never lost, and a file that is not JSON gives
+  the text alone.
 
 `rules` limits a run to some rule ids and `without` leaves some out; the decoding passes follow
 the rule they belong to. Standard library only; no regex is compiled at import.
@@ -39,6 +46,7 @@ from typing import Final
 
 from yakiire.security.errors import ScanInternalError
 from yakiire.security.frontmatter import Frontmatter, read_frontmatter
+from yakiire.security.hookcmd import HOOK_COMMAND_NOTE, HookCommand, hook_commands
 from yakiire.security.models import MAX_FINDINGS, RawFinding, Severity
 from yakiire.security.names import display_name
 from yakiire.security.rules.code import CODE_RULES, decode_calls, exec_003
@@ -71,6 +79,7 @@ REASON_SECRET_UNAVAILABLE: Final = REASON_UNAVAILABLE
 REASON_TIME_BUDGET: Final = "time_budget"
 
 _AST_004: Final = "SCAN-AST-004"
+_AST_005: Final = "SCAN-AST-005"
 _DYN_001: Final = "SCAN-DYN-001"
 _EXEC_002: Final = "SCAN-EXEC-002"
 _EXEC_003: Final = "SCAN-EXEC-003"
@@ -81,6 +90,7 @@ _PERM_002: Final = "SCAN-PERM-002"
 SECRET_RULE_ID: Final = "SCAN-SECRET-001"
 _PYTHON_SUFFIX: Final = ".py"
 _CODE_SURFACE: Final = "code"
+_PLUGIN_KIND: Final = "plugin"
 
 # The rules that read every text file, in the order they run (the code rules come after them).
 TEXT_RULES: Final[tuple[tuple[str, RuleFn], ...]] = (
@@ -226,6 +236,7 @@ class _Run:
         for rule_id, rule in self._file_rules(parsed):
             self._apply(rule_id, rule)
         self._decode_calls()
+        self._hook_commands()
         if self.wants(_INJ_006):
             self._blobs()
         if self.wants(_INJ_002):
@@ -280,9 +291,12 @@ class _Run:
             raise ScanInternalError(rule_id, name, type(error).__name__) from error
 
     def _take(self, found: tuple[RawFinding, ...]) -> None:
+        self._watch_cap(found)
+        self.findings.extend(found)
+
+    def _watch_cap(self, found: tuple[RawFinding, ...]) -> None:
         if len(found) >= MAX_FINDINGS:  # a rule stops there, so it may have dropped some
             self.reasons.add(REASON_FINDINGS_CAP)
-        self.findings.extend(found)
 
     # --- Python ---------------------------------------------------------------------------------
 
@@ -365,6 +379,58 @@ class _Run:
                 found = self._found(rule_id, rule, view)
                 self._take(tuple(_anchored(each, command) for each in found))
 
+    def _hook_commands(self) -> None:
+        """Read the commands of the hooks of a plugin as code, at the line of their strings.
+
+        What the pass has found replaces the finding of the same rule on the same line that the
+        text of the file gave, also when the budget runs out half way through.
+        """
+        if self.ctx.kind != _PLUGIN_KIND:
+            return
+        commands = self._guarded(_AST_005, lambda: hook_commands(self.view))
+        if not commands:
+            return
+        found: dict[tuple[str, int], RawFinding] = {}
+        calls: dict[int, RawFinding] = {}
+        try:
+            for command in commands:
+                self._read_hook(command, found, calls)
+        finally:
+            self.findings = [
+                *(each for each in self.findings if (each.rule_id, each.line) not in found),
+                *found.values(),
+            ]
+            self.decode_calls = (*self.decode_calls, *calls.values())
+
+    def _read_hook(
+        self,
+        command: HookCommand,
+        found: dict[tuple[str, int], RawFinding],
+        calls: dict[int, RawFinding],
+    ) -> None:
+        """Read one hook command with the code rules; the first finding of a rule on a line of
+        the file stays, and so does the first decode call."""
+        view = FileView.of(
+            self.view.rel,
+            command.text,
+            surface=_CODE_SURFACE,
+            executable=True,
+            note=HOOK_COMMAND_NOTE,
+        )
+        for rule_id, rule in _rules_of(RESCAN_RULE_IDS):
+            if not self.wants(rule_id):
+                continue
+            self.ctx.deadline.check()
+            hits = self._found(rule_id, rule, view)
+            self._watch_cap(hits)
+            for each in hits:
+                moved = _at_string(each, command)
+                found.setdefault((moved.rule_id, moved.line), moved)
+        if not self.wants(_EXEC_003):
+            return
+        for each in self._guarded(_EXEC_003, lambda: decode_calls(view, self.ctx)):
+            calls.setdefault(command.line, _at_string(each, command))
+
 
 def _rules_of(ids: frozenset[str]) -> tuple[tuple[str, RuleFn], ...]:
     every = (*TEXT_RULES, *CODE_RULES.items(), (SECRET_RULE_ID, secret_001))
@@ -376,3 +442,9 @@ def _anchored(found: RawFinding, command: LoadTimeCommand) -> RawFinding:
     line = command.line + found.line - 1
     col = command.col_offset + found.col if found.line == 1 else found.col
     return replace(found, line=line, col=col)
+
+
+def _at_string(found: RawFinding, command: HookCommand) -> RawFinding:
+    """`found`, a finding in the decoded text of `command`, at the place where its string starts
+    in the file: the text of a command does not map character for character onto the file."""
+    return replace(found, line=command.line, col=command.col)
