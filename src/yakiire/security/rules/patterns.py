@@ -97,7 +97,22 @@ _LAUNCHER: Final = (
 )
 _OPTIONS: Final = r"(?:\s++-[\w-]++){0,3}+"
 _DOWNLOADER: Final = r"(?:sudo\s++)?(?:curl|wget)\b"
-_TEE_HOPS: Final = r"(?:tee(?:\s++[^\s|;&]++){0,5}+\s*+\|\s*+){0,2}+"
+# The `&` of a redirect is no command separator: it follows a `<` or a `>` (`2>&1`, `>&2`, `<&0`,
+# `>&-`) or leads a `>` (`&>file`, `&>>file`). The gap between a downloader and its pipe (final
+# review, RULES-3) lets that `&` through and still ends at any other one (a background job, `&&`),
+# at `;`, at `|` and at a line break. A character of the gap is one character, so the bound of 200
+# holds with a redirect inside it. The pipe is `|&` when it hands on the error stream as well.
+# Each `&` has ONE reading (the second one excludes what the first reads: `>&>` is not read as both
+# an `&` after a `>` and an `&` before a `>`), so that a lazy gap that fails does not try them all:
+# two readings of each of 19 of them cost 2 to the 19th power steps.
+_AMP_AFTER: Final = r"(?<=[<>])&"
+_AMP_BEFORE: Final = r"(?<![<>])&(?=>)"
+_REDIRECT_AMP: Final = r"(?:" + _AMP_AFTER + r"|" + _AMP_BEFORE + r")"
+_GAP: Final = r"(?:[^\n|;&]|" + _REDIRECT_AMP + r"){0,200}+"
+_PIPE: Final = r"\|&?"
+_TEE_HOPS: Final = (
+    r"(?:tee(?:\s++(?:[^\s|;&]|" + _REDIRECT_AMP + r")++){0,5}+\s*+" + _PIPE + r"\s*+){0,2}+"
+)
 # `python -m json.tool` ends a stage: it pretty-prints what it reads and runs nothing, so the
 # runner word is not read there. The lookahead sits BEFORE the runner word (it is matched against
 # the whole python name, so `python3.12` is passed over as `python3` is) and names the python
@@ -109,8 +124,9 @@ _TEE_HOPS: Final = r"(?:tee(?:\s++[^\s|;&]++){0,5}+\s*+\|\s*+){0,2}+"
 _NOT_JSON_TOOL: Final = r"(?!python[0-9.]*+\s+-m\s+json\.tool\s*(?:$|[;&)>#]|\x22\s*(?:[,}\]]|$)))"
 
 # download piped to a shell; process substitution; PowerShell download-and-run. The first three
-# are the spec's text, except that the first does not read the pretty-printer above (wave B1,
-# decision OD4); the rest are this ruleset's own (review finding SECURITY-1), in order: the pipe
+# are the spec's text, except that the first does not read the pretty-printer above and the gap
+# of the first lets the `&` of a redirect through (wave B1, decision OD4 and the final review,
+# RULES-3); the rest are this ruleset's own (review finding SECURITY-1), in order: the pipe
 # with a path prefix, env or sudo options and a tee in between (also without the pretty-printer);
 # `sh -c "$(curl ...)"`; `source`, `.` and the interpreters on a process substitution; a PowerShell
 # downloader before the pipe; and `iex (irm ...)`. A download that is continued over lines is read
@@ -118,7 +134,10 @@ _NOT_JSON_TOOL: Final = r"(?!python[0-9.]*+\s+-m\s+json\.tool\s*(?:$|[;&)>#]|\x2
 # reads a line that starts with a pipe on its own.
 EXEC_001: Final = (
     (
-        r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*(?:sudo\s+)?"
+        r"(?i)\b(?:curl|wget)\b"
+        + _GAP
+        + _PIPE
+        + r"\s*(?:sudo\s+)?"
         + _NOT_JSON_TOOL
         + r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\b"
     ),
@@ -128,7 +147,10 @@ EXEC_001: Final = (
         r"downloadstring)\b"
     ),
     (
-        r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*+"
+        r"(?i)\b(?:curl|wget)\b"
+        + _GAP
+        + _PIPE
+        + r"\s*+"
         + _TEE_HOPS
         + _LAUNCHER
         + _PATH

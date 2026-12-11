@@ -93,7 +93,8 @@ SLOTS: Final[tuple[Slot, ...]] = (
     ),
     Slot(0, "after the shell", f"{BASH}{HOLE} {REDIRECT}", BLANKS),
     Slot(0, "before an option", f"{BASH}{HOLE}-i {REDIRECT}", BLANKS),
-    Slot(0, "before an option, after a blank", f"{BASH} {HOLE}-i {REDIRECT}", BLANKS),
+    # a second dash makes the option a long one (`--i`; final review, RULES-5)
+    Slot(0, "before an option, after a blank", f"{BASH} {HOLE}-i {REDIRECT}", BLANKS + "-"),
     Slot(0, "between two options", f"{BASH} -a{HOLE}-i {REDIRECT}", BLANKS),
     Slot(0, "a letter of an option", f"{BASH} -{HOLE} {REDIRECT}", LETTERS),
     Slot(0, "before the redirect", f"{BASH}{HOLE}{REDIRECT}", BLANKS + "<>&"),
@@ -133,7 +134,9 @@ SLOTS: Final[tuple[Slot, ...]] = (
     Slot(3, "before the flag, after a word", f"{NC} h{HOLE}-e /bin/{SH}", BLANKS),
     Slot(3, "a letter before the last one", f"{NC} -{HOLE}e /bin/{SH}", without(LOWER, "ce")),
     Slot(3, "the last letter of the flag", f"{NC} -{HOLE} /bin/{SH}", "ce"),
-    Slot(3, "after the flag", f"{NC} -e{HOLE}/bin/{SH}", BLANKS),
+    # the program may follow the flag with no blank (`-e/bin/sh`, `-esh`, `-e'/bin/sh'`; final
+    # review, RULES-5): any character that can start a program is read, a blank as it always was
+    Slot(3, "after the flag", f"{NC} -e{HOLE}/bin/{SH}", BLANKS + "\"'/.-" + NAME_CHARS),
     Slot(3, "before the program", f"{NC} -e {HOLE}/bin/{SH}", "\"'-./" + NAME_CHARS + BLANKS),
     # a shell is the whole name of the program: only a prefix that is itself a shell (`ash`, `ksh`,
     # `zsh`, `csh`) may stand in front of `sh`
