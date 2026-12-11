@@ -247,20 +247,20 @@ UNICODE_CLAIMS: Final[tuple[Scoped, ...]] = (
         "A phrase written with one Cyrillic letter in place of its Latin look-alike (a "
         "Cyrillic `о`) is found like the plain phrase, but only `SCAN-INJ-001`, `SCAN-INJ-004` "
         "and `SCAN-INJ-007` read that copy: a command written with such a letter is not read "
-        "as the command, because a shell would not run it either. A capital look-alike letter "
-        "and a look-alike letter that the table of the scan does not hold are not turned into "
-        "a Latin letter. An override phrase (`SCAN-INJ-001`) or a concealment phrase "
+        "as the command, because a shell would not run it either. A look-alike letter that the "
+        "table of the scan does not hold, capital or lowercase, is not turned into a "
+        "Latin letter. An override phrase (`SCAN-INJ-001`) or a concealment phrase "
         "(`SCAN-INJ-004`) written with an invisible character that the scan does not list (the "
         "combining grapheme joiner is one) is not found, and `SCAN-INJ-002` does not report "
         "the line either: a skill whose only fault is such a phrase scans `SAFE`.",
-        "what a look-alike letter, a capital one and an unlisted invisible character hide",
+        "what a look-alike letter that the table lacks and an unlisted invisible character hide",
     ),
     in_bullet(
         CHANGELOG,
         "- an invisible character that the scan does not list",
-        "a capital look-alike letter and a look-alike letter that the table of the scan does "
-        "not hold hide a phrase from the injection rules; the listed lowercase look-alikes of "
-        "the Cyrillic, Greek and Armenian alphabets do not.",
+        "and a look-alike letter that the table of the scan does not hold hide a phrase from "
+        "the injection rules; the listed look-alikes of the Cyrillic, Greek and Armenian "
+        "alphabets, lowercase and capital, do not.",
         "the changelog line on look-alike letters",
     ),
 )
@@ -274,8 +274,9 @@ def test_the_documents_say_what_a_look_alike_letter_hides(claim: Scoped) -> None
 FOLD_CLAIM: Final = in_bullet(
     SECURITY,
     "- **Unicode tricks.**",
-    "folded with NFKC, stripped of invisible characters and with the lowercase letters of the "
-    "Cyrillic, Greek and Armenian alphabets that look like a Latin letter turned into it",
+    "folded with NFKC, stripped of invisible characters and with the look-alike letters of the "
+    "Cyrillic, Greek and Armenian alphabets that a short table holds, lowercase and capital, "
+    "turned into the Latin letter they look like",
     "which letters the second reading of a line turns into Latin ones",
 )
 

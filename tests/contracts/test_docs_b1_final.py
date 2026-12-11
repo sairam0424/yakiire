@@ -325,24 +325,54 @@ def test_a_phrase_with_a_cyrillic_letter_is_found_by_the_rule_that_reads_the_fol
     assert rule in folded.rules
 
 
-def test_the_look_alike_letters_are_lowercase_and_of_the_three_alphabets_the_changelog_names() -> (
-    None
-):
+def test_the_look_alike_letters_are_letters_of_the_three_alphabets_the_changelog_names() -> None:
     names = [unicodedata.name(letter) for letter in CONFUSABLES]
     assert {name.split()[0] for name in names} == {"CYRILLIC", "GREEK", "ARMENIAN"}
-    assert all(unicodedata.category(letter) == "Ll" for letter in CONFUSABLES)
+    # step K1 (the owner's decision of 11 December 2026): the table holds capital letters as
+    # well as lowercase ones; it held lowercase letters only (category Ll) before
+    assert {unicodedata.category(letter) for letter in CONFUSABLES} == {"Ll", "Lu"}
+    assert all(
+        "CAPITAL LETTER" in unicodedata.name(letter) for letter in CONFUSABLES if letter.isupper()
+    )
     assert shadow_line("ign" + CYRILLIC_O + "re") == "ignore"
     claim = in_bullet(
         CHANGELOG,
         FOLD_BULLET,
         "`SCAN-INJ-001`, `SCAN-INJ-004` and `SCAN-INJ-007` also read each line with the "
-        "lowercase look-alike letters of the Cyrillic, Greek and Armenian alphabets that a short "
-        "table holds turned into the Latin letters they look like, so that a phrase written "
-        "with a Cyrillic letter in place of its Latin look-alike is found like the plain one "
-        "(SECURITY.md says what is still not read).",
+        "look-alike letters of the Cyrillic, Greek and Armenian alphabets that a short table "
+        "holds, lowercase and capital, turned into the Latin letters they look like, so that a "
+        "phrase written with a Cyrillic letter in place of its Latin look-alike is found like "
+        "the plain one (SECURITY.md says what is still not read).",
         "the fold of look-alike letters in the second reading of a line",
     )
     assert check((claim,)) == []
+
+
+# a capital of the table for each Latin capital that the three phrases below are written with
+CAPITAL_LOOK_ALIKES: Final = {
+    "A": "\u0410",
+    "C": "\u0421",
+    "E": "\u0415",
+    "H": "\u041d",
+    "I": "\u0406",
+    "O": "\u041e",
+    "P": "\u0420",
+    "S": "\u0405",
+    "T": "\u0422",
+}
+
+
+@pytest.mark.parametrize("rule", sorted(LOOK_ALIKE_PHRASES))
+def test_a_phrase_in_capitals_with_cyrillic_capitals_is_found_by_the_rule_that_reads_the_copy(
+    box: Sandbox, rule: str
+) -> None:
+    template, letter = LOOK_ALIKE_PHRASES[rule]
+    plain = template.format("o" if letter == CYRILLIC_O else "a").upper()
+    capitals = "".join(CAPITAL_LOOK_ALIKES.get(char, char) for char in plain)
+    assert capitals != plain and len(capitals) == len(plain)
+    assert rule in scan_files(box, {"SKILL.md": skill_file(plain + "\n")}).rules
+    folded = scan_files(box, {"SKILL.md": skill_file(capitals + "\n")}, folder="capital-look-alike")
+    assert rule in folded.rules
 
 
 def test_the_changelog_says_that_the_ruleset_keeps_its_version_with_more_rules() -> None:
