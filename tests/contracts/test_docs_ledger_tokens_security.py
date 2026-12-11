@@ -355,7 +355,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Unicode tricks.** The sc",
         (
-            rule("SCAN-INJ-001", "SCAN-INJ-002", "SCAN-INJ-004"),
+            rule("SCAN-INJ-001", "SCAN-INJ-002", "SCAN-INJ-004", "SCAN-INJ-007"),
             literal("the Cyrillic letter that looks like a Latin o", "о"),
             of(t.BAND_NAMES, "SAFE"),
         ),

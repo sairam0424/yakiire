@@ -211,9 +211,8 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("shows), reports [zero]-width and bidirectional", R_ORDINARY),
     prose("line a [second] time, folded", R_ORDINARY),
     prose("and a [zero]-width character inside", R_ORDINARY),
-    prose("has only [one] spelling can", R_DET),
     prose("written with [one] Cyrillic letter", R_DET),
-    prose("joiner is [one]), is not", R_DET),
+    prose("joiner is [one]) is not", R_DET),
     # line 70
     prose("- **Base[64] beyond the", R_NAME),
     prose("beyond the [first] layers.** Only", R_ORDINARY),

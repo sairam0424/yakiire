@@ -48,4 +48,4 @@ Found by a review of the scanner and listed in SECURITY.md (sections "What the s
 - a file that starts with an image or PDF marker is classified as an asset and never read, also when `SKILL.md` tells the agent to run it: `complete yes` means that every file was classified, not that every byte was read;
 - a file is read as code only by its name (one of 15 extensions), an execute bit or a `#!` line: a Python file named `.pyw` or `.txt` gets none of the rules for code;
 - a file of nothing but blank lines costs about 10 seconds of CPU for each MiB, so one of 8 MiB uses the 60 seconds and ends the scan as incomplete;
-- a look-alike letter, or an invisible character that the scan does not list, hides a phrase from the injection rules.
+- an invisible character that the scan does not list, a capital look-alike letter and a look-alike letter that the table of the scan does not hold hide a phrase from the injection rules; the listed lowercase look-alikes of the Cyrillic, Greek and Armenian alphabets do not.
