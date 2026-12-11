@@ -318,14 +318,16 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         method="regex",
         detection=(
             "A download piped to a shell or interpreter, process substitution of a download, or "
-            "PowerShell download-and-run."
+            "PowerShell download-and-run; also a payload decoded with base64, xxd or openssl and "
+            "piped to a shell or interpreter, or run from a command or process substitution "
+            "(eval, a shell, source or a dot)."
         ),
         basis=(
             "F:skill-security-prior-art-2 (SC2)",
             "F:skill-security-prior-art-3",
             "F:gap-provenance-signing-42",
         ),
-        patterns=("EXEC_001",),
+        patterns=("EXEC_001", "EXEC_001_DECODE"),
     ),
     _rule(
         "SCAN-EXEC-002",

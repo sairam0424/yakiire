@@ -318,10 +318,10 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (
             literal(
                 "a shell command that the pattern rules misread (known-gap tests)",
-                "curl -f -s URL",
-                "curl URL | python3 -m json.tool",
+                "curl URL | python3 -m json.tool --sort-keys",
             ),
-            rule("SCAN-NET-001", "SCAN-EXEC-001", "SCAN-AST-002"),
+            external("names of programs of the shell, shown to the reader", "curl", "wget"),
+            rule("SCAN-EXEC-001", "SCAN-AST-002"),
             code("MZ"),
         ),
     ),

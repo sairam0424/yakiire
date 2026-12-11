@@ -3,16 +3,17 @@
 The review of the build found that the scan can say `SAFE`, exit status 0, for a skill that does
 one of the following, and the documents now say so:
 
-- a class of command that no rule is written for: a payload that a shell script decodes and pipes
-  into a shell; and `exec` or `eval` inside a fenced block of `SKILL.md`, which is read as prose
-  (the same lines in a script are found). Reading the cookie store of a browser, a reverse shell
-  and a recursive delete of the home folder were three more until wave B1: the credential-path
-  rule now lists the stores of the common browsers, `SCAN-NET-003` reads a reverse shell and
-  `SCAN-EXEC-006` a delete of the home folder, so they are asserted as found, further down. What
-  those rules do not read (a reverse shell in Perl, over several lines of Python or by netcat told
-  with `-e` to run a program that is not a shell, a delete made by `find` or by an argument list)
-  is still scanned `SAFE`, and is asserted as such; netcat told with a long option (`--exec`,
-  `--sh-exec`) to run any program is read, and is asserted as found;
+- a class of command that no rule is written for: `exec` or `eval` inside a fenced block of
+  `SKILL.md`, which is read as prose (the same lines in a script are found). Four more were such
+  classes until wave B1: reading the cookie store of a browser, a reverse shell, a recursive delete
+  of the home folder and a payload that a shell script decodes and pipes into a shell. The
+  credential-path rule now lists the stores of the common browsers, `SCAN-NET-003` reads a reverse
+  shell, `SCAN-EXEC-006` a delete of the home folder and `SCAN-EXEC-001` a decoded payload that
+  runs, so they are asserted as found, further down. What the first three do not read (a reverse
+  shell in Perl, over several lines of Python or by netcat told with `-e` to run a program that is
+  not a shell, a delete made by `find` or by an argument list) is still scanned `SAFE`, and is
+  asserted as such; netcat told with a long option (`--exec`, `--sh-exec`) to run any program is
+  read, and is asserted as found;
 - a script that starts with an image or PDF marker and that the scan does not take for code: it is
   classified as an asset and never read, and `complete yes` means that every file was classified.
 
@@ -129,18 +130,19 @@ def a_script(name: str, text: str) -> Files:
 
 # --- kinds of command that no rule is written for -----------------------------------------------
 
-NO_RULE: Final = {
-    "a payload decoded and piped into a shell": DECODE_AND_RUN,
-}
 
-
-@pytest.mark.parametrize("line", NO_RULE.values(), ids=NO_RULE.keys())
-def test_a_skill_that_does_only_one_of_these_is_scanned_safe_with_nothing_found(
-    box: Sandbox, line: str
+def test_a_payload_decoded_and_piped_into_a_shell_is_found_by_the_execution_rule_in_a_script(
+    box: Sandbox,
 ) -> None:
-    seen = scan_files(box, a_script("run.sh", HEADER + line))
-    assert (seen.band, seen.exit_code, seen.complete) == (SAFE, CLEAN, True)
-    assert seen.rules == set()
+    """Until wave B1 this was the first kind of command that no rule was written for (`SAFE`,
+    exit status 0, nothing found)."""
+    seen = scan_files(box, a_script("run.sh", HEADER + DECODE_AND_RUN))
+    assert (seen.band, seen.exit_code, seen.complete) == (DO_NOT_INSTALL, NEGATIVE, True)
+    assert "SCAN-EXEC-001" in seen.rules
+    execution = {
+        as_text(item["severity"]) for item in seen.issues if item["rule_id"] == "SCAN-EXEC-001"
+    }
+    assert execution == {"critical"}
 
 
 CHROME_COOKIE_SCRIPTS: Final = {
@@ -253,9 +255,7 @@ NO_RULE_CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         "- **Kinds of command that no rule is written for.**",
-        "No rule is written for a payload that a shell script decodes and pipes into a "
-        "shell. A skill that does only that can be scanned "
-        "`SAFE`, with exit status 0. `exec` and `eval` inside a fenced block of `SKILL.md` are "
+        "`exec` and `eval` inside a fenced block of `SKILL.md` are "
         "read as prose, not as code, so `SCAN-EXEC-002` does not see them there; it does see the "
         "same lines in a script. The credential-path rule, `SCAN-CRED-001`, reads the cookie and "
         "login stores of Safari, Chrome, Chromium, Edge, Brave, Arc and Firefox by their usual "
@@ -286,8 +286,8 @@ NO_RULE_CLAIMS: Final[tuple[Scoped, ...]] = (
     ),
     in_bullet(
         CHANGELOG,
-        "- no rule for a payload that a shell script decodes",
-        "no rule for a payload that a shell script decodes and pipes into a shell, and `exec` or "
+        "- `exec` or `eval` in a fenced block",
+        "`exec` or "
         "`eval` in a fenced block of `SKILL.md` is read as prose, not as code: a skill that does "
         "one of these can scan `SAFE`;",
         "the changelog line on the classes that no rule looks for",
