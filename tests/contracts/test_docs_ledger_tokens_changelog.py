@@ -330,7 +330,17 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         "- `SCAN-EXEC-001` reads a do",
         (
             rule("SCAN-EXEC-001", "SCAN-NET-001"),
-            external("names of programs of the shell, shown to the reader", "env", "sudo", "tee"),
+            external(
+                "names of programs of the shell, shown to the reader",
+                "env",
+                "sudo",
+                "tee",
+                "base64",
+                "xxd",
+                "openssl",
+                "eval",
+                "source",
+            ),
         ),
     ),
     Entry(
@@ -345,7 +355,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
-        "- no rule for a payload that",
+        "- no rule for a reverse shel",
         (
             code("exec", "eval", "SKILL.md"),
             of(t.BAND_NAMES, "SAFE"),

@@ -190,12 +190,12 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 66
     prose("handed to [one] of them,", R_DET),
     prose("handed to [one] of them", R_DET),
-    prose("applied to [one]. Each is", R_DET),
+    prose("applied to [one]. A payload", R_DET),
     tie("status is [1] at the", t.EXIT_NEGATIVE),
     prose("goes past [one] is not", R_DET),
     prose("join the [two] lines, so", R_COUNT),
     # line 67
-    tie("exit status [0]. `eval` of", t.EXIT_OK),
+    tie("exit status [0]. The same", t.EXIT_OK),
     tie("exit status [0] unless you", t.EXIT_OK),
     # line 68
     prose("`SCAN-NET-001`, matches [one] common form", R_DET),

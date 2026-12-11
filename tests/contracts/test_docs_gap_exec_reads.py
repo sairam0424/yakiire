@@ -13,7 +13,10 @@ still does not read:
   only a line that starts with a program, and a table row that starts with a pipe into a shell and
   has no closing pipe joins the line above it, a false alarm when that line holds `curl`;
 - a filter other than `tee` between the download and the shell, and a line that goes past a bound
-  of a pattern, are not read, and a skill that does only this scans `SAFE` with exit status 0;
+  of a pattern, are not read, and a skill that does only this scans `SAFE` with exit status 0
+  (a decoder piped into a shell is read since wave B1: `SCAN-EXEC-001` also reads a payload that
+  is decoded with `base64`, `xxd` or `openssl` and run, and SECURITY.md says what of that it does
+  not read);
 - `eval` of a command substitution that holds a download is not read by this rule: `SCAN-EXEC-002`
   reads `eval` followed by a quote or a dollar sign at the start of a line, in a script and not in
   a fenced block of `SKILL.md`, as a high finding (band `CAUTION`, exit status 0).
@@ -409,6 +412,17 @@ CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         READS_START,
+        "A payload that is decoded and run is read the same way, with `base64`, `xxd` or "
+        "`openssl` for the decoder: the decoder piped to a shell or to an interpreter (also "
+        "named by a path, started through `env` or `sudo`, or after `tee` commands), and the "
+        "decoder inside a command substitution that `eval`, a shell or an interpreter runs or "
+        "inside a process substitution that a shell, an interpreter, `source` or the dot command "
+        "reads.",
+        "the decoded payloads that the rule reads, and the decoders it names",
+    ),
+    in_bullet(
+        SECURITY,
+        READS_START,
         "Each is a critical finding, so the band is `DO_NOT_INSTALL` and the exit status is 1 at "
         "the default `--fail-on`.",
         "what a read form means for a gate",
@@ -453,10 +467,18 @@ CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         MISSES_START,
-        "A filter other than `tee` between the download and the shell, such as a decoder, a "
-        "decompressor or a stream editor, is not read, and a skill that does only this scans "
-        "`SAFE` with exit status 0.",
+        "A filter other than `tee` between the download and the shell, such as a decompressor or "
+        "a stream editor, is not read, and a skill that does only this scans `SAFE` with exit "
+        "status 0.",
         "a filter between the download and the shell",
+    ),
+    in_bullet(
+        SECURITY,
+        MISSES_START,
+        "The same goes for a decoded payload: it is not read through a filter between the "
+        "decoder and the shell, from a decoder other than those that the rule names, from a "
+        "decompressor, or from a file that is written out and run by a later command.",
+        "what the rule does not read of a decoded payload",
     ),
     in_bullet(
         SECURITY,
@@ -491,8 +513,10 @@ CLAIMS: Final[tuple[Scoped, ...]] = (
         "continued over lines (a backslash, a pipe at the end of a line, a pipe at the start of "
         "the next) is read as the command the shell reads, at the line where it starts, so a "
         "download whose pipe is on the next line is read and a pipe into a shell after a line "
-        "that is no download is not; `SCAN-NET-001` reads a flag on a continued line the same "
-        "way (SECURITY.md lists what is still not read).",
+        "that is no download is not; a payload that is decoded with `base64`, `xxd` or `openssl` "
+        "and then run (piped to a shell, or handed to `eval`, a shell or `source` in a command "
+        "or process substitution) is read as well; `SCAN-NET-001` reads a flag on a continued "
+        "line the same way (SECURITY.md lists what is still not read).",
         "the changelog line on the forms that SCAN-EXEC-001 reads",
     ),
 )

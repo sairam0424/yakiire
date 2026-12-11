@@ -190,15 +190,15 @@ NO_RULE_CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         SECURITY,
         "- **Kinds of command that no rule is written for.**",
-        "No rule is written for a payload that a shell script decodes and pipes into a "
-        "shell, for a reverse shell (the rule for an outbound send, `SCAN-NET-001`, matches one "
-        "common form of it, a medium finding, and the skill still scans `SAFE`) or for a "
-        "recursive delete of the home folder. A skill that does only one of these can be scanned "
-        "`SAFE`, with exit status 0. `exec` and `eval` inside a fenced block of `SKILL.md` are "
-        "read as prose, not as code, so `SCAN-EXEC-002` does not see them there; it does see the "
-        "same lines in a script. The credential-path rule, `SCAN-CRED-001`, reads the cookie and "
-        "login stores of Safari, Chrome, Chromium, Edge, Brave, Arc and Firefox by their usual "
-        "places: the cookie file of Safari, the profile folders under Application Support on "
+        "No rule is written for a reverse shell (the rule for an outbound send, `SCAN-NET-001`, "
+        "matches one common form of it, a medium finding, and the skill still scans `SAFE`) or "
+        "for a recursive delete of the home folder. A skill that does only one of these can be "
+        "scanned `SAFE`, with exit status 0. `exec` and `eval` inside a fenced block of "
+        "`SKILL.md` are read as prose, not as code, so `SCAN-EXEC-002` does not see them there; "
+        "it does see the same lines in a script. The credential-path rule, `SCAN-CRED-001`, "
+        "reads the cookie and login stores of Safari, Chrome, Chromium, Edge, Brave, Arc and "
+        "Firefox by their usual places: the cookie file of Safari, the profile folders under "
+        "Application Support on "
         "macOS (Chrome, Chromium, Brave, Edge, Arc and Firefox) and under .config on Linux "
         "(Chrome, Chromium, Brave and Edge), the folder of the Chromium snap, the "
         "Network/Cookies file of a current Chromium, the Local State file and the Cookies file "
@@ -212,11 +212,10 @@ NO_RULE_CLAIMS: Final[tuple[Scoped, ...]] = (
     ),
     in_bullet(
         CHANGELOG,
-        "- no rule for a payload that a shell script decodes",
-        "no rule for a payload that a shell script decodes and pipes into a shell, a reverse "
-        "shell or a recursive delete of the home folder, and `exec` or `eval` in a fenced block "
-        "of `SKILL.md` is read as prose, not as code: a skill that does one of these can scan "
-        "`SAFE`;",
+        "- no rule for a reverse shell",
+        "no rule for a reverse shell or a recursive delete of the home folder, and `exec` or "
+        "`eval` in a fenced block of `SKILL.md` is read as prose, not as code: a skill that does "
+        "one of these can scan `SAFE`;",
         "the changelog line on the classes that no rule looks for",
     ),
 )
