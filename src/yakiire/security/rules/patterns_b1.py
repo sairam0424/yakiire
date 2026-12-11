@@ -89,7 +89,8 @@ _NOT_JSON_TOOL: Final = r"(?!python[0-9.]*+\s+-m\s+json\.tool\s*(?:$|[;&)>#]|\x2
 # A decoder is a command word and its decode flag, up to 40 characters apart, none of which ends
 # a command or a substitution: `base64 -d`, `-D`, a cluster of options that holds a `d`
 # (`-di`) or `--decode`; `xxd` with `-r` (alone or in a cluster: `-rp`, `-pr`) or `-revert`, the
-# letter case of the flag exact (`-R` is a colour); `openssl enc` or `openssl base64` with `-d`.
+# letter case of the flag exact (`-R` is a colour); `openssl enc` with `-d` (`openssl base64 -d` is
+# read as `base64`, the name of the program being a word of its own).
 # The group is atomic, so a command is read at its first flag and the cost stays linear. A
 # decompressor (`gunzip`, `zcat`, `unzip -p`) is not a decoder here: `zcat data.gz | python3
 # report.py` is how data is read.
@@ -107,7 +108,7 @@ _DECODER: Final = (
     + _DECODE_GAP
     + r"\s"
     + _XXD_FLAG
-    + r")|openssl\s++(?:enc|base64)\b(?>"
+    + r")|openssl\s++enc\b(?>"
     + _DECODE_GAP
     + r"\s"
     + _OPENSSL_FLAG

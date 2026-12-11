@@ -22,7 +22,7 @@ from yakiire.security.rules import patterns
 
 B1_DIGESTS: dict[str, tuple[str, ...]] = {
     "CRED_001_BROWSER": ("d4d4841d5aa9",),
-    "EXEC_001_DECODE": ("300284c7eb56", "4b02d56208b7", "3a9aaa863af2"),
+    "EXEC_001_DECODE": ("d64b8569772a", "2897c9c396d6", "3e35211c44ad"),
 }
 
 # The shell pieces that `patterns_b1` copies from the private names of `rules.patterns` for the
