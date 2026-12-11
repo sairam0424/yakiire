@@ -233,6 +233,17 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("one of [15] extensions (`.py`,", t.N_CODE_EXTENSIONS),
     prose("a high [one] (`SCAN-CRED-001`), and", R_DET),
     tie("not weighted [1.3] times as", t.EXEC_FACTOR),
+    # the entry on the command of a plugin hook, after the entry on the files read as code
+    prose("of the [two] findings of", R_COUNT),
+    prose("findings of [one] rule on", R_DET),
+    prose("rule on [one] line the", R_DET),
+    prose("can sit [one] band higher", R_DET),
+    prose("folder for [one]; the `command`", R_DET),
+    prose("`type` or [one] that is", R_DET),
+    prose("`description` for [one]. The plain", R_DET),
+    prose('happens at [one]") is not', R_DET),
+    tie("under the [60] seconds of", t.SCAN_SECONDS),
+    tie("(exit status [3]).", t.EXIT_PARTIAL),
     # line 73
     prose("*`, a [first] argument inside", R_ORDINARY),
     prose("unicode_escape`, PEP [263]) is read", R_NAME),

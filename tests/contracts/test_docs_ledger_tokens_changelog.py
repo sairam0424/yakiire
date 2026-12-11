@@ -461,6 +461,22 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         "- `SCAN-INJ-001`, `SCAN-INJ-",
         (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
     ),
+    Entry(
+        "- `yakiire scan plugin` read",
+        (
+            cmd("", "yakiire scan plugin"),
+            code(
+                "command",
+                "hooks",
+                "hooks/hooks.json",
+                "plugin.json",
+                ".claude-plugin/plugin.json",
+                "hook command",
+            ),
+            external("a program of the shell, shown to the reader", "base64"),
+            of(t.BAND_NAMES, "SAFE", "DO_NOT_INSTALL", "CAUTION"),
+        ),
+    ),
     # the section "Differences from the design document": the bullets that hold a code token
     Entry(
         "- **A continued command is r",

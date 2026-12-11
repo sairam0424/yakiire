@@ -414,6 +414,27 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- **The command of a plugin",
+        (
+            cmd("", "yakiire scan plugin", "yakiire scan skill"),
+            code(
+                "command",
+                "hooks",
+                "hooks/hooks.json",
+                "plugin.json",
+                ".claude-plugin/plugin.json",
+                "hook command",
+                "lspServers",
+                "type",
+                "description",
+                "file_too_large",
+                "time_budget",
+            ),
+            rule("SCAN-AST-005", "SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CRED-001"),
+            of(t.BAND_NAMES, "DO_NOT_INSTALL", "CAUTION", "SAFE"),
+        ),
+    ),
+    Entry(
         "- **Python and other code.**",
         (
             external(

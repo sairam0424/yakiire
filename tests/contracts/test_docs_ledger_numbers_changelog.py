@@ -9,6 +9,7 @@ numbers of the document, both ways, and each tie with the value of the code.
 from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
+from tests.contracts.test_docs_hook_command import SCORES_BY_ID
 from tests.contracts.test_docs_ledger_reasons import (
     R_COUNT,
     R_DET,
@@ -32,6 +33,13 @@ from yakiire.core.settings_file import MAX_CONFIG_BYTES
 R_DESIGN_FIGURE: Final = "a figure of the design document that this version does not follow"
 # the parts of the catalogue that are edited in place (decision OD4), of the execution rule
 AMENDED_EXEC_PARTS: Final = sum(1 for name, _ in AMENDED if name == "EXEC_001")
+# the plugins of one hook that the bullet on the command of a hook scores, before and after
+HOOK_PIPE: Final = SCORES_BY_ID["download-with-a-unicode-pipe"]
+HOOK_PLAIN: Final = SCORES_BY_ID["plain-download"]
+HOOK_DELETE: Final = SCORES_BY_ID["delete-of-the-home-folder"]
+HOOK_SHELL: Final = SCORES_BY_ID["reverse-shell"]
+HOOK_NETCAT: Final = SCORES_BY_ID["netcat-with-a-quoted-shell"]
+HOOK_COOKIES: Final = SCORES_BY_ID["cookie-store"]
 
 CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 3
@@ -161,6 +169,21 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("version counts [38] and does", t.N_SCAN_RULES),
     prose("follow the [second] half of", R_ORDINARY),
     prose("the second [half] of that", R_ORDINARY),
+    # the section "Changed": the bullet on the command of a plugin hook, with its scores
+    prose("a real [one], so a", R_DET),
+    prose("plugin with [one] hook, scored", R_DET),
+    tie("from `SAFE` [8] to `DO_NOT_INSTALL`", HOOK_PIPE.before[1]),
+    tie("to `DO_NOT_INSTALL` [66], and a", HOOK_PIPE.after[1]),
+    tie("from `DO_NOT_INSTALL` [53] to `DO_NOT_INSTALL`", HOOK_PLAIN.before[1]),
+    tie("to `DO_NOT_INSTALL` [66], because a", HOOK_PLAIN.after[1]),
+    tie("from `SAFE` [16] to `CAUTION`", HOOK_DELETE.before[1]),
+    tie("to `CAUTION` [34], a reverse", HOOK_DELETE.after[1]),
+    tie("from `CAUTION` [22] to `DO_NOT_INSTALL`", HOOK_SHELL.before[1]),
+    tie("to `DO_NOT_INSTALL` [67], netcat told", HOOK_SHELL.after[1]),
+    tie("from `SAFE` [8] to `DO_NOT_INSTALL`", HOOK_NETCAT.before[1]),
+    tie("to `DO_NOT_INSTALL` [60], and a", HOOK_NETCAT.after[1]),
+    tie("from `SAFE` [15] to `CAUTION`", HOOK_COOKIES.before[1]),
+    tie("to `CAUTION` [30].", HOOK_COOKIES.after[1]),
     # the section "Differences from the design document" (the spec-defect list of decision OD4):
     # its introduction, then the bullets on the join, the three edited expressions, the count and
     # the version, the shadow copy and the fingerprint
