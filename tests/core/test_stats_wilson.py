@@ -307,12 +307,18 @@ def test_both_ends_never_fall_with_k_for_every_small_n() -> None:
 
 @PROPERTY_SETTINGS
 @given(
-    n=st.integers(min_value=1, max_value=MAX_COUNT // 2),
+    n=st.integers(min_value=1, max_value=MONOTONE_MAX_COUNT),
     share=st.floats(min_value=0.0, max_value=1.0),
     alpha=ALPHAS,
 )
 def test_doubling_both_counts_never_widens_the_interval(n: int, share: float, alpha: float) -> None:
-    """S08 'widens as n falls': (2k, 2n) is at most as wide as (k, n)."""
+    """S08 'widens as n falls': (2k, 2n) is at most as wide as (k, n).
+
+    Bounded at MONOTONE_MAX_COUNT like the k-monotone test above, for the same reason: from about
+    n = 1e15 the two widths are a few ulp apart and float noise can order them either way (seen at
+    k = n, n = 3,973,086,690,932,365, alpha = 0.25: widths 3e-16 against 1e-16). Containment of the
+    proportion, which is the guarantee, is still asserted up to 2**53 by the containment test.
+    """
     k = min(share * n, float(n))
     lower, upper = _wilson(k, n, alpha)
     lower2, upper2 = _wilson(2 * k, 2 * n, alpha)
