@@ -321,6 +321,11 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
                 "curl URL | python3 -m json.tool --sort-keys",
             ),
             external("names of programs of the shell, shown to the reader", "curl", "wget"),
+            external(
+                "a command of the shell that runs a program given inline, shown to the reader",
+                "python3 -c",
+                "node -e",
+            ),
             rule("SCAN-EXEC-001", "SCAN-AST-002"),
             code("MZ"),
         ),

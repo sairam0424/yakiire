@@ -8,7 +8,9 @@ numbers of the document, both ways, and each tie with the value of the code.
 
 from typing import Final
 
+import tests.contracts.test_docs_d1_reads as d1
 import tests.contracts.test_docs_ledger_truth as t
+from tests.contracts.test_docs_gap_scan_budget import BUDGET_MIB
 from tests.contracts.test_docs_ledger_reasons import (
     R_COUNT,
     R_DET,
@@ -21,6 +23,7 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_ONE_IN,
     R_ORDINARY,
     R_PLACES,
+    R_RANGE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
@@ -110,10 +113,11 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("excerpt is [80] characters. A", t.EXCERPT_CHARS),
     tie("stops after [60] seconds (`time_budget`)", t.SCAN_SECONDS),
     prose("says so [once], as `SCAN-AST-004`", R_ORDINARY),
-    tie("costs about [10] seconds of", t.BLANK_SECONDS_PER_MIB),
+    tie("costs about [24] seconds of", t.BLANK_SECONDS_PER_MIB),
     tie("file of [512] KiB), so", t.BLANK_MEASURED_KIB),
-    prose("KiB), so [one] of 8", R_DET),
-    tie("one of [8] MiB, the", t.SCAN_FILE_MIB),
+    prose("KiB), so [one] of 3", R_DET),
+    tie("one of [3] MiB or", BUDGET_MIB),
+    tie("up to [8] MiB, the", t.SCAN_FILE_MIB),
     tie("the whole [60] seconds and", t.SCAN_SECONDS),
     tie("exit status [3]). A plugin", t.EXIT_PARTIAL),
     tie("at most [500] skill folders", t.SKILLS_PER_PLUGIN),
@@ -196,6 +200,8 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("more than [60] characters from", R_LITERAL),
     tie("longer than [512] characters that", t.WINDOW_OVERLAP_CHARS),
     prose("longer than [one] window; a", R_DET),
+    prose("Windows executable. [Two] more false", R_COUNT),
+    prose("input from [one] that runs", R_DET),
     # line 66
     prose("handed to [one] of them,", R_DET),
     prose("handed to [one] of them", R_DET),
@@ -203,18 +209,44 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("status is [1] at the", t.EXIT_NEGATIVE),
     prose("goes past [one] is not", R_DET),
     prose("join the [two] lines, so", R_COUNT),
+    tie("at most [one] finding for", d1.FINDINGS_PER_PHYSICAL_LINE),
+    prose("line alone [both] find something", R_COUNT),
+    prose("between carries [one] of them;", R_DET),
     # line 67
     tie("exit status [0]. The same", t.EXIT_OK),
     tie("exit status [0] unless you", t.EXIT_OK),
+    prose("to the [one] above it.", R_DET),
+    prose("pipe takes [one] following line:", R_DET),
+    tie("exit status [0]. A line", t.EXIT_OK),
+    tie("backslash counts [two] of the", d1.BACKSLASH_LINE_CHARS),
+    tie("of the [80,000] characters that", JOIN_CAP),
+    tie("with about [40,000] such lines", d1.BACKSLASH_LINES_IN_A_JOIN),
     # line 68
     prose("a high [one], which makes", R_DET),
     prose("in prose [both] are medium", R_COUNT),
+    prose("output are [one] descriptor that", R_DET),
+    tie("is not [0], 1 or", d1.NOT_A_CONNECTION[0]),
+    tie("not 0, [1] or 2,", d1.NOT_A_CONNECTION[1]),
+    tie("1 or [2], in either", d1.NOT_A_CONNECTION[2]),
+    prose("and with [one] or two", R_RANGE),
+    tie("one or [two] outputs before", d1.OUTPUTS_BEFORE_INPUT),
+    tie("up to [six] options of", d1.MAX_SHELL_OPTIONS),
+    tie("up to [two] outputs before", d1.OUTPUTS_BEFORE_INPUT),
+    tie("shell variable, [three] or more", d1.OUTPUTS_BEFORE_INPUT + 1),
+    tie("more than [six] options. A", d1.MAX_SHELL_OPTIONS),
+    prose("that needs [two] commands (a", R_COUNT),
+    prose("stand on [one] logical line,", R_DET),
+    prose("layout of [one] command on", R_DET),
     # line 69
     prose("shows), reports [zero]-width and bidirectional", R_ORDINARY),
     prose("line a [second] time, folded", R_ORDINARY),
     prose("and a [zero]-width character inside", R_ORDINARY),
     prose("written with [one] Cyrillic letter", R_DET),
     prose("joiner is [one]) is not", R_DET),
+    tie("of the [three] rules reads", d1.SHADOW_RULE_COUNT),
+    tie("ligature is [two] letters after", d1.LIGATURE_LETTERS),
+    prose("phrase from [both] readings when", R_COUNT),
+    prose("letter: the [second] reading joins", R_ORDINARY),
     # line 70
     prose("- **Base[64] beyond the", R_NAME),
     prose("beyond the [first] layers.** Only", R_ORDINARY),

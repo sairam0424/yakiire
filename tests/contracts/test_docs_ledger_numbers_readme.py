@@ -378,6 +378,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("entries, or [one] whose rules", R_DET),
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB, has", t.LINT_READ_MIB),
+    prose("input from [one] that runs", R_DET),
     # line 266
     prose("of the [third]-party scanner SkillSpector", R_ORDINARY),
     # line 284

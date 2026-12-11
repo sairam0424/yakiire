@@ -18,9 +18,11 @@ the one font of that Mac that holds them, Arial Unicode MS, draws none within 0.
 letter.
 
 What the extension does not do is pinned here as well: a capital that is not in the table stays, the
-rules that do not read the shadow copy still read a capital look-alike as the letter it is, and
+rules that do not read the shadow copy (the execution rule in code and in prose, the send rule and
+the external, memory and credential rules) still read a capital look-alike as the letter it is, and
 the fold stays one letter for one letter, so the line and the column of a finding found through it
-are those of the original line.
+are those of the original line when NFKC and the drop list leave the length of the line alone
+(`test_known_gaps_engine.py` pins what the column is when they do not).
 """
 
 import unicodedata
@@ -35,7 +37,7 @@ from hypothesis import strategies as st
 from tests.security.code_helpers import code_view
 from tests.security.rule_helpers import make_ctx, make_view, places
 from yakiire.security.confusables import CONFUSABLES, fold_confusables
-from yakiire.security.rules.code import cred_001, exec_001
+from yakiire.security.rules.code import cred_001, exec_001, net_001
 from yakiire.security.rules.instruction import ext_001, inj_001, inj_004, inj_007, mem_001
 from yakiire.security.rules.view import FileView, RuleFn
 from yakiire.security.text import shadow_line
@@ -426,6 +428,26 @@ NOT_FOLDED = (
             code_view,
         ),
         id="exec_001-code",
+    ),
+    pytest.param(
+        Unfolded(
+            exec_001,
+            "SCAN-EXEC-001",
+            f"{DOWNLOADER} {URL} | SH",
+            f"\u0421{DOWNLOADER[1:]} {URL} | SH",
+            _instruction,
+        ),
+        id="exec_001-instruction",
+    ),
+    pytest.param(
+        Unfolded(
+            net_001,
+            "SCAN-NET-001",
+            f"{DOWNLOADER} -d @f {URL}",
+            f"\u0421{DOWNLOADER[1:]} -d @f {URL}",
+            _instruction,
+        ),
+        id="net_001",
     ),
     pytest.param(
         Unfolded(
