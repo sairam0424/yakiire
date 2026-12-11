@@ -26,6 +26,7 @@ from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
+from yakiire.security.rules.logical import JOIN_CAP
 
 SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
@@ -100,7 +101,8 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("kind, or [one] with a", R_DET),
     tie("windows of [20,000] characters that", t.WINDOW_CHARS),
     tie("overlap by [512] characters. A", t.WINDOW_OVERLAP_CHARS),
-    prose("characters. A base[64] blob is", R_NAME),
+    tie("taken span [80,000] characters, line", JOIN_CAP),
+    prose("command. A base[64] blob is", R_NAME),
     tie("depth of [2] and to", t.BLOB_DEPTH),
     tie("at most [64] KiB. At", t.DECODED_KIB),
     tie("At most [10,000] findings are", t.SCAN_FINDINGS),
@@ -186,7 +188,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("that uses [one] fails the", R_DET),
     prose("silent: run [both]. The other", R_ORDINARY),
     # line 65
-    tie("of the [38] rules is", t.N_SCAN_RULES),
+    tie("shapes.** The [38] rules read", t.N_SCAN_RULES),
     prose("broken over [two] lines, or", R_EXAMPLE),
     prose("count); a base[64] blob wrapped", R_NAME),
     tie("wrapped below [200] characters a", t.BLOB_MIN_CHARS),

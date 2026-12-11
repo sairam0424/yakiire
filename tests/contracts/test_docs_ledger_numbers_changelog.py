@@ -27,6 +27,9 @@ from tests.contracts.test_docs_support import KIB
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
+# the figure of the design document that the ruleset no longer has (the code has 38 rules)
+R_DESIGN_FIGURE: Final = "a figure of the design document that this version does not follow"
+
 CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 3
     prose("[Keep a Changelog](https://keepachangelog.com/en/[1.1.0]/), with an", R_EXTERNAL),
@@ -140,6 +143,21 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("Strict YAML [1.2], at most", R_NAME),
     tie("at most [256] KiB, read", MAX_CONFIG_BYTES // KIB),
     prose("a YAML [1.2] boolean (`true`", R_NAME),
+    # the five bullets after `config.yaml`: the statistics helpers, the two rules, the stores of
+    # browsers, the fold of look-alike letters and the version of the ruleset
+    prose("agreement of [two] raters, also", R_ORDINARY),
+    prose("is exactly [zero] for equal", R_VALUE),
+    prose("a high [one], in prose", R_DET),
+    prose("in prose [both] are medium,", R_ORDINARY),
+    prose("the plain [one] (SECURITY.md says", R_DET),
+    tie("at version [1.0.0] although rules,", t.RULESET),
+    tie("README print [1.0.0]; the design", t.RULESET),
+    prose("document (decision D-S[12]-8) fixes the", R_NAME),
+    prose("document (decision D-S12-[8]) fixes the", R_NAME),
+    prose("count at [36] and asks", R_DESIGN_FIGURE),
+    tie("version counts [38] and does", t.N_SCAN_RULES),
+    prose("follow the [second] half of", R_ORDINARY),
+    prose("the second [half] of that", R_ORDINARY),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),

@@ -4,6 +4,7 @@ An entry is named by the first characters of the line that holds the tokens; eac
 kind of thing its tokens are, which is how `test_docs_ledger_checks` puts them to the code.
 """
 
+import inspect
 from dataclasses import fields
 from typing import Final
 
@@ -25,10 +26,16 @@ from tests.contracts.test_docs_ledger_checks import (
     val,
 )
 from tests.contracts.test_docs_ledger_support import Entry
+from yakiire.core import stats
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES, Status
 from yakiire.core.doctor_core import CONFIG_CHECK, DB_CHECK, HOME_CHECK
 from yakiire.core.settings import _NOT_YET, Settings
 
+STATS_HELPERS: Final = frozenset(
+    name
+    for name, member in vars(stats).items()
+    if inspect.isfunction(member) and member.__module__ == stats.__name__ and name[0] != "_"
+)
 DOCTOR_MODULES: Final = frozenset(REGISTRY) | frozenset(UNBUILT_MODULES)
 DOCTOR_CHECKS: Final = frozenset({HOME_CHECK, CONFIG_CHECK, DB_CHECK})
 DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
@@ -423,5 +430,35 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
                 "src/yakiire/core/config.py",
             ),
         ),
+    ),
+    Entry(
+        "- `yakiire.core.stats`: stat",
+        (
+            module("yakiire.core.stats"),
+            of(
+                STATS_HELPERS,
+                "wilson_interval",
+                "pass_hat_k",
+                "pass_at_k",
+                "cohen_kappa",
+                "mean_se",
+            ),
+            external("a name of the built-in errors of Python, shown to the reader", "ValueError"),
+        ),
+    ),
+    Entry(
+        "- `SCAN-NET-003` reads a rev",
+        (
+            rule("SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CHAIN-001"),
+            cmd("", "yakiire scan explain SCAN-NET-003"),
+        ),
+    ),
+    Entry(
+        "- `SCAN-CRED-001` reads the",
+        (rule("SCAN-CRED-001"),),
+    ),
+    Entry(
+        "- `SCAN-INJ-001`, `SCAN-INJ-",
+        (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
     ),
 )
