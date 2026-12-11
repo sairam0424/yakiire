@@ -24,11 +24,15 @@ B1_DIGESTS: dict[str, tuple[str, ...]] = {
     "CRED_001_BROWSER": ("d4d4841d5aa9",),
     # step 15: the nine forms of a reverse shell, in the order of the module docstring of
     # tests/security/test_rules_reverse_shell.py, and the one regex of a delete of the home folder
+    # final review, RULES-4 and RULES-5: the forms 0 to 3 read up to six options of a shell, the
+    # redirects in either order, a loop that runs `eval` or `-c`, a pipe into a shell and a program
+    # of netcat glued to its flag; their digests at step 15 were 222083236223, c5f0d41e2317,
+    # 1b106091d8c5 and b6eeb3821226 (the forms 4 to 8 did not move)
     "REVERSE_SHELL": (
-        "222083236223",
-        "c5f0d41e2317",
-        "1b106091d8c5",
-        "b6eeb3821226",
+        "86ce4dfed9b3",
+        "cc7b236d2cf9",
+        "8717248deb60",
+        "02bf551f9c39",
         "04181023996f",
         "e25532320e1b",
         "1b8e6ed2c094",
@@ -36,7 +40,10 @@ B1_DIGESTS: dict[str, tuple[str, ...]] = {
         "ac14f900402c",
     ),
     "DESTRUCTIVE_HOME": ("27f27b9542b0",),
-    "EXEC_001_DECODE": ("d64b8569772a", "2897c9c396d6", "3e35211c44ad"),
+    # final review, RULES-3: the `&` of a redirect is let through the gap before the pipe and
+    # between a decoder and its flag; the digests at step 18 were d64b8569772a, 2897c9c396d6 and
+    # 3e35211c44ad
+    "EXEC_001_DECODE": ("bdbe9d946598", "86eb607669ea", "8fac4287b827"),
 }
 
 # The shell pieces that `patterns_b1` copies from the private names of `rules.patterns` for the
@@ -48,6 +55,11 @@ COPIED_PIECES = (
     "_PATH",
     "_LAUNCHER",
     "_OPTIONS",
+    "_AMP_AFTER",
+    "_AMP_BEFORE",
+    "_REDIRECT_AMP",
+    "_GAP",
+    "_PIPE",
     "_TEE_HOPS",
     "_NOT_JSON_TOOL",
 )
@@ -124,7 +136,7 @@ def test_a_shell_piece_that_the_b1_module_copies_is_the_one_of_the_download_patt
 def test_the_decode_patterns_end_in_the_program_part_of_the_fourth_download_pattern() -> None:
     from yakiire.security.rules import patterns_b1
 
-    pipe = r"\|\s*+"
+    pipe = r"\|&?\s*+"
     download = patterns.sources("EXEC_001")[3].split(pipe, 1)[1]
     assert patterns_b1.EXEC_001_DECODE[0].split(pipe, 1)[1] == download
 

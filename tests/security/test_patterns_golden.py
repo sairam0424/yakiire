@@ -70,8 +70,10 @@ DIGESTS: dict[str, tuple[str, ...]] = {
 # (name, index) -> (digest before the edit of wave B1, digest now): the three parts of decision OD4
 AMENDED: dict[tuple[str, int], tuple[str, str]] = {
     ("NET_001", 0): ("4e3f92ebefba", "a125c130e38c"),
-    ("EXEC_001", 0): ("99ae78ad0033", "705403419c9a"),
-    ("EXEC_001", 3): ("414fcd1e84c8", "bf930dc4f993"),
+    # the gaps of both parts let the `&` of a redirect through and `|&` is a pipe (final review,
+    # RULES-3): the digest of step 16 was 705403419c9a for part 0 and bf930dc4f993 for part 3
+    ("EXEC_001", 0): ("99ae78ad0033", "ced542320d54"),
+    ("EXEC_001", 3): ("414fcd1e84c8", "4a1a07d196fa"),
 }
 
 # (name, index) -> the digest of a part that wave B1 deleted (step 17, decision OD19)

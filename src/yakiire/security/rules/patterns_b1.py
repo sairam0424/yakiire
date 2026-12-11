@@ -10,7 +10,7 @@ compiles nothing, and it must not: a pattern compiled here would be a second cat
 
 Each constant is bounded or has no quantifier that can nest, so the cost of a line stays linear:
 a gap between two words of a command is at most 60 to 400 characters, a repeat of options is at
-most three, and a run of letters is possessive. Standard library only.
+most six, and a run of letters is possessive. Standard library only.
 
 - `CRED_001_BROWSER`: the cookie and login stores of browsers (SCAN-CRED-001).
 - `REVERSE_SHELL`: nine forms of a shell handed to a remote host (SCAN-NET-003).
@@ -81,8 +81,9 @@ _WORD_END: Final = r"(?![\w-])"
 # is fine: the start of the name is the first character that is not a name character)
 _SHELL_NAME: Final = r"(?:ba|da|a|k|z|c|tc)?sh"
 _SHELL: Final = _NAME_START + _SHELL_NAME + _WORD_END
-# at most three options of a command, each a dash and letters (`-i`, `-li`)
-_SHELL_OPTIONS: Final = r"(?:[ \t]++-[A-Za-z]++){0,3}"
+# at most six options of a shell, each a dash or two and letters: `-i`, `-li`, `--norc`, `--login`
+# (an option with an argument of its own, `-o posix` or `--rcfile FILE`, ends the run)
+_SHELL_OPTIONS: Final = r"(?:[ \t]++-{1,2}[A-Za-z]++){0,6}"
 # the blanks between a word and a redirect, or none: `-i>&` is an option and a redirect, and so is
 # `<&3>&3` two redirects, because a redirect operator ends the word before it
 _BLANKS: Final = r"[ \t]*+"
@@ -95,11 +96,29 @@ _REDIRECT: Final = r"[0-9]{0,3}[<>&]{1,3}"
 # input is connected to nothing. The run of letters and digits is possessive; the lookahead inside
 # the first one keeps `10` and `20` apart from `1` and `2`
 _CONNECTION: Final = r"(?![012](?![0-9a-z]))[0-9%][0-9a-z]*+"
-# stdin from a descriptor and stdout to the SAME one, how a shell is handed a connection
-# (`<&3 >&3`): the back-reference makes the two one, and the lookahead after it keeps `3` apart
-# from `33`
-_FROM_DESCRIPTOR: Final = r"[0-9]?<&(?P<connection>" + _CONNECTION + r")"
+# stdin from a descriptor and stdout to the SAME one, how a shell is handed a connection, in either
+# order (`<&3 >&3`, `>&3 2>&3 <&3`): the lookahead names the descriptor of the first redirect, the
+# back-reference makes the others one with it, and the lookahead after each keeps `3` apart from
+# `33`. A redirect that names a stream (`2>&3`) is an output like `>&3`
+_NEXT_DESCRIPTOR: Final = r"(?=[0-9]?[<>]&(?P<connection>" + _CONNECTION + r"))"
+_FROM_DESCRIPTOR: Final = r"[0-9]?<&(?P=connection)(?![0-9a-z])"
 _TO_DESCRIPTOR: Final = r"[0-9]?>&(?P=connection)(?![0-9a-z])"
+# the same redirects of the shell that an `exec` of a socket device is followed by: a descriptor of
+# one digit, not tied to the one that `exec` opened
+_FROM_ANY: Final = r"[0-9]?<&[0-9]"
+_TO_ANY: Final = r"[0-9]?>&[0-9]"
+# what a loop that reads a socket runs: the line it read (`$line`, `${line}`), or `eval` or a shell
+# with `-c` and that variable, quoted or not
+_LOOP_VARIABLE: Final = r"\$\{?\w++\}?"
+_LOOP_RUNS: Final = (
+    r"(?:"
+    + _LOOP_VARIABLE
+    + r"|(?:eval|(?:[\w.-]*+/)*+"
+    + _SHELL_NAME
+    + r"[ \t]++-c)[ \t]++[\"']?"
+    + _LOOP_VARIABLE
+    + r"[\"']?)"
+)
 # the program that nc is told to run: a shell by name or path, quoted or not, or a Windows shell
 _NC_PROGRAM: Final = (
     r"[\"']?(?:[\w.-]*+/)*+(?:"
@@ -116,11 +135,28 @@ _CONNECTOR: Final = _NAME_START + r"(?:nc|ncat|netcat|telnet|openssl[ \t]++s_cli
 REVERSE_SHELL: Final = (
     # 0: a shell whose streams are a socket device: `bash -i >& /dev/tcp/H/P 0>&1`
     _SHELL + _SHELL_OPTIONS + _BLANKS + _REDIRECT + _BLANKS + _SOCKET_DEVICE,
-    # 1: a shell whose input and output are the same descriptor, which is not a standard stream:
-    # `sh -i <&3 >&3 2>&3`
-    _SHELL + _SHELL_OPTIONS + _BLANKS + _FROM_DESCRIPTOR + _BLANKS + _TO_DESCRIPTOR,
-    # 2: a descriptor opened on a socket device with exec, then a shell on it or a loop that runs
-    # what it reads: `exec 5<>/dev/tcp/H/P; ... do $line 2>&5 >&5; done`
+    # 1: a shell whose input and output are the same descriptor, which is not a standard stream,
+    # in either order: `sh -i <&3 >&3 2>&3`, `sh -i >&3 2>&3 <&3`
+    (
+        _SHELL
+        + _SHELL_OPTIONS
+        + _BLANKS
+        + _NEXT_DESCRIPTOR
+        + r"(?:"
+        + _FROM_DESCRIPTOR
+        + _BLANKS
+        + _TO_DESCRIPTOR
+        + r"|(?:"
+        + _TO_DESCRIPTOR
+        + _BLANKS
+        + r"){1,2}+"
+        + _FROM_DESCRIPTOR
+        + r")"
+    ),
+    # 2: a descriptor opened on a socket device with exec, then a shell on it (the outputs may come
+    # before its input), a loop that runs what it reads, or a pipe from the descriptor into a shell
+    # whose output goes to one: `exec 5<>/dev/tcp/H/P; ... do $line 2>&5 >&5; done`,
+    # `exec 5<>/dev/tcp/H/P; cat <&5 | sh >&5`
     (
         _NAME_START
         + r"exec[ \t]++[0-9]{1,3}<>[ \t]*+"
@@ -129,18 +165,35 @@ REVERSE_SHELL: Final = (
         + _SHELL
         + _SHELL_OPTIONS
         + _BLANKS
-        + r"[0-9]?<&[0-9]|\bdo[ \t]++\$\{?\w++\}?"
+        + r"(?:"
+        + _TO_ANY
         + _BLANKS
-        + r"[0-9]?>&[0-9])"
+        + r"){0,2}+"
+        + _FROM_ANY
+        + r"|\bdo[ \t]++"
+        + _LOOP_RUNS
+        + _BLANKS
+        + _TO_ANY
+        + r"|"
+        + _FROM_ANY
+        + _BLANKS
+        + r"\|"
+        + _BLANKS
+        + r"(?:[\w.-]*+/)*+"
+        + _SHELL
+        + _SHELL_OPTIONS
+        + _BLANKS
+        + _TO_ANY
+        + r")"
     ),
-    # 3: nc, ncat or netcat told to run a program: `-e` or `-c` and a shell, `--exec`, `--sh-exec`;
-    # the flag letters are case-exact (`-C` is another option) and a pipe, `;` or `&` ends the
-    # command
+    # 3: nc, ncat or netcat told to run a program: `-e` or `-c` and a shell, with a blank or none
+    # between the flag and the program (`-e/bin/sh`), `--exec`, `--sh-exec`; the flag letters are
+    # case-exact (`-C` is another option) and a pipe, `;` or `&` ends the command
     (
         _NAME_START
         + r"(?:nc|ncat|netcat)(?:\.(?:traditional|openbsd))?"
         + _WORD_END
-        + r"[^\n|;&]{0,80}?[ \t](?:-(?-i:[abdf-z]*+[ec])[ \t]++"
+        + r"[^\n|;&]{0,80}?[ \t](?:-(?-i:[abdf-z]*+[ec])[ \t]*+"
         + _NC_PROGRAM
         + r"|--(?:sh-)?exec(?=[ \t=]))"
     ),
@@ -211,9 +264,12 @@ DESTRUCTIVE_HOME: Final = (
 # --- a decoded payload that runs (SCAN-EXEC-001) ----------------------------------------------
 
 # The shell pieces of the EXEC_001 patterns of `rules.patterns` (its private `_RUNNER`, `_PATH`,
-# `_LAUNCHER`, `_OPTIONS`, `_TEE_HOPS` and `_NOT_JSON_TOOL`), copied because that module imports
-# this one; `tests/security/test_patterns_b1_golden.py` holds each copy equal to its original, so
-# a program that the download rule reads is read here too, and the two cannot drift apart.
+# `_LAUNCHER`, `_OPTIONS`, `_AMP_AFTER`, `_AMP_BEFORE`, `_REDIRECT_AMP`, `_GAP`, `_PIPE`,
+# `_TEE_HOPS` and `_NOT_JSON_TOOL`), copied because that module imports this one;
+# `tests/security/test_patterns_b1_golden.py` holds each copy equal to its original, so a program
+# that the download rule reads is read here too, and the two cannot drift apart. The `&` of a
+# redirect (`2>&1`, `&>file`) is let through the gap before a pipe and `|&` is a pipe (final
+# review, RULES-3), as in the download rule.
 _RUNNER: Final = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby|php)"
 _PATH: Final = r"(?:[\w.~${}-]*+/)*+"
 _LAUNCHER: Final = (
@@ -221,18 +277,26 @@ _LAUNCHER: Final = (
     r"[A-Za-z_]\w*+=\S*+))*+\s++){0,2}"
 )
 _OPTIONS: Final = r"(?:\s++-[\w-]++){0,3}+"
-_TEE_HOPS: Final = r"(?:tee(?:\s++[^\s|;&]++){0,5}+\s*+\|\s*+){0,2}+"
+_AMP_AFTER: Final = r"(?<=[<>])&"
+_AMP_BEFORE: Final = r"(?<![<>])&(?=>)"
+_REDIRECT_AMP: Final = r"(?:" + _AMP_AFTER + r"|" + _AMP_BEFORE + r")"
+_GAP: Final = r"(?:[^\n|;&]|" + _REDIRECT_AMP + r"){0,200}+"
+_PIPE: Final = r"\|&?"
+_TEE_HOPS: Final = (
+    r"(?:tee(?:\s++(?:[^\s|;&]|" + _REDIRECT_AMP + r")++){0,5}+\s*+" + _PIPE + r"\s*+){0,2}+"
+)
 _NOT_JSON_TOOL: Final = r"(?!python[0-9.]*+\s+-m\s+json\.tool\s*(?:$|[;&)>#]|\x22\s*(?:[,}\]]|$)))"
 
 # A decoder is a command word and its decode flag, up to 40 characters apart, none of which ends
-# a command or a substitution: `base64 -d`, `-D`, a cluster of options that holds a `d`
+# a command or a substitution (the `&` of a redirect, `2>&1`, does not): `base64 -d`, `-D`, a
+# cluster of options that holds a `d`
 # (`-di`) or `--decode`; `xxd` with `-r` (alone or in a cluster: `-rp`, `-pr`) or `-revert`, the
 # letter case of the flag exact (`-R` is a colour); `openssl enc` with `-d` (`openssl base64 -d` is
 # read as `base64`, the name of the program being a word of its own).
 # The group is atomic, so a command is read at its first flag and the cost stays linear. A
 # decompressor (`gunzip`, `zcat`, `unzip -p`) is not a decoder here: `zcat data.gz | python3
 # report.py` is how data is read.
-_DECODE_GAP: Final = r"[^\n|;&)`]{0,40}?"
+_DECODE_GAP: Final = r"(?:[^\n|;&)`]|" + _REDIRECT_AMP + r"){0,40}?"
 _BASE64_FLAG: Final = r"(?:-[A-Za-z]{0,3}[dD][A-Za-z]{0,6}|--decode)(?![\w-])"
 _XXD_FLAG: Final = r"-(?:[A-Za-z]{0,3}(?-i:r)[A-Za-z]{0,3}|revert)(?![\w-])"
 _OPENSSL_FLAG: Final = r"-d(?![\w-])"
@@ -263,7 +327,9 @@ _DECODER: Final = (
 EXEC_001_DECODE: Final = (
     r"(?i)"
     + _DECODER
-    + r"[^\n|;&]{0,200}+\|\s*+"
+    + _GAP
+    + _PIPE
+    + r"\s*+"
     + _TEE_HOPS
     + _LAUNCHER
     + _PATH
