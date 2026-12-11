@@ -117,6 +117,8 @@ DECODE_RULE_IDS: Final = frozenset(
         "SCAN-CRED-002",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-EXEC-006",
+        "SCAN-NET-003",
     }
 )
 RESCAN_RULE_IDS: Final = frozenset(CODE_RULES) | {"SCAN-DEP-001", "SCAN-DEP-002", SECRET_RULE_ID}

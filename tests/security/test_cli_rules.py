@@ -44,9 +44,9 @@ def test_scan_rules_prints_one_row_per_rule_then_the_count_and_the_ruleset() -> 
     result = runner.invoke(app, ["scan", "rules"])
     assert result.exit_code == 0, result.output
     lines = result.stdout.splitlines()
-    assert lines[-1] == "36 rules, ruleset 1.0.0"
+    assert lines[-1] == "38 rules, ruleset 1.0.0"
     rows = lines[:-1]
-    assert len(rows) == 36
+    assert len(rows) == 38
     assert [row.split()[0] for row in rows] == [spec.id for spec in CATALOG]
 
 

@@ -187,7 +187,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("that uses [one] fails the", R_DET),
     prose("silent: run [both]. The other", R_ORDINARY),
     # line 65
-    tie("of the [36] rules is", t.N_SCAN_RULES),
+    tie("of the [38] rules is", t.N_SCAN_RULES),
     prose("broken over [two] lines, or", R_EXAMPLE),
     prose("count); a base[64] blob wrapped", R_NAME),
     tie("wrapped below [200] characters a", t.BLOB_MIN_CHARS),
@@ -211,9 +211,9 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("exit status [0]. `eval` of", t.EXIT_OK),
     tie("exit status [0] unless you", t.EXIT_OK),
     # line 68
-    prose("`SCAN-NET-001`, matches [one] common form", R_DET),
-    prose("does only [one] of these", R_DET),
     tie("exit status [0]. `exec` and", t.EXIT_OK),
+    prose("a high [one], which makes", R_DET),
+    prose("in prose [both] are medium", R_COUNT),
     # line 69
     prose("shows), reports [zero]-width and bidirectional", R_ORDINARY),
     prose("line a [second] time, folded", R_ORDINARY),

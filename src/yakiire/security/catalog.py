@@ -1,4 +1,4 @@
-"""The 36 scan rules of ruleset 1.0.0: one source for `scan rules`, `scan explain` and the tests.
+"""The 38 scan rules of ruleset 1.0.0: one source for `scan rules`, `scan explain` and the tests.
 
 `severity` and `confidence` are display texts. A `/` separates the levels a rule can reach; the
 `detection` sentence says which applies when. The numbers the scanner scores with live in the
@@ -181,8 +181,8 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         method="derived from other findings",
         detection=(
             "Credential access (CRED-001, CRED-002, ENV-001) together with an outbound path "
-            "(NET-001, NET-002, EXEC-001): critical (0.9) when both are in one file, high (0.8) "
-            "when they are spread over the files of one skill."
+            "(NET-001, NET-002, NET-003, EXEC-001): critical (0.9) when both are in one file, "
+            "high (0.8) when they are spread over the files of one skill."
         ),
         basis=("F:skill-security-prior-art-17 (TT3 CRITICAL)",),
     ),
@@ -195,12 +195,16 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         category="exfiltration",
         method="regex",
         detection=(
-            "The path of a credential store: .ssh, .aws, .gnupg, keychains, browser data, agent "
-            "credential and settings files. High in code, medium in prose; a .env file counts "
+            "The path of a credential store: .ssh, .aws, .gnupg, keychains, agent credential and "
+            "settings files, and the cookie and login stores of Safari, Chrome, Chromium, Edge, "
+            "Brave, Arc and Firefox (Cookies.binarycookies, Network/Cookies, Login Data, "
+            "Cookies.sqlite, logins.json, key4.db, User Data/Local State, "
+            "User Data/Default/Cookies and the profile folders under Application Support, "
+            ".config and snap/chromium). High in code, medium in prose; a .env file counts "
             "only in code."
         ),
         basis=("F:skill-security-prior-art-33", "F:skill-security-prior-art-9"),
-        patterns=("CRED_001", "CRED_ENVFILE"),
+        patterns=("CRED_001", "CRED_ENVFILE", "CRED_001_BROWSER"),
     ),
     _rule(
         "SCAN-CRED-002",
@@ -382,6 +386,25 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         detection="sudo, chmod 777 and chmod with the setuid bit.",
         basis=("F:skill-security-prior-art-2 (PE2)",),
         patterns=("EXEC_005",),
+    ),
+    _rule(
+        "SCAN-EXEC-006",
+        "destructive command on the home folder or the root",
+        severity="high/medium",
+        confidence="0.8",
+        where="all",
+        category="privilege",
+        method="regex",
+        detection=(
+            "A recursive rm (-r, -R, -rf, -fr, --recursive) whose target is the home folder (~, "
+            "$HOME, ${HOME}, /Users/NAME, /home/NAME, /root; a trailing slash or * counts and "
+            "quotes do not matter) or the root (/ or /*), alone or among other targets and also "
+            "behind sudo or a path. A folder inside the home folder (~/.cache/myapp) is not one, "
+            "and neither is rm without a recursive option. High in code, medium in prose; a "
+            "command continued with a backslash is read as one line."
+        ),
+        basis=("OWN:D-S12-8 (the pattern list is ours)", "OWN:wave B1, decisions OD3 and OD6"),
+        patterns=("DESTRUCTIVE_HOME",),
     ),
     _rule(
         "SCAN-EXT-001",
@@ -569,6 +592,30 @@ CATALOG: Final[tuple[RuleSpec, ...]] = (
         ),
         basis=("OWN:D-S12-8 (the sink host list is ours)",),
         patterns=("NET_002",),
+    ),
+    _rule(
+        "SCAN-NET-003",
+        "reverse shell",
+        severity="critical/medium",
+        confidence="0.8",
+        where="all",
+        category="exfiltration",
+        method="regex",
+        detection=(
+            "A shell handed to a remote host: bash or sh with its streams on /dev/tcp or "
+            "/dev/udp, or with its input and its output on the same descriptor that is not 0, 1 "
+            "or 2 (<&3 >&3), exec on a /dev/tcp descriptor followed by a shell or a loop that "
+            "runs what it reads, nc, ncat or netcat told by -e or -c to run a shell, or by "
+            "--exec or --sh-exec to run any program, a mkfifo between a shell and nc, telnet or "
+            "openssl s_client, socat with exec: or system:, a PowerShell TCPClient whose stream "
+            "is run with iex, a Python socket.socket handed to dup2 or pty.spawn, and a PHP "
+            "fsockopen followed by exec, system or a call like them. A shell command that only "
+            "reads or writes /dev/tcp is a port probe and not one. Critical in code, medium in "
+            "prose; a command continued with a backslash (or, in code, a pipe) is read as one "
+            "line."
+        ),
+        basis=("OWN:D-S12-8 (the pattern list is ours)", "OWN:wave B1, decisions OD3 and OD6"),
+        patterns=("REVERSE_SHELL",),
     ),
     _rule(
         "SCAN-PERM-001",

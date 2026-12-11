@@ -48,6 +48,7 @@ EXEC_002 = "SCAN-EXEC-002"
 EXEC_003 = "SCAN-EXEC-003"
 NET_001 = "SCAN-NET-001"
 NET_002 = "SCAN-NET-002"
+NET_003 = "SCAN-NET-003"  # wave B1 step 15: a reverse shell is a way out (OD6)
 CRED_001 = "SCAN-CRED-001"
 CRED_002 = "SCAN-CRED-002"
 ENV_001 = "SCAN-ENV-001"
@@ -254,7 +255,7 @@ def _side(
 
 def test_the_two_sides_are_the_rules_of_the_spec() -> None:
     assert {CRED_001, CRED_002, ENV_001} == CHAIN_CREDENTIAL_RULES
-    assert {NET_001, NET_002, EXEC_001} == CHAIN_SEND_RULES
+    assert {NET_001, NET_002, NET_003, EXEC_001} == CHAIN_SEND_RULES
 
 
 @pytest.mark.parametrize("credential", sorted(CHAIN_CREDENTIAL_RULES))
@@ -406,7 +407,7 @@ def _doc_001(findings: Sequence[RawFinding], *docs: SkillDoc) -> tuple[RawFindin
 
 def test_the_capability_tables_are_the_ones_of_the_spec_and_the_plan() -> None:
     assert dict(CAPABILITY_RULES) == {
-        "network": frozenset({NET_001, NET_002, EXEC_001, "SCAN-EXT-001"}),
+        "network": frozenset({NET_001, NET_002, NET_003, EXEC_001, "SCAN-EXT-001"}),
         "credentials": frozenset({CRED_001, ENV_001}),
         "exec": frozenset({EXEC_002, EXEC_003}),
         "persistence": frozenset({"SCAN-EXEC-004"}),
