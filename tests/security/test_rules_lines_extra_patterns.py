@@ -50,6 +50,13 @@ def test_a_rule_reads_no_extra_constant_unless_it_names_one() -> None:
     assert found(STORE, rule()) == []
 
 
+def test_a_rule_made_without_the_field_has_no_extra_constant() -> None:
+    plain = LineRule(RULE, PRIMARY, Severity.HIGH, 0.7)
+    assert plain.extra_patterns == ()
+    assert found(STORE, plain) == []
+    assert found(CREDENTIAL, plain) == [(RULE, 1, CREDENTIAL_AT)]
+
+
 def test_a_rule_that_names_an_extra_constant_reads_it() -> None:
     assert found(STORE, rule(extra=(EXTRA,))) == [(RULE, 1, STORE_AT)]
 

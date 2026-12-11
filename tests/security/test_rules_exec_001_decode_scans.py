@@ -89,6 +89,10 @@ def process_body(length: int) -> str:
     return f"bash <({'a' * (length - 1)} base64 -d f)"
 
 
+def backquote_body(length: int) -> str:
+    return f"eval `{'a' * (length - 1)} base64 -d f`"
+
+
 AT_THE_LIMIT: Final[tuple[Row, ...]] = (
     ("gap-base64", after_a_gap("base64", GAP_LIMIT, "-d")),
     ("gap-xxd", after_a_gap("xxd", GAP_LIMIT, "-r")),
@@ -105,6 +109,7 @@ AT_THE_LIMIT: Final[tuple[Row, ...]] = (
     ("options-before-process", options_before_process(OPTION_LIMIT)),
     ("body-of-a-substitution", substitution_body(BODY_LIMIT)),
     ("body-of-a-process", process_body(BODY_LIMIT)),
+    ("body-of-a-backquote-substitution", backquote_body(BODY_LIMIT)),
     (
         "gap-inside-a-substitution",
         f'eval "$({after_a_gap("base64", GAP_LIMIT, "-d")})"',
@@ -127,6 +132,7 @@ PAST_THE_LIMIT: Final[tuple[Row, ...]] = (
     ("options-before-process", options_before_process(OPTION_LIMIT + 1)),
     ("body-of-a-substitution", substitution_body(BODY_LIMIT + 1)),
     ("body-of-a-process", process_body(BODY_LIMIT + 1)),
+    ("body-of-a-backquote-substitution", backquote_body(BODY_LIMIT + 1)),
     (
         "gap-inside-a-substitution",
         f'eval "$({after_a_gap("base64", GAP_LIMIT + 1, "-d")})"',
