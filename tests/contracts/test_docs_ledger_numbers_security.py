@@ -205,6 +205,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("Windows executable. [Two] more false", R_COUNT),
     prose("input from [one] that runs", R_DET),
     tie("(exit status [0] at the", t.EXIT_OK),
+    prose("plugin with [two] or more", R_MEASURED),
     tie("(exit status [1]). It errs", t.EXIT_NEGATIVE),
     prose("Narrowing the [three] rules for", R_COUNT),
     # line 66
@@ -282,6 +283,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("under the [60] seconds of", t.SCAN_SECONDS),
     tie("(exit status [3]). The same", t.EXIT_PARTIAL),
     prose("hook for [one]: it gets", R_DET),
+    prose("`DO_NOT_INSTALL` for [two] or more", R_MEASURED),
     prose("is about [10,000] levels: a", R_MEASURED),
     # line 73
     prose("*`, a [first] argument inside", R_ORDINARY),

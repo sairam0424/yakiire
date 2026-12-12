@@ -12,8 +12,8 @@ a command that does it from one that looks for it:
 - `SCAN-ENV-001` (a read of the environment) on a command that counts or prints variables.
 
 Each is a high finding, so a plugin with one such hook is `CAUTION` (exit status 0) and a plugin
-with a few of them is `DO_NOT_INSTALL` (exit status 1 at the default gate). The lead decided to
-document and pin this, not to narrow the rules (the second review of B1, `REVIEW-FIX.md`):
+with two or more of them is `DO_NOT_INSTALL` (exit status 1 at the default gate). The lead decided
+to document and pin this, not to narrow the rules (the second review of B1, `REVIEW-FIX.md`):
 narrowing would change what a script scores as well and the digests of the pinned patterns, and it
 is a candidate for a later wave. SECURITY.md says so ("Regular expressions see shapes" and "The
 command of a plugin hook"), and every shape it names is a row below.

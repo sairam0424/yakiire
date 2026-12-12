@@ -108,8 +108,8 @@ SECURITY_CLAIMS: Final[tuple[Scoped, ...]] = (
         SECURITY,
         SHAPES_START,
         "A plugin with such a hook is `CAUTION` (exit status 0 at the default `--fail-on`), and a "
-        "plugin with a few of them can be `DO_NOT_INSTALL` (exit status 1).",
-        "the band of one such hook and of a few (HOOK-1)",
+        "plugin with two or more of them can be `DO_NOT_INSTALL` (exit status 1).",
+        "the band of one such hook and of two or more (HOOK-1)",
     ),
     in_bullet(
         SECURITY,
@@ -133,8 +133,8 @@ SECURITY_CLAIMS: Final[tuple[Scoped, ...]] = (
         HOOK_ENTRY,
         "The same holds for a hook that only mentions a dangerous command or a credential path "
         "in a pattern or a test, a guard or a hygiene hook for one: it gets the findings that "
-        "the same text has in a script, `CAUTION` for such a hook and `DO_NOT_INSTALL` for a few "
-        'of them, a false alarm that the entry "Regular expressions see shapes" lists.',
+        "the same text has in a script, `CAUTION` for such a hook and `DO_NOT_INSTALL` for "
+        'two or more of them, a false alarm that the entry "Regular expressions see shapes" lists.',
         "a guard hook in the entry on the command of a plugin hook (HOOK-1)",
     ),
     in_bullet(
@@ -161,7 +161,7 @@ README_CLAIMS: Final[tuple[Scoped, ...]] = (
         SCAN_SECTION,
         f"A guard or hygiene hook that only mentions `{ROOT_DELETE}`, `.env` or a credential "
         "path in a pattern or a test gets the findings that the same text has in a script, so a "
-        "plugin with such a hook scans `CAUTION` and a plugin with a few of them can scan "
+        "plugin with such a hook scans `CAUTION` and a plugin with two or more of them can scan "
         "`DO_NOT_INSTALL`: a false alarm that [SECURITY.md](SECURITY.md) lists.",
         "the plugin paragraph says what a guard hook scans as (HOOK-1)",
     ),

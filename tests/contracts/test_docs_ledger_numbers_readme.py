@@ -270,6 +270,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("or the [60] seconds stops", t.SCAN_SECONDS),
     prose("noisy, or [one] of nothing", R_DET),
     tie("treat status [3] as a", t.EXIT_PARTIAL),
+    prose("plugin with [two] or more", R_MEASURED),
     # line 224
     prose("dot, the [first] 500 by", R_ORDINARY),
     tie("the first [500] by name.", t.SKILLS_PER_PLUGIN),
