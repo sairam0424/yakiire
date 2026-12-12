@@ -62,6 +62,15 @@ step, all three (Recommended)`: the late row of `tests/contracts/test_docs_gap_s
 docs lane of the final review, DOCS-3, measured that a file of blank lines costs about 24 seconds
 per MiB, not 10, and corrected the sentence and the recorded figure of that wave-A test), the
 refusal of an added or modified `conftest.py`, and the protection of `uv.lock`.
+
+When wave B1 lands. The lists (`TEST_EDITS`, `SRC_EDITS` and `LATE_TEST_EDITS`) are NOT emptied by
+hand: they stay on `main` as the frozen record of what wave B1 was allowed to change. The diff base
+moves to the merge and no listed path differs from it, so the lists excuse nothing of that diff;
+they would excuse a later edit of a listed file, and a later wave replaces them in a judge step that
+the owner approves then. Emptying them by hand is no step that works: it edits two files that are on
+no list, which these guards blame, and tests assert that the lists are not empty. The derivation
+tests do not change when wave B1 lands either, because an existing file is a file of the wave-A
+commit (`WAVE_A_COMMIT` in `test_owner_approved_edits.py`), not a file of the diff base.
 """
 
 import re
