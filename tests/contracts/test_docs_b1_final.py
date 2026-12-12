@@ -257,12 +257,15 @@ def test_the_changelog_names_the_two_rules_and_what_each_is_in_a_script_and_in_p
         CHANGELOG,
         RULES_BULLET,
         "`SCAN-NET-003` reads a reverse shell, a shell handed to a remote host (bash with its "
-        "streams on a socket device or on a connection descriptor, netcat or socat told to run a "
+        "streams on a socket device or on a connection descriptor, netcat told by -e or -c to "
+        "run a shell or by --exec or --sh-exec to run any program, socat told to run a "
         "program, a named pipe between a shell and a connector, and the forms of PowerShell, "
         "Python and PHP that `yakiire scan explain SCAN-NET-003` lists), and `SCAN-EXEC-006` "
         "reads a recursive rm of the home folder or of the root: in a script a reverse shell is "
-        "a critical finding and a delete a high one, in prose both are medium, and "
-        "`SCAN-CHAIN-001` counts a reverse shell as a way out of a credential read.",
+        "a critical finding and a delete a high one, in prose both are medium, "
+        "`SCAN-CHAIN-001` counts a reverse shell as a way out of a credential read, and "
+        "`SCAN-DOC-001` counts one in code as a use of the network that `SKILL.md` never "
+        "mentions.",
         "the two rules of this version, their severities and the chain",
     )
     assert check((claim,)) == []
@@ -339,10 +342,11 @@ def test_the_look_alike_letters_are_letters_of_the_three_alphabets_the_changelog
         CHANGELOG,
         FOLD_BULLET,
         "`SCAN-INJ-001`, `SCAN-INJ-004` and `SCAN-INJ-007` also read each line with the "
-        "look-alike letters of the Cyrillic, Greek and Armenian alphabets that a short table "
-        "holds, lowercase and capital, turned into the Latin letters they look like, so that a "
-        "phrase written with a Cyrillic letter in place of its Latin look-alike is found like "
-        "the plain one (SECURITY.md says what is still not read).",
+        "look-alike letters that a short table holds (lowercase letters of the Cyrillic, Greek "
+        "and Armenian alphabets and capital letters of the Cyrillic and Greek ones) turned into "
+        "the Latin letters they look like, so that a phrase written with a Cyrillic letter in "
+        "place of its Latin look-alike is found like the plain one (SECURITY.md says what is "
+        "still not read).",
         "the fold of look-alike letters in the second reading of a line",
     )
     assert check((claim,)) == []

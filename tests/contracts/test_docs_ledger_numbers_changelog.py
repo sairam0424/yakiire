@@ -9,6 +9,7 @@ numbers of the document, both ways, and each tie with the value of the code.
 from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
+from tests.contracts.test_docs_gap_scan_budget import BUDGET_MIB
 from tests.contracts.test_docs_hook_command import SCORES_BY_ID
 from tests.contracts.test_docs_ledger_reasons import (
     R_COUNT,
@@ -28,6 +29,11 @@ from tests.contracts.test_docs_support import KIB
 from tests.security.test_patterns_golden import AMENDED
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
+
+R_PINNED_COST: Final = (
+    "one more read for each physical line of a continued command: pinned by "
+    "test_a_unit_of_several_lines_is_read_whole_and_line_by_line_and_nothing_else_twice"
+)
 
 # the figure of the design document that the ruleset no longer has (the code has 38 rules)
 R_DESIGN_FIGURE: Final = "a figure of the design document that this version does not follow"
@@ -160,6 +166,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("is exactly [zero] for equal", R_VALUE),
     prose("a high [one], in prose", R_DET),
     prose("in prose [both] are medium,", R_ORDINARY),
+    prose("`SCAN-DOC-001` counts [one] in code", R_DET),
     prose("the plain [one] (SECURITY.md says", R_DET),
     tie("at version [1.0.0] although rules,", t.RULESET),
     tie("README print [1.0.0]; the design", t.RULESET),
@@ -192,6 +199,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("The specification (S[12], section 5.2,", R_NAME),
     prose("(S12, section [5.2], step 3)", R_NAME),
     prose("5.2, step [3]) has every", R_NAME),
+    prose("that costs [one] more read", R_PINNED_COST),
     tie("- **[Three] regular expressions", len(AMENDED)),
     tie("except these [three], because that", len(AMENDED)),
     prose("text has [two] defects. The", R_COUNT),
@@ -207,6 +215,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("after those [two] steps (the", R_COUNT),
     prose("The specification (S[12], section 5.3)", R_NAME),
     prose("(S12, section [5.3]) makes the", R_NAME),
+    prose("read of [one] physical line", R_DET),
+    prose("or a [second] line of", R_ORDINARY),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
@@ -231,8 +241,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("its name ([one] of 15", R_DET),
     tie("(one of [15] extensions), an", t.N_CODE_EXTENSIONS),
     # line 48
-    tie("costs about [10] seconds of", t.BLANK_SECONDS_PER_MIB),
-    prose("MiB, so [one] of 8", R_DET),
-    tie("one of [8] MiB uses", t.SCAN_FILE_MIB),
+    tie("costs about [24] seconds of", t.BLANK_SECONDS_PER_MIB),
+    prose("MiB, so [one] of 3", R_DET),
+    tie("one of [3] MiB or", BUDGET_MIB),
     tie("uses the [60] seconds and", t.SCAN_SECONDS),
 )

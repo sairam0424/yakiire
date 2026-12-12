@@ -348,6 +348,9 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         (
             rule("SCAN-EXEC-001", "SCAN-NET-001"),
             external(
+                "a redirect and a pipe of the shell, shown to the reader", "2>&1", "&>file", "|&"
+            ),
+            external(
                 "names of programs of the shell, shown to the reader",
                 "env",
                 "sudo",
@@ -376,6 +379,20 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         (
             code("exec", "eval", "SKILL.md"),
             of(t.BAND_NAMES, "SAFE"),
+        ),
+    ),
+    Entry(
+        "- a download whose pipe is f",
+        (of(t.BAND_NAMES, "SAFE"),),
+    ),
+    Entry(
+        "- a download or a decoded pa",
+        (
+            external(
+                "a command of the shell that runs a program given inline, shown to the reader",
+                "python3 -c",
+                "node -e",
+            ),
         ),
     ),
     Entry(
@@ -449,8 +466,9 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `SCAN-NET-003` reads a rev",
         (
-            rule("SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CHAIN-001"),
+            rule("SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CHAIN-001", "SCAN-DOC-001"),
             cmd("", "yakiire scan explain SCAN-NET-003"),
+            code("SKILL.md"),
         ),
     ),
     Entry(

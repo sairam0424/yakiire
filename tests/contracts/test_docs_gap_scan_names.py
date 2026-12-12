@@ -259,8 +259,10 @@ UNICODE_CLAIMS: Final[tuple[Scoped, ...]] = (
         CHANGELOG,
         "- an invisible character that the scan does not list",
         "and a look-alike letter that the table of the scan does not hold hide a phrase from "
-        "the injection rules; the listed look-alikes of the Cyrillic, Greek and Armenian "
-        "alphabets, lowercase and capital, do not.",
+        "the injection rules; the listed look-alikes (lowercase letters of the Cyrillic, Greek "
+        "and Armenian alphabets and capital letters of the Cyrillic and Greek ones) do not, "
+        "but a word of another language written in capitals can fold into an English word (the "
+        "Russian word for he becomes oh), and the injection rules read phrases of several words;",
         "the changelog line on look-alike letters",
     ),
 )
@@ -274,9 +276,9 @@ def test_the_documents_say_what_a_look_alike_letter_hides(claim: Scoped) -> None
 FOLD_CLAIM: Final = in_bullet(
     SECURITY,
     "- **Unicode tricks.**",
-    "folded with NFKC, stripped of invisible characters and with the look-alike letters of the "
-    "Cyrillic, Greek and Armenian alphabets that a short table holds, lowercase and capital, "
-    "turned into the Latin letter they look like",
+    "folded with NFKC, stripped of invisible characters and with the look-alike letters that a "
+    "short table holds (lowercase letters of the Cyrillic, Greek and Armenian alphabets and "
+    "capital letters of the Cyrillic and Greek ones) turned into the Latin letter they look like",
     "which letters the second reading of a line turns into Latin ones",
 )
 

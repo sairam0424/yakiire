@@ -130,8 +130,10 @@ DIFFERENCE_CLAIMS: Final[tuple[Scoped, ...]] = (
         "next to the line itself, from NFKC and a drop list of invisible "
         "characters and bidirectional controls, and from nothing else; NFKC leaves a Cyrillic "
         "letter o as it is, so a phrase written with it was not found, and this version turns "
-        "the look-alike letters of a short table, lowercase and capital, into the Latin letters "
-        "they look like after those two steps (the bullet on `SCAN-INJ-001`, `SCAN-INJ-004` and "
+        "the look-alike letters of a short table (lowercase letters of the Cyrillic, Greek and "
+        "Armenian alphabets and capital letters of the Cyrillic and Greek ones) into the Latin "
+        "letters they look like after those two steps (the bullet on `SCAN-INJ-001`, "
+        "`SCAN-INJ-004` and "
         "`SCAN-INJ-007` above says which rules read the copy).",
         "the shadow copy, against the exhaustive list of its transform",
     ),
