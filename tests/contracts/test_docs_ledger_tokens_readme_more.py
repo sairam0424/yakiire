@@ -4,6 +4,7 @@ An entry is named by the first characters of the line that holds the tokens; eac
 kind of thing its tokens are, which is how `test_docs_ledger_checks` puts them to the code.
 """
 
+from dataclasses import fields
 from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
@@ -25,6 +26,15 @@ from tests.contracts.test_docs_ledger_checks import (
     workflow,
 )
 from tests.contracts.test_docs_ledger_support import Entry
+from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES, Status
+from yakiire.core.doctor_core import CONFIG_CHECK, DB_CHECK, HOME_CHECK
+from yakiire.core.settings import _NOT_YET, Settings
+
+DOCTOR_MODULES: Final = frozenset(REGISTRY) | frozenset(UNBUILT_MODULES)
+DOCTOR_CHECKS: Final = frozenset({HOME_CHECK, CONFIG_CHECK, DB_CHECK})
+DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
+SETTINGS_SECTIONS: Final = frozenset(each.name for each in fields(Settings))
+YAML_WORDS: Final = "words of the YAML format, which the settings file is written in"
 
 README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
     Entry(
@@ -88,7 +98,14 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "**A plugin.** `yakiire scan",
         (
             cmd("", "yakiire scan plugin PATH...", "lint", "scan"),
-            code("skills", "SKILL.md", "Skills"),
+            code("skills", "SKILL.md", "Skills", "command", "hooks", "hooks/hooks.json"),
+            literal(
+                "the text of a guard or hygiene hook that the rules read as the thing it only "
+                "names (test_known_false_alarms_hook)",
+                "rm -rf /",
+                ".env",
+            ),
+            of(t.BAND_NAMES, "CAUTION", "DO_NOT_INSTALL"),
             rule("SCAN-AST-003"),
         ),
     ),
@@ -308,10 +325,15 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (
             literal(
                 "a shell command that the pattern rules misread (known-gap tests)",
-                "curl -f -s URL",
-                "curl URL | python3 -m json.tool",
+                "curl URL | python3 -m json.tool --sort-keys",
             ),
-            rule("SCAN-NET-001", "SCAN-EXEC-001", "SCAN-AST-002"),
+            external("names of programs of the shell, shown to the reader", "curl", "wget"),
+            external(
+                "a command of the shell that runs a program given inline, shown to the reader",
+                "python3 -c",
+                "node -e",
+            ),
+            rule("SCAN-EXEC-001", "SCAN-AST-002"),
             code("MZ"),
         ),
     ),
@@ -325,9 +347,57 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
-        "- **Not built yet:** `yakiir",
+        "| `yakiire doctor` | Check y",
+        (cmd("", "yakiire doctor"),),
+    ),
+    Entry(
+        "`yakiire doctor` looks at ya",
         (
-            absent("", "yakiire doctor", "config.yaml", "scan --record", "scan --output"),
+            cmd("", "yakiire doctor"),
+            of(DOCTOR_CHECKS, "home", "config", "db"),
+            of(DOCTOR_MODULES, "core", "install", "telemetry", "gateway", "papercut", "scan"),
+            of(DOCTOR_STATUS, "pass", "warn", "fail", "skip"),
+            val("doctor", "--module NAME", "--home PATH"),
+            opt("doctor", "--json"),
+            code("yakiire.doctor-report/1", "$YAKIIRE_HOME"),
+            path("~/.yakiire"),
+        ),
+    ),
+    Entry(
+        "`doctor` reads `config.yaml`",
+        (
+            cmd("", "doctor"),
+            code("config.yaml", "yakiire.db", "settings.json"),
+            path("~/.claude"),
+            of(DOCTOR_CHECKS, "db"),
+        ),
+    ),
+    Entry(
+        "What `doctor` does not do: i",
+        (
+            cmd("", "doctor", "lint", "scan"),
+            code("config.yaml"),
+            opt("doctor", "--module", "--json"),
+        ),
+    ),
+    Entry(
+        "The settings file is `config",
+        (
+            code("config.yaml"),
+            path(".yakiire"),
+            external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
+            external(YAML_WORDS, "yes", "on", '"false"'),
+            literal("a spelling in a wrong letter case, named as the example of one", "tRUE"),
+            of(SETTINGS_SECTIONS, "discover", "papercuts", "signals", "scanner", "ablate"),
+            of(_NOT_YET, "trace", "route"),
+            cmd("", "yakiire doctor"),
+            of(DOCTOR_STATUS, "fail"),
+        ),
+    ),
+    Entry(
+        "- **Not built yet:** an inst",
+        (
+            absent("", "scan --record", "scan --output"),
             absent("scan skill", "--tier"),
             cmd("", "scan", "lint"),
             literal(

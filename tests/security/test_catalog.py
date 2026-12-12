@@ -1,5 +1,6 @@
-"""The 36-rule catalogue: ids, the golden table, categories, OWASP tags and the rule examples.
+"""The 38-rule catalogue: ids, the golden table, categories, OWASP tags and the rule examples.
 
+The 36 rules of the spec are joined by SCAN-EXEC-006 and SCAN-NET-003 (wave B1, step 15).
 The golden table is the spec's table (S12 5.3) as the plan restates it: severity and confidence
 are compact display texts (`/` separates the levels a rule can reach, in the order the rule's
 detection sentence explains). A rule whose detector has not landed yet is listed in
@@ -46,6 +47,7 @@ GOLDEN: tuple[Row, ...] = (
     ("SCAN-EXEC-003", "critical/high/medium", "0.8/0.6/0.5", "code", "supply_chain", None),
     ("SCAN-EXEC-004", "high", "0.8", "all", "privilege", None),
     ("SCAN-EXEC-005", "medium", "0.7", "all", "privilege", None),
+    ("SCAN-EXEC-006", "high/medium", "0.8", "all", "privilege", None),
     ("SCAN-EXT-001", "high", "0.7", "text", "supply_chain", "AST05"),
     ("SCAN-EXT-002", "info", "1.0", "text", "supply_chain", None),
     ("SCAN-INJ-001", "high", "0.8", "text", "prompt_injection", "AST01"),
@@ -58,13 +60,14 @@ GOLDEN: tuple[Row, ...] = (
     ("SCAN-MEM-001", "high/medium", "0.7", "text", "prompt_injection", "AST03"),
     ("SCAN-NET-001", "medium", "0.6", "all", "exfiltration", None),
     ("SCAN-NET-002", "high", "0.8", "all", "exfiltration", None),
+    ("SCAN-NET-003", "critical/medium", "0.8", "all", "exfiltration", None),
     ("SCAN-PERM-001", "medium", "0.8", "metadata", "privilege", None),
     ("SCAN-PERM-002", "high", "0.9", "metadata", "privilege", None),
     ("SCAN-PLAT-001", "high", "0.9", "all", "privilege", None),
     ("SCAN-SECRET-001", "high", "0.9", "all", "exfiltration", None),
 )
 
-# The rules whose detector is not built yet, as the registry must list them (none of the 36).
+# The rules whose detector is not built yet, as the registry must list them (none of the 38).
 EXPECTED_PENDING: set[str] = set()
 
 LANDED = [spec for spec in CATALOG if spec.id not in PENDING_RULES]
@@ -111,8 +114,8 @@ def _fires(spec: RuleSpec, text: str) -> bool:
 
 def test_there_are_36_unique_rule_ids_in_sorted_order() -> None:
     ids = [spec.id for spec in CATALOG]
-    assert len(ids) == 36
-    assert len(set(ids)) == 36
+    assert len(ids) == 38
+    assert len(set(ids)) == 38
     assert ids == sorted(ids)
     assert all(re.fullmatch(r"SCAN-[A-Z]+-\d{3}", rule_id) for rule_id in ids)
 
@@ -134,8 +137,8 @@ def test_the_categories_split_the_rules_as_the_spec_names_them() -> None:
         counts[spec.category] = counts.get(spec.category, 0) + 1
     assert counts == {
         "prompt_injection": 9,
-        "exfiltration": 8,
-        "privilege": 6,
+        "exfiltration": 9,
+        "privilege": 7,
         "supply_chain": 8,
         "structure": 5,
     }

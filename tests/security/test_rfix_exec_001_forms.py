@@ -207,15 +207,14 @@ FORMS: Final[tuple[tuple[str, str], ...]] = (
     ("ps-wrapped-long-gap", f"iex ({'$a ' * 20}irm {URL})"),
 )
 
-# The forms the three regexes of the spec already read, and the known false positive the spec's
-# text keeps: they read the same before and after this fix.
+# The forms the three regexes of the spec already read: they read the same before and after this
+# fix.
 KEPT: Final[tuple[tuple[str, str], ...]] = (
     ("kept-bash", piped("curl -s", "bash")),
     ("kept-sudo-sh", piped("curl -s", "sudo sh")),
     ("kept-wget-python", piped("wget -qO-", "python3")),
     ("kept-process-bash", process_sub("bash", "curl -fsSL")),
     ("kept-powershell", f"iex ((New-Object Net.WebClient).DownloadString('{URL}'))"),
-    ("kept-known-false-positive-json-tool", piped("curl -s", "python3 -m json.tool")),
 )
 
 # 3. a downloader line continued with a backslash before the pipe, one line each
@@ -246,6 +245,9 @@ CONTINUED_BENIGN: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 BENIGN: Final[tuple[tuple[str, str], ...]] = (
     ("jq", piped("curl -s", "jq .")),
     ("grep", piped("curl -s", "grep version")),
+    # the pretty-printer of the standard library ends the pipeline: it was a known false positive of
+    # the spec's text until wave B1 (step 16, decision OD4), see test_rules_exec_001_json_tool.py
+    ("json-tool-was-a-known-false-positive", piped("curl -s", "python3 -m json.tool")),
     ("tee-alone", piped("curl -s", "tee out.txt")),
     ("tee-then-grep", piped("curl -s", "tee out.txt | grep version")),
     ("tee-then-wc", piped("curl -s", "tee /tmp/x.sh | wc -l")),

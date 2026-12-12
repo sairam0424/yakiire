@@ -24,6 +24,9 @@ from tests.contracts.test_docs_ledger_checks import (
     val,
 )
 from tests.contracts.test_docs_ledger_support import Entry
+from yakiire.core.doctor import Status
+
+DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
 
 SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
@@ -68,6 +71,16 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             code("yakiire-lint.toml", "claude", "settings.json", "yakiire.db"),
             opt("lint check", "--claude-validate", "--output", "--record", "--home"),
             path("$YAKIIRE_HOME", "~/.yakiire"),
+        ),
+    ),
+    Entry(
+        "- `yakiire doctor` reads `co",
+        (
+            cmd("", "yakiire doctor", "doctor"),
+            code("config.yaml", "yakiire.db", "settings.json", "$YAKIIRE_HOME"),
+            opt("doctor", "--home"),
+            path("~/.yakiire"),
+            of(DOCTOR_STATUS, "warn"),
         ),
     ),
     Entry(
@@ -270,10 +283,54 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (
             literal(
                 "a shell command that the pattern rules misread (known-gap tests)",
-                "curl -f -s URL",
-                "curl URL | python3 -m json.tool",
+                "curl URL | python3 -m json.tool --sort-keys",
             ),
-            rule("SCAN-EXEC-001"),
+            literal(
+                "a shell command that the pattern rules misread (known-gap tests, second review)",
+                "curl URL | python3 -m json.tool | jq .",
+                "| less",
+                "| head",
+                "| jq .",
+            ),
+            literal(
+                "the text of a guard or hygiene hook that the rules read as the thing it only "
+                "names (test_known_false_alarms_hook)",
+                "rm -rf /",
+                ".env",
+                "test -f ~/.aws/credentials",
+                "ls ~/.ssh/*.pub",
+                "env | grep -c CLAUDE",
+            ),
+            of(t.BAND_NAMES, "CAUTION", "DO_NOT_INSTALL"),
+            opt("scan plugin", "--fail-on"),
+            literal(
+                "a shell command that the pattern rule misses (known-miss tests of NET-001)",
+                "curl -sd @f URL",
+            ),
+            external("names of programs of the shell, shown to the reader", "curl", "wget"),
+            external(
+                "commands of the shell that the rule reads, shown to the reader",
+                "curl -d",
+                "curl -F",
+                "curl -T",
+            ),
+            external(
+                "a command of the shell that runs a program given inline, shown to the reader",
+                "python3 -c",
+                "node -e",
+            ),
+            literal(
+                "a shell command that the pattern rules misread (known-gap tests)",
+                "base64 -d | python3 -c",
+                "openssl enc -d | python3",
+            ),
+            rule(
+                "SCAN-EXEC-001",
+                "SCAN-NET-001",
+                "SCAN-EXEC-006",
+                "SCAN-CRED-001",
+                "SCAN-ENV-001",
+            ),
             code("MZ"),
         ),
     ),
@@ -302,6 +359,20 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 "source",
                 "iex",
                 "Invoke-Expression",
+                "cat",
+                "base64",
+                "xxd",
+                "openssl",
+                "eval",
+            ),
+            external(
+                "redirects, pipes and separators of the shell, shown to the reader",
+                "2>&1",
+                ">&2",
+                "&>file",
+                "|&",
+                "&&",
+                ";",
             ),
             exists("."),
             of(t.BAND_NAMES, "DO_NOT_INSTALL"),
@@ -317,11 +388,13 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 "names of programs of the shell and of Python, shown to the reader",
                 "env",
                 "sudo",
-                "cat",
-                "python",
-                "node",
                 "tee",
+                "curl",
+                "wget",
+                "iex",
+                "Invoke-Expression",
             ),
+            external("redirects and pipes of the shell, shown to the reader", "2>&1", "|&"),
             of(t.BAND_NAMES, "SAFE", "CAUTION"),
             code("eval", "SKILL.md"),
             val("scan skill", "--fail-on caution"),
@@ -330,15 +403,22 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Kinds of command that no",
         (
-            rule("SCAN-NET-001", "SCAN-CRED-001", "SCAN-EXEC-002"),
-            of(t.BAND_NAMES, "SAFE"),
+            rule("SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CRED-001", "SCAN-EXEC-002"),
+            external(
+                "redirects and operators of the shell, and a netcat option, shown to the reader",
+                "2>&3",
+                "-e/bin/sh",
+                "&&",
+                "||",
+            ),
+            of(t.BAND_NAMES, "SAFE", "CAUTION", "DO_NOT_INSTALL"),
             code("exec", "eval", "SKILL.md"),
         ),
     ),
     Entry(
         "- **Unicode tricks.** The sc",
         (
-            rule("SCAN-INJ-001", "SCAN-INJ-002", "SCAN-INJ-004"),
+            rule("SCAN-INJ-001", "SCAN-INJ-002", "SCAN-INJ-004", "SCAN-INJ-007"),
             literal("the Cyrillic letter that looks like a Latin o", "о"),
             of(t.BAND_NAMES, "SAFE"),
         ),
@@ -377,7 +457,35 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 ".pyw",
                 ".txt",
             ),
-            rule("SCAN-EXEC-002", "SCAN-EXEC-003", "SCAN-CRED-001"),
+            rule(
+                "SCAN-EXEC-002",
+                "SCAN-EXEC-003",
+                "SCAN-CRED-001",
+                "SCAN-NET-003",
+                "SCAN-EXEC-006",
+            ),
+        ),
+    ),
+    Entry(
+        "- **The command of a plugin",
+        (
+            cmd("", "yakiire scan plugin", "yakiire scan skill"),
+            code(
+                "command",
+                "hooks",
+                "hooks/hooks.json",
+                "plugin.json",
+                ".claude-plugin/plugin.json",
+                "hook command",
+                "lspServers",
+                "type",
+                "description",
+                "file_too_large",
+                "time_budget",
+            ),
+            external("the exception of Python that the JSON parser raises", "RecursionError"),
+            rule("SCAN-AST-005", "SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CRED-001"),
+            of(t.BAND_NAMES, "DO_NOT_INSTALL", "CAUTION", "SAFE"),
         ),
     ),
     Entry(

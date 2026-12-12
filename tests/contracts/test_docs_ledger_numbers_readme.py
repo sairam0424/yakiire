@@ -25,6 +25,9 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_VALUE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
+from tests.contracts.test_docs_support import KIB
+from yakiire.core.doctor_core import SQLITE_HEADER
+from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
 README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
@@ -172,7 +175,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("an empty [one]: it is", R_DET),
     tie("exist (status [2] as well).", t.EXIT_USAGE),
     # line 196
-    tie("It applies [36] static rules", t.N_SCAN_RULES),
+    tie("It applies [38] static rules", t.N_SCAN_RULES),
     tie("of ruleset [1.0.0] (`yakiire scan", t.RULESET),
     prose("shows what [one] detects, its", R_DET),
     tie("severity (critical [50], high 25,", t.POINTS_CRITICAL),
@@ -204,7 +207,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 207
     prose("score of [0] to 20,", R_RANGE),
     tie("0 to [20], and a", t.BAND_SAFE_MAX),
-    tie("that the [36] rules found", t.N_SCAN_RULES),
+    tie("that the [38] rules found", t.N_SCAN_RULES),
     tie("score at [21] or more", t.FLOOR_HIGH),
     tie("finding at [51] or more,", t.FLOOR_CRITICAL),
     prose("so those [two] are never", R_COUNT),
@@ -267,6 +270,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("or the [60] seconds stops", t.SCAN_SECONDS),
     prose("noisy, or [one] of nothing", R_DET),
     tie("treat status [3] as a", t.EXIT_PARTIAL),
+    prose("plugin with [two] or more", R_MEASURED),
     # line 224
     prose("dot, the [first] 500 by", R_ORDINARY),
     tie("the first [500] by name.", t.SKILLS_PER_PLUGIN),
@@ -285,6 +289,16 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("broken over [two] lines is", R_EXAMPLE),
     # line 230
     prose("current folder [first] on its", R_ORDINARY),
+    # lines 236 to 242: the section "Check yakiire itself"
+    tie("status is [0] when no", t.EXIT_OK),
+    tie("check fails, [1] when a", t.EXIT_NEGATIVE),
+    tie("fails and [2] for a", t.EXIT_USAGE),
+    tie("and the [16] bytes at", len(SQLITE_HEADER)),
+    prose("text: YAML [1.2], at most", R_NAME),
+    tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
+    prose("256 KiB, UTF-[8] without a", R_NAME),
+    prose("a YAML [1.2] boolean: `true`", R_NAME),
+    prose("which YAML [1.2] reads the", R_NAME),
     # line 234
     prose("says version [2.1.252] or later;", R_EXTERNAL),
     prose("it in [2.1.261]). The documentation", R_EXTERNAL),
@@ -365,6 +379,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("entries, or [one] whose rules", R_DET),
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB, has", t.LINT_READ_MIB),
+    prose("input from [one] that runs", R_DET),
     # line 266
     prose("of the [third]-party scanner SkillSpector", R_ORDINARY),
     # line 284

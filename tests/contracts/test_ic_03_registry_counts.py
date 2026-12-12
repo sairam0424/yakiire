@@ -49,7 +49,8 @@ PLAN_BLOCK_AT_CORE: Final = 12
 PLAN_BLOCK_AT_ALWAYS_ON: Final = 2
 PLAN_NEVER_BLOCK: Final = 12
 PLAN_GATE_RULES: Final = {"domain": 18, "core": 30, "always-on": 32}
-PLAN_SCAN_RULES: Final = 36
+# 36 in part C of the plan; wave B1 step 15 adds SCAN-EXEC-006 and SCAN-NET-003 (decision OD3)
+PLAN_SCAN_RULES: Final = 38
 
 
 def _ids(prefix: str, names: str) -> frozenset[str]:
@@ -82,11 +83,11 @@ PLAN_SCAN_FAMILIES: Final = {
     "EXT": 2,
     "DYN": 1,
     "MEM": 1,
-    "EXEC": 5,
+    "EXEC": 6,
     "PLAT": 1,
     "CRED": 2,
     "ENV": 2,
-    "NET": 2,
+    "NET": 3,
     "CHAIN": 1,
     "SECRET": 1,
     "PERM": 2,

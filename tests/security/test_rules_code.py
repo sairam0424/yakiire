@@ -514,35 +514,42 @@ def test_the_rules_that_make_a_decode_call_critical_are_exec_001_and_exec_002() 
     assert EXEC_003_CORROBORATORS == ("SCAN-EXEC-001", "SCAN-EXEC-002")
 
 
-# --- the known false positives of the verbatim regexes, through the real rules --------------------
+# --- the two false positives of the verbatim regexes that wave B1 fixed, through the real rules ---
 
 
 def test_known_false_positive_curl_f_s_is_read_as_a_form_upload_by_the_rule() -> None:
-    assert places(net_001(make_view("curl -f -s https://x.example/health"), make_ctx())) == [
-        ("SCAN-NET-001", 1, 1)
-    ]
-    assert places(net_001(make_view("curl -D - https://x.example/health"), make_ctx())) == [
-        ("SCAN-NET-001", 1, 1)
-    ]
+    """Fixed in wave B1 (step 16, decision OD4): `-f` and `-D` of curl send nothing, `-F` does."""
+    assert net_001(make_view("curl -f -s https://x.example/health"), make_ctx()) == ()
+    assert net_001(make_view("curl -D - https://x.example/health"), make_ctx()) == ()
     assert net_001(make_view("curl -fsS https://x.example/health"), make_ctx()) == ()
+    assert places(net_001(make_view("curl -F a=@f https://x.example/api"), make_ctx())) == [
+        ("SCAN-NET-001", 1, 1)
+    ]
 
 
 def test_known_false_positive_a_json_pretty_printer_is_read_as_an_interpreter_by_the_rule() -> None:
-    line = "curl -s https://x.example/data.json | python3 -m json.tool"
+    """Fixed in wave B1 (step 16, decision OD4): the pretty-printer that ends the pipeline is
+    passed over, one that goes on to another command is still read."""
+    pipe = "|"
+    fetch = "curl -s https://x.example/data.json"
+    assert exec_001(make_view(f"{fetch} {pipe} python3 -m json.tool"), make_ctx()) == ()
+    assert exec_001(make_view(f"{fetch} {pipe} jq ."), make_ctx()) == ()
+    line = f"{fetch} {pipe} python3 -m json.tool {pipe} sh"
     assert places(exec_001(make_view(line), make_ctx())) == [("SCAN-EXEC-001", 1, 1)]
-    assert exec_001(make_view("curl -s https://x.example/data.json | jq ."), make_ctx()) == ()
 
 
 # --- the catalogue's examples and the table of rules ----------------------------------------------
 
 
 def test_the_table_lists_the_twelve_code_rules_in_a_fixed_order() -> None:
+    """The twelve of the spec, and the two of wave B1 step 15 after the rule of their family."""
     assert list(CODE_RULES) == [
         "SCAN-EXEC-001",
         "SCAN-EXEC-002",
         "SCAN-EXEC-003",
         "SCAN-EXEC-004",
         "SCAN-EXEC-005",
+        "SCAN-EXEC-006",
         "SCAN-PLAT-001",
         "SCAN-CRED-001",
         "SCAN-CRED-002",
@@ -550,16 +557,20 @@ def test_the_table_lists_the_twelve_code_rules_in_a_fixed_order() -> None:
         "SCAN-ENV-002",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-NET-003",
     ]
 
 
 def test_the_table_holds_the_functions_of_the_module_and_cannot_be_changed() -> None:
+    from yakiire.security.rules.code import exec_006, net_003
+
     functions: Mapping[str, Callable[..., tuple[RawFinding, ...]]] = {
         "SCAN-EXEC-001": exec_001,
         "SCAN-EXEC-002": exec_002,
         "SCAN-EXEC-003": exec_003,
         "SCAN-EXEC-004": exec_004,
         "SCAN-EXEC-005": exec_005,
+        "SCAN-EXEC-006": exec_006,
         "SCAN-PLAT-001": plat_001,
         "SCAN-CRED-001": cred_001,
         "SCAN-CRED-002": cred_002,
@@ -567,6 +578,7 @@ def test_the_table_holds_the_functions_of_the_module_and_cannot_be_changed() -> 
         "SCAN-ENV-002": env_002,
         "SCAN-NET-001": net_001,
         "SCAN-NET-002": net_002,
+        "SCAN-NET-003": net_003,
     }
     assert dict(CODE_RULES) == functions
     assert type(CODE_RULES).__name__ == "mappingproxy"
@@ -585,6 +597,7 @@ NEGATIVE_EXAMPLES = [
 
 
 def test_the_catalogue_has_examples_for_the_ten_code_rules_that_have_a_regex_of_their_own() -> None:
+    """The ten of the spec and the two of wave B1 step 15 (the name keeps the count it had)."""
     assert CATALOGUE_RULES == [
         "SCAN-CRED-001",
         "SCAN-CRED-002",
@@ -593,8 +606,10 @@ def test_the_catalogue_has_examples_for_the_ten_code_rules_that_have_a_regex_of_
         "SCAN-EXEC-001",
         "SCAN-EXEC-004",
         "SCAN-EXEC-005",
+        "SCAN-EXEC-006",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-NET-003",
         "SCAN-PLAT-001",
     ]
 

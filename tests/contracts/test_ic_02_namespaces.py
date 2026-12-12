@@ -7,7 +7,8 @@ The contract text (PLAN.json, `rules_or_behaviours`, part D):
 
 The ids are read from the registries (`core.lint.registry`, `security.catalog`) and from what
 the commands print (`lint rules --json`, `scan rules --json`), and the two must agree. "Vice
-versa" is taken for every id, not for the one the text names: each of the 36 scan ids refused by
+versa" is taken for every id, not for the one the text names: each of the scan ids (36 in the
+plan, 38 since wave B1 step 15) refused by
 `lint explain` names `yakiire scan explain`, and each of the 46 lint ids refused by `scan explain`
 names `yakiire lint explain`. The same ids are accepted by their own command (exit 0), so the
 refusal is about the namespace and not about a broken command. The counts are derived again, from
@@ -28,7 +29,8 @@ from yakiire.security.catalog import CATALOG
 LINT_ID: Final = re.compile(r"SK-[A-Z]+-\d{3}", re.ASCII)
 SCAN_ID: Final = re.compile(r"SCAN-[A-Z]+-\d{3}", re.ASCII)
 LINT_RULE_COUNT: Final = 46
-SCAN_RULE_COUNT: Final = 36
+# 36 in the plan; wave B1 step 15 adds SCAN-NET-003 and SCAN-EXEC-006 (decision OD3)
+SCAN_RULE_COUNT: Final = 38
 LINT_EXPLAIN: Final = "yakiire lint explain"
 SCAN_EXPLAIN: Final = "yakiire scan explain"
 

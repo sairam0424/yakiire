@@ -9,6 +9,8 @@ numbers of the document, both ways, and each tie with the value of the code.
 from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
+from tests.contracts.test_docs_gap_scan_budget import BUDGET_MIB
+from tests.contracts.test_docs_hook_command import SCORES_BY_ID
 from tests.contracts.test_docs_ledger_reasons import (
     R_COUNT,
     R_DET,
@@ -23,6 +25,27 @@ from tests.contracts.test_docs_ledger_reasons import (
     R_VALUE,
 )
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
+from tests.contracts.test_docs_support import KIB
+from tests.security.test_patterns_golden import AMENDED
+from yakiire.core.doctor_core import SQLITE_HEADER
+from yakiire.core.settings_file import MAX_CONFIG_BYTES
+
+R_PINNED_COST: Final = (
+    "one more read for each physical line of a continued command: pinned by "
+    "test_a_unit_of_several_lines_is_read_whole_and_line_by_line_and_nothing_else_twice"
+)
+
+# the figure of the design document that the ruleset no longer has (the code has 38 rules)
+R_DESIGN_FIGURE: Final = "a figure of the design document that this version does not follow"
+# the parts of the catalogue that are edited in place (decision OD4), of the execution rule
+AMENDED_EXEC_PARTS: Final = sum(1 for name, _ in AMENDED if name == "EXEC_001")
+# the plugins of one hook that the bullet on the command of a hook scores, before and after
+HOOK_PIPE: Final = SCORES_BY_ID["download-with-a-unicode-pipe"]
+HOOK_PLAIN: Final = SCORES_BY_ID["plain-download"]
+HOOK_DELETE: Final = SCORES_BY_ID["delete-of-the-home-folder"]
+HOOK_SHELL: Final = SCORES_BY_ID["reverse-shell"]
+HOOK_NETCAT: Final = SCORES_BY_ID["netcat-with-a-quoted-shell"]
+HOOK_COOKIES: Final = SCORES_BY_ID["cookie-store"]
 
 CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 3
@@ -46,7 +69,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("rules, explain [one], and show", R_DET),
     prose("at its [three] stages.", R_COUNT),
     # line 13
-    tie("and binaries. [36] rules (ruleset", t.N_SCAN_RULES),
+    tie("and binaries. [38] rules (ruleset", t.N_SCAN_RULES),
     tie("rules (ruleset [1.0.0]), a score", t.RULESET),
     prose("score of [0] to 100,", R_RANGE),
     tie("0 to [100], the bands", t.SCORE_MAX),
@@ -127,6 +150,73 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("to treat [3] as a", t.EXIT_PARTIAL),
     # line 37
     tie("exit status [2] and nothing", t.EXIT_USAGE),
+    # lines 38 and 39: `yakiire doctor` and `config.yaml`
+    tie("exit status [0] when no", t.EXIT_OK),
+    tie("check fails, [1] when a", t.EXIT_NEGATIVE),
+    tie("fails and [2] for a", t.EXIT_USAGE),
+    prose("bytes on [two] runs) and", R_ORDINARY),
+    prose("name of [one] of them", R_DET),
+    tie("`config.yaml` and [16] bytes of", len(SQLITE_HEADER)),
+    prose("Strict YAML [1.2], at most", R_NAME),
+    tie("at most [256] KiB, read", MAX_CONFIG_BYTES // KIB),
+    prose("a YAML [1.2] boolean (`true`", R_NAME),
+    # the five bullets after `config.yaml`: the statistics helpers, the two rules, the stores of
+    # browsers, the fold of look-alike letters and the version of the ruleset
+    prose("agreement of [two] raters, also", R_ORDINARY),
+    prose("is exactly [zero] for equal", R_VALUE),
+    prose("a high [one], in prose", R_DET),
+    prose("in prose [both] are medium,", R_ORDINARY),
+    prose("`SCAN-DOC-001` counts [one] in code", R_DET),
+    prose("the plain [one] (SECURITY.md says", R_DET),
+    tie("at version [1.0.0] although rules,", t.RULESET),
+    tie("README print [1.0.0]; the design", t.RULESET),
+    prose("document (decision D-S[12]-8) fixes the", R_NAME),
+    prose("document (decision D-S12-[8]) fixes the", R_NAME),
+    prose("count at [36] and asks", R_DESIGN_FIGURE),
+    tie("version counts [38] and does", t.N_SCAN_RULES),
+    prose("follow the [second] half of", R_ORDINARY),
+    prose("the second [half] of that", R_ORDINARY),
+    # the section "Changed": the bullet on the command of a plugin hook, with its scores
+    prose("a real [one], so a", R_DET),
+    prose("plugin with [one] hook, scored", R_DET),
+    tie("from `SAFE` [8] to `DO_NOT_INSTALL`", HOOK_PIPE.before[1]),
+    tie("to `DO_NOT_INSTALL` [66], and a", HOOK_PIPE.after[1]),
+    tie("from `DO_NOT_INSTALL` [53] to `DO_NOT_INSTALL`", HOOK_PLAIN.before[1]),
+    tie("to `DO_NOT_INSTALL` [66], because a", HOOK_PLAIN.after[1]),
+    tie("from `SAFE` [16] to `CAUTION`", HOOK_DELETE.before[1]),
+    tie("to `CAUTION` [34], a reverse", HOOK_DELETE.after[1]),
+    tie("from `CAUTION` [22] to `DO_NOT_INSTALL`", HOOK_SHELL.before[1]),
+    tie("to `DO_NOT_INSTALL` [67], netcat told", HOOK_SHELL.after[1]),
+    tie("from `SAFE` [8] to `DO_NOT_INSTALL`", HOOK_NETCAT.before[1]),
+    tie("to `DO_NOT_INSTALL` [60], and a", HOOK_NETCAT.after[1]),
+    tie("from `SAFE` [15] to `CAUTION`", HOOK_COOKIES.before[1]),
+    tie("to `CAUTION` [30]. A guard", HOOK_COOKIES.after[1]),
+    # the section "Differences from the design document" (the spec-defect list of decision OD4):
+    # its introduction, then the bullets on the join, the three edited expressions, the count and
+    # the version, the shadow copy and the fingerprint
+    prose("design document (S[12] of the", R_NAME),
+    prose("chose each [one], and each", R_ORDINARY),
+    prose("The specification (S[12], section 5.2,", R_NAME),
+    prose("(S12, section [5.2], step 3)", R_NAME),
+    prose("5.2, step [3]) has every", R_NAME),
+    prose("that costs [one] more read", R_PINNED_COST),
+    tie("- **[Three] regular expressions", len(AMENDED)),
+    tie("except these [three], because that", len(AMENDED)),
+    prose("text has [two] defects. The", R_COUNT),
+    tie("exact case. [Two] expressions of", AMENDED_EXEC_PARTS),
+    prose("from decision D-S[12]-8 of the", R_NAME),
+    prose("from decision D-S12-[8] of the", R_NAME),
+    prose("count at [36] and asks", R_DESIGN_FIGURE),
+    tie("version counts [38] and keeps", t.N_SCAN_RULES),
+    tie("and keeps [1.0.0], for the", t.RULESET),
+    prose("The specification (S[12], section 5.2,", R_NAME),
+    prose("(S12, section [5.2], step 4)", R_NAME),
+    prose("5.2, step [4]) makes the", R_NAME),
+    prose("after those [two] steps (the", R_COUNT),
+    prose("The specification (S[12], section 5.3)", R_NAME),
+    prose("(S12, section [5.3]) makes the", R_NAME),
+    prose("read of [one] physical line", R_DET),
+    prose("or a [second] line of", R_ORDINARY),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
@@ -151,8 +241,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("its name ([one] of 15", R_DET),
     tie("(one of [15] extensions), an", t.N_CODE_EXTENSIONS),
     # line 48
-    tie("costs about [10] seconds of", t.BLANK_SECONDS_PER_MIB),
-    prose("MiB, so [one] of 8", R_DET),
-    tie("one of [8] MiB uses", t.SCAN_FILE_MIB),
+    tie("costs about [24] seconds of", t.BLANK_SECONDS_PER_MIB),
+    prose("MiB, so [one] of 3", R_DET),
+    tie("one of [3] MiB or", BUDGET_MIB),
     tie("uses the [60] seconds and", t.SCAN_SECONDS),
 )
