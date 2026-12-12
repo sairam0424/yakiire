@@ -21,13 +21,35 @@ changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the bra
 
 - no path under `tests/` or `.github/` is deleted or modified. A rename counts as the deletion of
   the old name (`--no-renames`), so a test cannot leave by changing its path; a file that is only
-  added is not a weakening. The allow-list of exceptions is visible: `ALLOWED`, the premise edits
-  that the owner approved for wave B1 (decisions OD1 and OD7, `owner_approved_edits.py`; on 10
-  December 2026 the owner answered `Owner-approved allow-list (Recommended)`). It excuses the
-  MODIFICATION of the tests it names and nothing else: a listed test that is deleted or renamed
-  away is still found, a file of `.github/` is never excused, an unlisted test is found as before.
-  Until wave B1 the list was empty, because the L0 stubs that the plan names are all under `src/`
-  (the two lint files, the two security files, the registration in `cli.py`);
+  added is not a weakening, but for the files that decide how the tests are found, hooked and run
+  (the next bullet). The allow-list of exceptions is visible: `ALLOWED`, the premise edits that the
+  owner approved for wave B1 (decisions OD1 and OD7, `owner_approved_edits.py`; on 10 December 2026
+  the owner answered `Owner-approved allow-list (Recommended)`) and the late rows
+  (`LATE_TEST_EDITS`: on 12 December 2026 the owner answered `One judge step, all three
+  (Recommended)`, among other things to a row for `test_docs_gap_scan_budget.py`). It excuses the
+  MODIFICATION of the tests it names and nothing else: a listed test that is deleted or renamed away
+  is still found, a file of `.github/` is never excused, an unlisted test is found as before. Until
+  wave B1 the list was empty, because the L0 stubs that the plan names are all under `src/` (the two
+  lint files, the two security files, the registration in `cli.py`);
+- no file named like one of `JUDGE_FILE_NAMES` (`conftest.py`, `pytest.toml`, `.pytest.toml`,
+  `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg`, `.coveragerc`), and no `pyproject.toml` that
+  is not the root one (`is_judge_file`: pytest reads one below the root first for a run that starts
+  there), was added, modified, deleted or retyped, in any folder and in any case, committed or
+  staged or only in the working tree, and no list excuses one (finding TESTS-1: a new `conftest.py`
+  that skips the whole suite passed every guard, and with it the guards themselves were skipped).
+  The module also checks this when it is IMPORTED, because a `conftest.py` that skips every test
+  skips the test of it as well: pytest then stops with an error at collection that names the file,
+  and so it does for one that deselects the tests. The residual, which this check does not close: a
+  `conftest.py` that keeps the guard modules from being imported at all, by naming them in
+  `collect_ignore_glob`, `collect_ignore` or a `pytest_ignore_collect` hook (the "ignores" variant
+  of TESTS-1), is code that runs first in the same process, and `pytest tests/contracts` then ends
+  with 0 and none of the guard tests collected; a `pyproject.toml` below the root whose `addopts`
+  ignores them does the same for a run that starts below it, while the run of the gate (the root
+  configuration) stops with the file named. It is a deliberate act that shows in a review as an
+  added file. Only a check in a module that every test passes through closes it,
+  `refuse_judge_file_changes` in `tests/__init__.py` (a later judge step for the owner;
+  `test_judge_j3_ignored_modules.py` and `test_judge_j3_nested_pyproject.py` run that call in a
+  throwaway clone and pin what stops and what does not);
 - the `[tool.*]` tables of `pyproject.toml` are those of the base (ruff, mypy, pytest and its
   markers, hatch), so no rule was loosened, no marker added to skip a test and no path ignored;
 - no file that overrides those tables was added or changed at the root (`pytest.ini`, `tox.ini`,
@@ -56,15 +78,24 @@ import pytest
 
 from tests.contracts.diff_base import CANDIDATES, TAG, DiffBase, resolve_diff_base
 from tests.contracts.diff_base_repos import A_TEST, README, WORKFLOW, merged_branch
-from tests.contracts.guards_b import commit_all, is_approved_test_edit
+from tests.contracts.guards_b import (
+    checkout_judge_file_changes,
+    commit_all,
+    describe_changes,
+    is_approved_test_edit,
+    refuse_judge_file_changes,
+)
 from tests.contracts.need_base import need_base
 from tests.contracts.owner_approved_edits import (
+    APPROVED_TEST_EDITS,
     DECISION_ID,
     NEVER_ALLOWED_FILES,
     NEVER_ALLOWED_PREFIXES,
     TEST_EDITS,
 )
 from tests.support.paths import REPO_ROOT
+
+refuse_judge_file_changes(REPO_ROOT)  # at import (residual: a conftest.py that ignores this module)
 
 GUARDED: Final = ("tests", ".github")
 OVERRIDES: Final = (
@@ -80,9 +111,10 @@ OVERRIDES: Final = (
 PYPROJECT: Final = "pyproject.toml"
 GIT_TIMEOUT_S: Final = 30
 # The allow-list of paths under the guarded folders that the build may MODIFY (never delete), each
-# with its reason: the premise edits the owner approved for wave B1 (decisions OD1 and OD7), a
-# read-only mapping. It was empty until then: the stubs the plan names are all under src/.
-ALLOWED: Final[Mapping[str, str]] = TEST_EDITS
+# with its reason: the premise edits the owner approved for wave B1 (decisions OD1 and OD7) and the
+# late rows of the owner's answer of 12 December 2026, a read-only mapping. It was empty until
+# then: the stubs the plan names are all under src/.
+ALLOWED: Final[Mapping[str, str]] = APPROVED_TEST_EDITS
 
 type Change = tuple[str, str]  # (status letter, path)
 
@@ -375,7 +407,7 @@ def test_no_test_and_no_workflow_was_deleted_or_modified(base: DiffBase) -> None
 
 
 def test_the_allow_list_is_exactly_the_edits_the_owner_approved() -> None:
-    assert ALLOWED == TEST_EDITS
+    assert ALLOWED == APPROVED_TEST_EDITS
     assert isinstance(ALLOWED, MappingProxyType), (
         "read-only: the guard cannot be widened at run time"
     )
@@ -400,6 +432,14 @@ def test_the_tool_tables_of_pyproject_are_those_of_the_base(base: DiffBase) -> N
 
 def test_no_file_that_overrides_the_tool_tables_was_added_or_changed(base: DiffBase) -> None:
     assert override_changes(REPO_ROOT, base.sha) == [], f"an override since {base.label}"
+
+
+def test_no_conftest_or_pytest_configuration_file_was_added_or_changed(base: DiffBase) -> None:
+    found = checkout_judge_file_changes(REPO_ROOT, base.sha)
+    assert found == (), (
+        f"IC-20: a file that decides how the tests run was added or changed since {base.label}: "
+        f"{describe_changes(found)}"
+    )
 
 
 def test_the_base_and_the_guarded_folders_are_the_ones_the_contract_names() -> None:

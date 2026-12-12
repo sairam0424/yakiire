@@ -17,6 +17,35 @@ shows as a delete and an add, so it cannot hide from `--diff-filter`.
 A modified file under tests/ is excused only when the caller passes it as an approved test edit
 (`is_approved_test_edit`: the owner's list of `tests/contracts/owner_approved_edits.py`, decision
 OD7). A file that was deleted, renamed away or retyped, and any file under .github/, never is.
+
+A file that is only added is not an edit, with one exception that no list excuses: a file named
+like one of `JUDGE_FILE_NAMES` (a `conftest.py`, a pytest configuration file), in any folder and in
+any case, or a `pyproject.toml` below the root (`is_judge_file`: pytest takes the first of its
+configuration files that it finds walking up from the arguments of a run, and a `pyproject.toml`
+with a pytest table is one, so one that is not the root file is refused whatever it holds),
+changes how every test below it is collected and run, so `judge_file_changes` (the changes since
+the base) and `checkout_judge_file_changes` (the checkout as it is) report it added, modified,
+deleted or retyped, and `describe_changes` names it for the message of a failure. Not refused: the
+root `pyproject.toml` (the tool-table guards of IC-20 and A3 read it), a `ruff.toml` or `mypy.ini`
+below the root (neither decides how the tests are found or run); a deliberate edit of this module is
+the owner's review to catch. A lane that needs a file named `pyproject.toml` as a fixture builds it
+below `tmp_path` when the test runs, as the tests of wave A do; none is tracked in the repository.
+
+What that refusal does not stop (the residual, shown in `test_judge_j3_ignored_modules.py`).
+`refuse_judge_file_changes` runs when the test modules of IC-20 and A2 are imported, so it stops a
+`conftest.py` that skips or deselects tests (those modules are still imported, and the error ends
+the run at collection). It cannot stop a `conftest.py` that keeps them from being imported at all,
+by naming them in `collect_ignore`, `collect_ignore_glob` or a `pytest_ignore_collect` hook: a
+`conftest.py` is code that runs first, in the same process, and `pytest tests/contracts` then ends
+with 0 and none of those tests collected. That is a deliberate act, and a review of the diff sees
+it as an added `conftest.py`. What closes it is the same call in a module that every test passes
+through: `refuse_judge_file_changes` in `tests/__init__.py`, which pytest imports before it imports
+a `conftest.py` below `tests/` (a later judge step for the owner, since it edits a file under
+tests/; that test file runs the call in a throwaway clone and does not apply it). The same is true
+of a `pyproject.toml` below the root whose pytest table has an `addopts` that ignores the guard
+modules (`test_judge_j3_nested_pyproject.py`): a run that starts below it is configured by it and
+ends with 0, while the run of the gate, which reads the root configuration, stops at the guard
+modules with the file named.
 """
 
 import os
@@ -26,7 +55,7 @@ import subprocess
 import tomllib
 from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 GIT_TIMEOUT_S: Final = 60
@@ -64,7 +93,9 @@ A2_ALLOWED_VS_MAIN: Final = frozenset(
         "SECURITY.md",
     }
 )
-# A3 of the acceptance script, and the files the lanes may not touch at all.
+# A3 of the acceptance script, and the files the lanes may not touch at all: against `main` too,
+# since wave A is on `origin/main` (0399207) and nothing is left of what the base of the wave
+# changed against the main of that time (J3, the owner's answer of 12 December 2026).
 PROTECTED: Final = (
     ".github/",
     "src/yakiire/core/store_schema.sql",
@@ -73,14 +104,6 @@ PROTECTED: Final = (
     "pyproject.toml",
     "uv.lock",
     ".gitattributes",
-)
-# What the base of the wave itself changed against main (the two requirement lines of
-# pyproject.toml, a new uv.lock, a new .gitattributes). A2 and A4 allow that, so against main these
-# are not "untouched".
-CHANGED_BY_THE_BASE_OF_THE_WAVE: Final = frozenset({"pyproject.toml", "uv.lock", ".gitattributes"})
-# The protected paths that the branch may not change at all when the base is main.
-PROTECTED_VS_MAIN: Final = tuple(
-    path for path in PROTECTED if path not in CHANGED_BY_THE_BASE_OF_THE_WAVE
 )
 # A3 of the acceptance script as written: the four files that no branch may touch.
 A3_PATHS: Final = (
@@ -93,6 +116,28 @@ A3_PATHS: Final = (
 EXPECTED_DEPENDENCIES_ADDED: Final = frozenset(
     {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"}
 )
+# The files, by their last name part in lower case (pytest finds `Conftest.py` on a disk that does
+# not tell the cases apart), that decide how the tests are found, hooked and run: `conftest.py`,
+# the six files that pytest 9 reads for its configuration besides `pyproject.toml`, and the file of
+# the coverage run. One of them that is added or changed, in any folder, is refused. So is a
+# `pyproject.toml` that is not the root one (`is_judge_file`): the root file is the one that the
+# tool-table guards of IC-20 and A3 read, and pytest reads one below it first for a run that starts
+# there.
+ROOT_PYPROJECT: Final = "pyproject.toml"
+JUDGE_FILE_NAMES: Final = frozenset(
+    {
+        "conftest.py",
+        "pytest.toml",
+        ".pytest.toml",
+        "pytest.ini",
+        ".pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        ".coveragerc",
+    }
+)
+JUDGE_FILE_STATUSES: Final = "ADMT"
+STATUS_WORDS: Final = {"A": "added", "M": "modified", "D": "deleted", "T": "changed in type"}
 
 
 class GuardError(Exception):
@@ -157,6 +202,12 @@ def unavailable(repo: Path, base: str) -> str | None:
     return None
 
 
+def _name_status(out: str) -> tuple[Change, ...]:
+    """The changes of the output of `git diff --name-status -z` (renames off)."""
+    fields = out.split("\0")[:-1]
+    return tuple(Change(fields[i], fields[i + 1]) for i in range(0, len(fields), 2))
+
+
 def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
     """The paths of `base...HEAD` whose status is one of the letters of `filters`, renames off."""
     out = git(
@@ -168,8 +219,75 @@ def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
         f"--diff-filter={filters}",
         f"{base}...HEAD",
     )
-    fields = out.split("\0")[:-1]
-    return tuple(Change(fields[i], fields[i + 1]) for i in range(0, len(fields), 2))
+    return _name_status(out)
+
+
+def is_judge_file(path: str) -> bool:
+    """True when the last part of `path`, in lower case, is one of `JUDGE_FILE_NAMES`, or is
+    `pyproject.toml` and `path` is not exactly `pyproject.toml` (the root file: one below it, or the
+    root one in another case, is a file that pytest may read first)."""
+    name = PurePosixPath(path).name.lower()
+    if name == ROOT_PYPROJECT:
+        return path != ROOT_PYPROJECT
+    return name in JUDGE_FILE_NAMES
+
+
+def judge_file_changes(repo: Path, base: str) -> tuple[Change, ...]:
+    """The files of `JUDGE_FILE_NAMES` and the `pyproject.toml` below the root (`is_judge_file`), in
+    any folder, that were added, modified, deleted or retyped since `base` (`base...HEAD`: what
+    `main` changed and the branch merged is not one)."""
+    return tuple(c for c in changes(repo, base, JUDGE_FILE_STATUSES) if is_judge_file(c.path))
+
+
+def checkout_judge_file_changes(repo: Path, base: str) -> tuple[Change, ...]:
+    """The same, in the checkout as it is: committed, staged, changed in the working tree, or not
+    yet added to git (a file that git ignores is not one, a `.venv` holds many)."""
+    tracked = _name_status(
+        git(
+            repo,
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            f"--diff-filter={JUDGE_FILE_STATUSES}",
+            base,
+        )
+    )
+    new = git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    untracked = tuple(Change("A", path) for path in new.split("\0") if path)
+    return tuple(c for c in (*tracked, *untracked) if is_judge_file(c.path))
+
+
+def refuse_judge_file_changes(repo: Path) -> None:
+    """Raise a GuardError that names each file when a judge file (`is_judge_file`: one of
+    `JUDGE_FILE_NAMES`, or a `pyproject.toml` below the root) was added or changed in the checkout
+    of `repo` since its diff base; do nothing when there is no base to compare with.
+
+    The test modules of IC-20 and A2 call it when they are IMPORTED, besides their own tests: a
+    `conftest.py` that marks every test as skipped skips those tests as well, and pytest then ends
+    with 0 and everything skipped, while an error at collection cannot be skipped that way.
+
+    The residual (module docstring): a `conftest.py` that keeps those modules from being imported,
+    by naming them in `collect_ignore_glob`, `collect_ignore` or `pytest_ignore_collect`, is not
+    stopped by a call that lives in them; the same call in `tests/__init__.py` would stop it."""
+    from tests.contracts.diff_base import resolve_diff_base  # which imports this module
+
+    base = resolve_diff_base(repo).base
+    if base is None:
+        return
+    found = checkout_judge_file_changes(repo, base.sha)
+    if found:
+        raise GuardError(
+            f"a file that decides how the tests run was added or changed since the diff base "
+            f"{base.label}: {describe_changes(found)}"
+        )
+
+
+def describe_changes(found: Iterable[Change]) -> str:
+    """Each path of `found` and what happened to it, for the message of a failure."""
+    return ", ".join(
+        f"{c.path} ({STATUS_WORDS.get(c.status, f'status {c.status}')})" for c in found
+    )
 
 
 def is_approved_test_edit(status: str, path: str, approved: Container[str]) -> bool:
