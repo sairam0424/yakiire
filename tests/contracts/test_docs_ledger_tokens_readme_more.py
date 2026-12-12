@@ -99,6 +99,13 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (
             cmd("", "yakiire scan plugin PATH...", "lint", "scan"),
             code("skills", "SKILL.md", "Skills", "command", "hooks", "hooks/hooks.json"),
+            literal(
+                "the text of a guard or hygiene hook that the rules read as the thing it only "
+                "names (test_known_false_alarms_hook)",
+                "rm -rf /",
+                ".env",
+            ),
+            of(t.BAND_NAMES, "CAUTION", "DO_NOT_INSTALL"),
             rule("SCAN-AST-003"),
         ),
     ),

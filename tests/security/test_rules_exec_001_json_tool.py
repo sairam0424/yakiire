@@ -172,6 +172,11 @@ REMAINING_FALSE_ALARMS: Final[tuple[tuple[str, str], ...]] = (
     ("an-option-before-the-module", piped("curl -s", "python3 -S -m json.tool")),
     ("the-module-glued-to-its-option", piped("curl -s", "python3 -mjson.tool")),
     ("an-or-list-with-a-harmless-command", piped("curl -s", f"{JSON_TOOL} {PIPE}{PIPE} true")),
+    ("another-pipe-after-the-module", piped("curl -s", JSON_TOOL, "jq .")),
+    (
+        "a-redirect-of-the-error-stream-and-another-pipe-after-the-module",
+        f"curl -s {URL} 2>&1 {PIPE} {JSON_TOOL} {PIPE} jq .",
+    ),
     ("closing-quote-then-a-command", f'bash -c "{_PLAIN}"; echo done'),
     ("closing-single-quote", f"bash -c '{_PLAIN}'"),
     ("closing-backquote-of-a-code-span", f"Run {BACKTICK}{_PLAIN}{BACKTICK} to print it."),

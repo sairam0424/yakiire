@@ -190,7 +190,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("from `SAFE` [8] to `DO_NOT_INSTALL`", HOOK_NETCAT.before[1]),
     tie("to `DO_NOT_INSTALL` [60], and a", HOOK_NETCAT.after[1]),
     tie("from `SAFE` [15] to `CAUTION`", HOOK_COOKIES.before[1]),
-    tie("to `CAUTION` [30].", HOOK_COOKIES.after[1]),
+    tie("to `CAUTION` [30]. A guard", HOOK_COOKIES.after[1]),
     # the section "Differences from the design document" (the spec-defect list of decision OD4):
     # its introduction, then the bullets on the join, the three edited expressions, the count and
     # the version, the shadow copy and the fingerprint
