@@ -20,11 +20,16 @@ OD7). A file that was deleted, renamed away or retyped, and any file under .gith
 
 A file that is only added is not an edit, with one exception that no list excuses: a file named
 like one of `JUDGE_FILE_NAMES` (a `conftest.py`, a pytest configuration file), in any folder and in
-any case, changes how every test below it is collected and run, so `judge_file_changes` (the
-changes since the base) and `checkout_judge_file_changes` (the checkout as it is) report it added,
-modified, deleted or retyped, and `describe_changes` names it for the message of a failure. Not
-refused: a `pyproject.toml`, `ruff.toml` or `mypy.ini` below the root (the root ones are read by the
-tool-table guards of IC-20); a deliberate edit of this module is the owner's review to catch.
+any case, or a `pyproject.toml` below the root (`is_judge_file`: pytest takes the first of its
+configuration files that it finds walking up from the arguments of a run, and a `pyproject.toml`
+with a pytest table is one, so one that is not the root file is refused whatever it holds),
+changes how every test below it is collected and run, so `judge_file_changes` (the changes since
+the base) and `checkout_judge_file_changes` (the checkout as it is) report it added, modified,
+deleted or retyped, and `describe_changes` names it for the message of a failure. Not refused: the
+root `pyproject.toml` (the tool-table guards of IC-20 and A3 read it), a `ruff.toml` or `mypy.ini`
+below the root (neither decides how the tests are found or run); a deliberate edit of this module is
+the owner's review to catch. A lane that needs a file named `pyproject.toml` as a fixture builds it
+below `tmp_path` when the test runs, as the tests of wave A do; none is tracked in the repository.
 
 What that refusal does not stop (the residual, shown in `test_judge_j3_ignored_modules.py`).
 `refuse_judge_file_changes` runs when the test modules of IC-20 and A2 are imported, so it stops a
@@ -36,7 +41,11 @@ with 0 and none of those tests collected. That is a deliberate act, and a review
 it as an added `conftest.py`. What closes it is the same call in a module that every test passes
 through: `refuse_judge_file_changes` in `tests/__init__.py`, which pytest imports before it imports
 a `conftest.py` below `tests/` (a later judge step for the owner, since it edits a file under
-tests/; that test file runs the call in a throwaway clone and does not apply it).
+tests/; that test file runs the call in a throwaway clone and does not apply it). The same is true
+of a `pyproject.toml` below the root whose pytest table has an `addopts` that ignores the guard
+modules (`test_judge_j3_nested_pyproject.py`): a run that starts below it is configured by it and
+ends with 0, while the run of the gate, which reads the root configuration, stops at the guard
+modules with the file named.
 """
 
 import os
@@ -110,7 +119,11 @@ EXPECTED_DEPENDENCIES_ADDED: Final = frozenset(
 # The files, by their last name part in lower case (pytest finds `Conftest.py` on a disk that does
 # not tell the cases apart), that decide how the tests are found, hooked and run: `conftest.py`,
 # the six files that pytest 9 reads for its configuration besides `pyproject.toml`, and the file of
-# the coverage run. One of them that is added or changed, in any folder, is refused.
+# the coverage run. One of them that is added or changed, in any folder, is refused. So is a
+# `pyproject.toml` that is not the root one (`is_judge_file`): the root file is the one that the
+# tool-table guards of IC-20 and A3 read, and pytest reads one below it first for a run that starts
+# there.
+ROOT_PYPROJECT: Final = "pyproject.toml"
 JUDGE_FILE_NAMES: Final = frozenset(
     {
         "conftest.py",
@@ -210,13 +223,19 @@ def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
 
 
 def is_judge_file(path: str) -> bool:
-    """True when the last part of `path`, in lower case, is one of `JUDGE_FILE_NAMES`."""
-    return PurePosixPath(path).name.lower() in JUDGE_FILE_NAMES
+    """True when the last part of `path`, in lower case, is one of `JUDGE_FILE_NAMES`, or is
+    `pyproject.toml` and `path` is not exactly `pyproject.toml` (the root file: one below it, or the
+    root one in another case, is a file that pytest may read first)."""
+    name = PurePosixPath(path).name.lower()
+    if name == ROOT_PYPROJECT:
+        return path != ROOT_PYPROJECT
+    return name in JUDGE_FILE_NAMES
 
 
 def judge_file_changes(repo: Path, base: str) -> tuple[Change, ...]:
-    """The files of `JUDGE_FILE_NAMES`, in any folder, that were added, modified, deleted or
-    retyped since `base` (`base...HEAD`: what `main` changed and the branch merged is not one)."""
+    """The files of `JUDGE_FILE_NAMES` and the `pyproject.toml` below the root (`is_judge_file`), in
+    any folder, that were added, modified, deleted or retyped since `base` (`base...HEAD`: what
+    `main` changed and the branch merged is not one)."""
     return tuple(c for c in changes(repo, base, JUDGE_FILE_STATUSES) if is_judge_file(c.path))
 
 
@@ -240,8 +259,9 @@ def checkout_judge_file_changes(repo: Path, base: str) -> tuple[Change, ...]:
 
 
 def refuse_judge_file_changes(repo: Path) -> None:
-    """Raise a GuardError that names each file when one of `JUDGE_FILE_NAMES` was added or changed
-    in the checkout of `repo` since its diff base; do nothing when there is no base to compare with.
+    """Raise a GuardError that names each file when a judge file (`is_judge_file`: one of
+    `JUDGE_FILE_NAMES`, or a `pyproject.toml` below the root) was added or changed in the checkout
+    of `repo` since its diff base; do nothing when there is no base to compare with.
 
     The test modules of IC-20 and A2 call it when they are IMPORTED, besides their own tests: a
     `conftest.py` that marks every test as skipped skips those tests as well, and pytest then ends
