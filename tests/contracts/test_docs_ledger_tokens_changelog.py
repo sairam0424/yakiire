@@ -492,6 +492,12 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
                 "hook command",
             ),
             external("a program of the shell, shown to the reader", "base64"),
+            literal(
+                "the text of a guard or hygiene hook that the rules read as the thing it only "
+                "names (test_known_false_alarms_hook)",
+                "rm -rf /",
+                ".env",
+            ),
             of(t.BAND_NAMES, "SAFE", "DO_NOT_INSTALL", "CAUTION"),
         ),
     ),
