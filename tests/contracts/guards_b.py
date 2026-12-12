@@ -5,24 +5,82 @@ BASE...HEAD` (the changes of this branch since it left BASE). Which base that is
 is decided by `tests/contracts/diff_base.py` (the merge base with the nearer of `origin/main` and
 `main`, else the tag `wave-a-base`); nothing here names a base. Nothing here writes to the
 repository it is asked about; `init_repo`, `commit_all` and `tag_here` exist for the tests, which
-build a throwaway repository below `tmp_path`.
+build a throwaway repository below `tmp_path`, and so do `commit_gap`, `exists_at`, `tracked_paths`
+and `landed_clone` (a throwaway CLONE of a repository, in which `origin/main` is moved to HEAD),
+whose run of pytest `landing_problem` judges; `planning_files` finds the planning folder that sits
+above a checkout of the owner's, where there is one.
 
 Git is started with the user and system configuration switched off, so the diff does not depend on
 the machine (`diff.renames`, quoting of paths, hooks). Renames are switched off too: a moved test
 shows as a delete and an add, so it cannot hide from `--diff-filter`.
+
+A modified file under tests/ is excused only when the caller passes it as an approved test edit
+(`is_approved_test_edit`: the owner's list of `tests/contracts/owner_approved_edits.py`, decision
+OD7). A file that was deleted, renamed away or retyped, and any file under .github/, never is.
+
+A file that is only added is not an edit, with one exception that no list excuses: a file named
+like one of `JUDGE_FILE_NAMES` (a `conftest.py`, a pytest configuration file), in any folder and in
+any case, or a `pyproject.toml` below the root (`is_judge_file`: pytest takes the first of its
+configuration files that it finds walking up from the arguments of a run, and a `pyproject.toml`
+with a pytest table is one, so one that is not the root file is refused whatever it holds),
+changes how every test below it is collected and run, so `judge_file_changes` (the changes since
+the base) and `checkout_judge_file_changes` (the checkout as it is) report it added, modified,
+deleted or retyped, and `describe_changes` names it for the message of a failure. Not refused: the
+root `pyproject.toml` (the tool-table guards of IC-20 and A3 read it), a `ruff.toml` or `mypy.ini`
+below the root (neither decides how the tests are found or run); a deliberate edit of this module is
+the owner's review to catch. A lane that needs a file named `pyproject.toml` as a fixture builds it
+below `tmp_path` when the test runs, as the tests of wave A do; none is tracked in the repository.
+
+What that refusal does not stop (the residual, shown in `test_judge_j3_ignored_modules.py`).
+`refuse_judge_file_changes` runs when the test modules of IC-20 and A2 are imported, so it stops a
+`conftest.py` that skips or deselects tests (those modules are still imported, and the error ends
+the run at collection). It cannot stop a `conftest.py` that keeps them from being imported at all,
+by naming them in `collect_ignore`, `collect_ignore_glob` or a `pytest_ignore_collect` hook: a
+`conftest.py` is code that runs first, in the same process, and `pytest tests/contracts` then ends
+with 0 and none of those tests collected. That is a deliberate act, and a review of the diff sees
+it as an added `conftest.py`. What closes it is the same call in a module that every test passes
+through: `refuse_judge_file_changes` in `tests/__init__.py`, which pytest imports before it imports
+a `conftest.py` below `tests/` (a later judge step for the owner, since it edits a file under
+tests/; that test file runs the call in a throwaway clone and does not apply it). The same is true
+of a `pyproject.toml` below the root whose pytest table has an `addopts` that ignores the guard
+modules (`test_judge_j3_nested_pyproject.py`): a run that starts below it is configured by it and
+ends with 0, while the run of the gate, which reads the root configuration, stops at the guard
+modules with the file named.
+
+No guard that runs in the test process is proof against code that the same diff adds and that runs
+before the guard modules are imported, or beside them: a `conftest.py`, a `collect_ignore`, a module
+named in `pytest_plugins`, a rebinding of a guard function. The `pytest_plugins` route needs no
+`conftest.py`: a new test module that sets `pytest_plugins = [...]` and a new plain module with a
+`pytest_collection_modifyitems` hook that marks every test as skipped (or removes the guard tests)
+end `pytest` with 0 and every guard test skipped, and no file of it is one of `JUDGE_FILE_NAMES`,
+so nothing here refuses it and the call in `tests/__init__.py` does not stop the `pytest_plugins`
+route either (`test_judge_j3_ignored_modules.py` runs it in a throwaway clone; those rows turn red
+on purpose when a later step closes the route). No further refusal was added for it: any one is
+answered by the next module that the diff adds. The gate for the adversarial case is the owner's
+review of the diff (a new module that names a plugin or defines such a hook is in it), the later
+step that moves the call to `tests/__init__.py`, and a check outside the test process, such as a
+step of the workflow that reads the diff itself, which code that pytest runs cannot rebind.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 GIT_TIMEOUT_S: Final = 60
-JUDGE_PREFIXES: Final = ("tests/", ".github/")
+PLANNING_FOLDER: Final = "scratch-pad"
+NO_PLANNING: Final = f"no {PLANNING_FOLDER}/ with yakiire-wave-b1/RED-SET.md"
+# A line of the short summary of `pytest -rp`: the id of a test that passed, `PASSED path::name`.
+PASSED_LINE: Final = re.compile(r"^PASSED ([^\s:]+)::", re.MULTILINE)
+TAIL_CHARS: Final = 4000
+TESTS_PREFIX: Final = "tests/"
+WORKFLOWS_PREFIX: Final = ".github/"
+MODIFIED: Final = "M"
 
 # The five stubs the lanes replace, and the four files of the docs wave: all that may be modified
 # since the tag, apart from what each lane adds as new files.
@@ -49,7 +107,9 @@ A2_ALLOWED_VS_MAIN: Final = frozenset(
         "SECURITY.md",
     }
 )
-# A3 of the acceptance script, and the files the lanes may not touch at all.
+# A3 of the acceptance script, and the files the lanes may not touch at all: against `main` too,
+# since wave A is on `origin/main` (0399207) and nothing is left of what the base of the wave
+# changed against the main of that time (J3, the owner's answer of 12 December 2026).
 PROTECTED: Final = (
     ".github/",
     "src/yakiire/core/store_schema.sql",
@@ -58,14 +118,6 @@ PROTECTED: Final = (
     "pyproject.toml",
     "uv.lock",
     ".gitattributes",
-)
-# What the base of the wave itself changed against main (the two requirement lines of
-# pyproject.toml, a new uv.lock, a new .gitattributes). A2 and A4 allow that, so against main these
-# are not "untouched".
-CHANGED_BY_THE_BASE_OF_THE_WAVE: Final = frozenset({"pyproject.toml", "uv.lock", ".gitattributes"})
-# The protected paths that the branch may not change at all when the base is main.
-PROTECTED_VS_MAIN: Final = tuple(
-    path for path in PROTECTED if path not in CHANGED_BY_THE_BASE_OF_THE_WAVE
 )
 # A3 of the acceptance script as written: the four files that no branch may touch.
 A3_PATHS: Final = (
@@ -78,6 +130,28 @@ A3_PATHS: Final = (
 EXPECTED_DEPENDENCIES_ADDED: Final = frozenset(
     {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"}
 )
+# The files, by their last name part in lower case (pytest finds `Conftest.py` on a disk that does
+# not tell the cases apart), that decide how the tests are found, hooked and run: `conftest.py`,
+# the six files that pytest 9 reads for its configuration besides `pyproject.toml`, and the file of
+# the coverage run. One of them that is added or changed, in any folder, is refused. So is a
+# `pyproject.toml` that is not the root one (`is_judge_file`): the root file is the one that the
+# tool-table guards of IC-20 and A3 read, and pytest reads one below it first for a run that starts
+# there.
+ROOT_PYPROJECT: Final = "pyproject.toml"
+JUDGE_FILE_NAMES: Final = frozenset(
+    {
+        "conftest.py",
+        "pytest.toml",
+        ".pytest.toml",
+        "pytest.ini",
+        ".pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        ".coveragerc",
+    }
+)
+JUDGE_FILE_STATUSES: Final = "ADMT"
+STATUS_WORDS: Final = {"A": "added", "M": "modified", "D": "deleted", "T": "changed in type"}
 
 
 class GuardError(Exception):
@@ -142,6 +216,12 @@ def unavailable(repo: Path, base: str) -> str | None:
     return None
 
 
+def _name_status(out: str) -> tuple[Change, ...]:
+    """The changes of the output of `git diff --name-status -z` (renames off)."""
+    fields = out.split("\0")[:-1]
+    return tuple(Change(fields[i], fields[i + 1]) for i in range(0, len(fields), 2))
+
+
 def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
     """The paths of `base...HEAD` whose status is one of the letters of `filters`, renames off."""
     out = git(
@@ -153,20 +233,109 @@ def changes(repo: Path, base: str, filters: str = "DMT") -> tuple[Change, ...]:
         f"--diff-filter={filters}",
         f"{base}...HEAD",
     )
-    fields = out.split("\0")[:-1]
-    return tuple(Change(fields[i], fields[i + 1]) for i in range(0, len(fields), 2))
+    return _name_status(out)
 
 
-def unexpected_changes(repo: Path, base: str, allowed: frozenset[str]) -> tuple[Change, ...]:
-    """The deleted, modified or retyped paths since `base` that are under tests/ or .github/
-    (whatever `allowed` says), that are deleted or retyped, or that are modified and not in
-    `allowed`: a file of `allowed` may be modified, never deleted."""
+def is_judge_file(path: str) -> bool:
+    """True when the last part of `path`, in lower case, is one of `JUDGE_FILE_NAMES`, or is
+    `pyproject.toml` and `path` is not exactly `pyproject.toml` (the root file: one below it, or the
+    root one in another case, is a file that pytest may read first)."""
+    name = PurePosixPath(path).name.lower()
+    if name == ROOT_PYPROJECT:
+        return path != ROOT_PYPROJECT
+    return name in JUDGE_FILE_NAMES
+
+
+def judge_file_changes(repo: Path, base: str) -> tuple[Change, ...]:
+    """The files of `JUDGE_FILE_NAMES` and the `pyproject.toml` below the root (`is_judge_file`), in
+    any folder, that were added, modified, deleted or retyped since `base` (`base...HEAD`: what
+    `main` changed and the branch merged is not one)."""
+    return tuple(c for c in changes(repo, base, JUDGE_FILE_STATUSES) if is_judge_file(c.path))
+
+
+def checkout_judge_file_changes(repo: Path, base: str) -> tuple[Change, ...]:
+    """The same, in the checkout as it is: committed, staged, changed in the working tree, or not
+    yet added to git (a file that git ignores is not one, a `.venv` holds many)."""
+    tracked = _name_status(
+        git(
+            repo,
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            f"--diff-filter={JUDGE_FILE_STATUSES}",
+            base,
+        )
+    )
+    new = git(repo, "ls-files", "-z", "--others", "--exclude-standard")
+    untracked = tuple(Change("A", path) for path in new.split("\0") if path)
+    return tuple(c for c in (*tracked, *untracked) if is_judge_file(c.path))
+
+
+def refuse_judge_file_changes(repo: Path) -> None:
+    """Raise a GuardError that names each file when a judge file (`is_judge_file`: one of
+    `JUDGE_FILE_NAMES`, or a `pyproject.toml` below the root) was added or changed in the checkout
+    of `repo` since its diff base; do nothing when there is no base to compare with.
+
+    The test modules of IC-20 and A2 call it when they are IMPORTED, besides their own tests: a
+    `conftest.py` that marks every test as skipped skips those tests as well, and pytest then ends
+    with 0 and everything skipped, while an error at collection cannot be skipped that way.
+
+    The residual (module docstring): a `conftest.py` that keeps those modules from being imported,
+    by naming them in `collect_ignore_glob`, `collect_ignore` or `pytest_ignore_collect`, is not
+    stopped by a call that lives in them; the same call in `tests/__init__.py` would stop it. Code
+    that is no judge file is not stopped by either, a module named in `pytest_plugins` for one: the
+    gate for that is the owner's review of the diff and a check outside the test process."""
+    from tests.contracts.diff_base import resolve_diff_base  # which imports this module
+
+    base = resolve_diff_base(repo).base
+    if base is None:
+        return
+    found = checkout_judge_file_changes(repo, base.sha)
+    if found:
+        raise GuardError(
+            f"a file that decides how the tests run was added or changed since the diff base "
+            f"{base.label}: {describe_changes(found)}"
+        )
+
+
+def describe_changes(found: Iterable[Change]) -> str:
+    """Each path of `found` and what happened to it, for the message of a failure."""
+    return ", ".join(
+        f"{c.path} ({STATUS_WORDS.get(c.status, f'status {c.status}')})" for c in found
+    )
+
+
+def is_approved_test_edit(status: str, path: str, approved: Container[str]) -> bool:
+    """True for a test that the owner approved to be modified: a file under tests/ that is listed
+    in `approved` and whose status is a plain modification. A deleted, renamed away or retyped
+    file is never one, and a file under .github/ is never one, whatever `approved` holds."""
+    return status == MODIFIED and path.startswith(TESTS_PREFIX) and path in approved
+
+
+def is_unexpected(change: Change, allowed: Container[str], approved_tests: Container[str]) -> bool:
+    """True when `change` is blamed. Whatever is not a plain modification is; so is any path under
+    .github/; a path under tests/ is unless it is an approved test edit (`allowed` does not excuse
+    it); any other path is unless `allowed` names it: a file of `allowed` may be modified, never
+    deleted."""
+    if change.status != MODIFIED or change.path.startswith(WORKFLOWS_PREFIX):
+        return True
+    if change.path.startswith(TESTS_PREFIX):
+        return not is_approved_test_edit(change.status, change.path, approved_tests)
+    return change.path not in allowed
+
+
+def unexpected_changes(
+    repo: Path,
+    base: str,
+    allowed: frozenset[str],
+    approved_tests: Container[str] = frozenset(),
+) -> tuple[Change, ...]:
+    """The deleted, modified or retyped paths since `base` that are blamed (`is_unexpected`):
+    `allowed` excuses a modified file outside tests/ and .github/, `approved_tests` (the owner's
+    list, `tests/contracts/owner_approved_edits.py`) excuses a modified file under tests/."""
     return tuple(
-        change
-        for change in changes(repo, base)
-        if change.path.startswith(JUDGE_PREFIXES)
-        or change.status != "M"
-        or change.path not in allowed
+        change for change in changes(repo, base) if is_unexpected(change, allowed, approved_tests)
     )
 
 
@@ -236,3 +405,90 @@ def commit_all(repo: Path, message: str, *, allow_empty: bool = False) -> None:
 
 def tag_here(repo: Path, name: str) -> None:
     git(repo, "tag", name)
+
+
+# --- for the tests of the owner's lists: a pinned commit, a clone where the branch has landed ----
+
+
+def succeeds(repo: Path, *args: str) -> bool:
+    """True when `git -C repo args` exits with 0."""
+    try:
+        git(repo, *args)
+    except GuardError:
+        return False
+    return True
+
+
+def exists_at(repo: Path, rev: str, path: str) -> bool:
+    """True when `path` is in the tree of `rev` (git cat-file -e REV:PATH)."""
+    return succeeds(repo, "cat-file", "-e", f"{rev}:{path}")
+
+
+def tracked_paths(repo: Path, rev: str) -> frozenset[str]:
+    """Every path of the tree of `rev`."""
+    out = git(repo, "ls-tree", "-r", "--name-only", "-z", rev)
+    return frozenset(path for path in out.split("\0") if path)
+
+
+@dataclass(frozen=True, slots=True)
+class CommitGap:
+    """Why a commit cannot be read in a clone, and whether that is a reason to skip (no git, no
+    repository, a shallow clone) or to fail (the history is whole and the id is not in it)."""
+
+    reason: str
+    may_skip: bool
+
+
+def commit_gap(repo: Path, commit: str) -> CommitGap | None:
+    """None when `commit` is a commit of `repo`; else why it is not."""
+    if shutil.which("git") is None:
+        return CommitGap("git is not installed", True)
+    if not succeeds(repo, "rev-parse", "--git-dir"):
+        return CommitGap(f"{repo} is not a git repository", True)
+    if succeeds(repo, "cat-file", "-e", f"{commit}^{{commit}}"):
+        return None
+    shallow = git(repo, "rev-parse", "--is-shallow-repository").strip() == "true"
+    why = "a shallow clone, which may not hold it" if shallow else "a whole clone: the pin is wrong"
+    return CommitGap(f"the commit {commit} is not in {repo}, {why}", shallow)
+
+
+def landed_clone(repo: Path, work: Path) -> Path:
+    """A throwaway clone of the HEAD of `repo` below `work` in which `origin/main` is HEAD itself:
+    the branch as it is once it has landed, so that every diff base is HEAD and every diff empty."""
+    clone = work / "checkout"
+    git(work, "clone", "--quiet", str(repo), str(clone))
+    git(clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return clone
+
+
+def landing_problem(
+    done: subprocess.CompletedProcess[str], planning_beside: bool, files: Iterable[str] = ()
+) -> str | None:
+    """Why a `pytest -rsp` run of `files` in a landed clone is not clean, or None: it passed
+    something, failed nothing, showed a passed test of each of `files` (a run that was handed
+    fewer files than it should have been would still pass), and skipped only for the missing
+    planning folder, where none is beside the clone. What it says of a run that failed is the end
+    of its output without the list of the tests that passed, which would push the failure out."""
+    lines = done.stdout.splitlines()
+    skips = [line for line in lines if line.startswith("SKIPPED")]
+    if done.returncode != 0 or " passed" not in done.stdout:
+        return "\n".join(line for line in lines if not PASSED_LINE.match(line))[-TAIL_CHARS:]
+    unshown = sorted(set(files) - set(PASSED_LINE.findall(done.stdout)))
+    if unshown:
+        return f"no passed test is shown for: {', '.join(unshown)}"
+    if any(NO_PLANNING not in line for line in skips):
+        return f"a skip that is not the missing planning folder: {skips}"
+    if bool(skips) == planning_beside:
+        return f"{len(skips)} skips, planning folder beside the clone: {planning_beside}"
+    return None
+
+
+def planning_files(start: Path) -> tuple[Path, Path] | None:
+    """RED-SET.md and PLAN-B1.json of the first `scratch-pad/` above `start` that has both."""
+    for folder in start.parents:
+        planning = folder / PLANNING_FOLDER
+        red_set = planning / "yakiire-wave-b1" / "RED-SET.md"
+        plan = planning / "yakiire-wave-b" / "PLAN-B1.json"
+        if red_set.is_file() and plan.is_file():
+            return red_set, plan
+    return None

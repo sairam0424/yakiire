@@ -4,6 +4,8 @@ An entry is named by the first characters of the line that holds the tokens; eac
 kind of thing its tokens are, which is how `test_docs_ledger_checks` puts them to the code.
 """
 
+import inspect
+from dataclasses import fields
 from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
@@ -24,6 +26,21 @@ from tests.contracts.test_docs_ledger_checks import (
     val,
 )
 from tests.contracts.test_docs_ledger_support import Entry
+from yakiire.core import stats
+from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES, Status
+from yakiire.core.doctor_core import CONFIG_CHECK, DB_CHECK, HOME_CHECK
+from yakiire.core.settings import _NOT_YET, Settings
+
+STATS_HELPERS: Final = frozenset(
+    name
+    for name, member in vars(stats).items()
+    if inspect.isfunction(member) and member.__module__ == stats.__name__ and name[0] != "_"
+)
+DOCTOR_MODULES: Final = frozenset(REGISTRY) | frozenset(UNBUILT_MODULES)
+DOCTOR_CHECKS: Final = frozenset({HOME_CHECK, CONFIG_CHECK, DB_CHECK})
+DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
+SETTINGS_SECTIONS: Final = frozenset(each.name for each in fields(Settings))
+YAML_WORDS: Final = "words of the YAML format, which the settings file is written in"
 
 CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
@@ -329,8 +346,21 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `SCAN-EXEC-001` reads a do",
         (
-            rule("SCAN-EXEC-001"),
-            external("names of programs of the shell, shown to the reader", "env", "sudo", "tee"),
+            rule("SCAN-EXEC-001", "SCAN-NET-001"),
+            external(
+                "a redirect and a pipe of the shell, shown to the reader", "2>&1", "&>file", "|&"
+            ),
+            external(
+                "names of programs of the shell, shown to the reader",
+                "env",
+                "sudo",
+                "tee",
+                "base64",
+                "xxd",
+                "openssl",
+                "eval",
+                "source",
+            ),
         ),
     ),
     Entry(
@@ -345,10 +375,24 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
-        "- no rule for a payload that",
+        "- `exec` or `eval` in a fenc",
         (
             code("exec", "eval", "SKILL.md"),
             of(t.BAND_NAMES, "SAFE"),
+        ),
+    ),
+    Entry(
+        "- a download whose pipe is f",
+        (of(t.BAND_NAMES, "SAFE"),),
+    ),
+    Entry(
+        "- a download or a decoded pa",
+        (
+            external(
+                "a command of the shell that runs a program given inline, shown to the reader",
+                "python3 -c",
+                "node -e",
+            ),
         ),
     ),
     Entry(
@@ -372,7 +416,115 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "scan hash", "lint", "scan"),
             code("skipped"),
-            absent("", "yakiire doctor", "config.yaml"),
         ),
+    ),
+    Entry(
+        "- `yakiire doctor`: a line f",
+        (
+            cmd("", "yakiire doctor"),
+            of(DOCTOR_STATUS, "pass", "warn", "fail", "skip"),
+            val("doctor", "--module NAME", "--home PATH"),
+            opt("doctor", "--json", "--module"),
+            code("yakiire.doctor-report/1", "config.yaml", "yakiire.db"),
+            absent("doctor", "-q"),
+            of(DOCTOR_MODULES, "core", "install", "telemetry", "gateway", "papercut", "scan"),
+            of(DOCTOR_CHECKS, "home", "config", "db"),
+        ),
+    ),
+    Entry(
+        "- `config.yaml` in the state",
+        (
+            code("config.yaml", "$YAKIIRE_HOME"),
+            path("~/.yakiire"),
+            of(SETTINGS_SECTIONS, "discover", "papercuts", "signals", "scanner", "ablate"),
+            of(_NOT_YET, "trace", "route"),
+            cmd("", "yakiire doctor"),
+            external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
+            external(YAML_WORDS, "yes", "on"),
+            exists(
+                "src/yakiire/core/settings.py",
+                "src/yakiire/core/settings_file.py",
+                "src/yakiire/core/config.py",
+            ),
+        ),
+    ),
+    Entry(
+        "- `yakiire.core.stats`: stat",
+        (
+            module("yakiire.core.stats"),
+            of(
+                STATS_HELPERS,
+                "wilson_interval",
+                "pass_hat_k",
+                "pass_at_k",
+                "cohen_kappa",
+                "mean_se",
+            ),
+            external("a name of the built-in errors of Python, shown to the reader", "ValueError"),
+        ),
+    ),
+    Entry(
+        "- `SCAN-NET-003` reads a rev",
+        (
+            rule("SCAN-NET-003", "SCAN-EXEC-006", "SCAN-CHAIN-001", "SCAN-DOC-001"),
+            cmd("", "yakiire scan explain SCAN-NET-003"),
+            code("SKILL.md"),
+        ),
+    ),
+    Entry(
+        "- `SCAN-CRED-001` reads the",
+        (rule("SCAN-CRED-001"),),
+    ),
+    Entry(
+        "- `SCAN-INJ-001`, `SCAN-INJ-",
+        (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
+    ),
+    Entry(
+        "- `yakiire scan plugin` read",
+        (
+            cmd("", "yakiire scan plugin"),
+            code(
+                "command",
+                "hooks",
+                "hooks/hooks.json",
+                "plugin.json",
+                ".claude-plugin/plugin.json",
+                "hook command",
+            ),
+            external("a program of the shell, shown to the reader", "base64"),
+            literal(
+                "the text of a guard or hygiene hook that the rules read as the thing it only "
+                "names (test_known_false_alarms_hook)",
+                "rm -rf /",
+                ".env",
+            ),
+            of(t.BAND_NAMES, "SAFE", "DO_NOT_INSTALL", "CAUTION"),
+        ),
+    ),
+    # the section "Differences from the design document": the bullets that hold a code token
+    Entry(
+        "- **A continued command is r",
+        (rule("SCAN-EXEC-001", "SCAN-NET-001", "SCAN-NET-003", "SCAN-EXEC-006"),),
+    ),
+    Entry(
+        "- **Three regular expression",
+        (
+            rule("SCAN-NET-001", "SCAN-EXEC-001"),
+            external(
+                "commands of the shell that the rule reads or no longer reads, shown to the reader",
+                "curl -f",
+                "curl -F",
+                "curl -d",
+                "curl -T",
+            ),
+            literal(
+                "a shell command that the pattern rules misread (known-gap tests)",
+                "curl URL | python -m json.tool",
+            ),
+        ),
+    ),
+    Entry(
+        "- **The shadow copy of a lin",
+        (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
     ),
 )

@@ -6,14 +6,17 @@ never read, the exit status is 3, and the band that is printed is the band of th
 read: a file that sorts early and is noisy keeps a later file out, so a gate has to treat 3 as a
 failure whatever the band says.
 
-The time of a file of nothing but blank lines goes with its lines: about 10 seconds of CPU for each
-MiB (measured below, in the unit that the document uses), so a file of 8 MiB, the largest that is
-read, uses the whole 60 seconds. The command line has no option for the budget, so the 60 seconds
-themselves are not run here (an 8 MiB file was run by hand, once, for the document: it ended at 60
-seconds with `time_budget`); the scan is run with a small budget through its function, on a file
-that no machine reads in that time, and the rate is measured again by a `slow` test.
+The time of a file of nothing but blank lines goes with its lines: about 24 seconds of CPU for each
+MiB (measured below, in the unit that the document uses), so a file of 3 MiB or more, up to 8 MiB,
+the largest that is read, uses the whole 60 seconds. The command line has no option for the budget,
+so the 60 seconds themselves are not run here (an 8 MiB file was run by hand, once, for the
+document of 9 December, at the rate then recorded; a 2 MiB file, run three times on 12 December on
+a loaded machine, ended at 60 seconds with `time_budget` once and was complete twice); the scan is
+run with a small budget through its function, on a file that no machine reads in that time, and
+the rate is measured again by a `slow` test.
 """
 
+import math
 import time
 from pathlib import Path
 from typing import Final
@@ -60,11 +63,19 @@ SKILL: Final = (
 
 # The rate of a file of blank lines, as it was measured for the document: `scan_skill` in this
 # process, `time.process_time()`, the best of three runs, a file of 512 KiB of line feeds, Python
-# 3.13 on the laptop of the author, 9 December 2026. The unit of the document is seconds for a MiB.
+# 3.13 on the laptop of the author. The unit of the document is seconds for a MiB.
+# 9 December 2026 (wave A): 4.79 s, so "about 10 seconds". 12 December 2026 (the final review of
+# wave B1, whose logical-line reader reads every line of a file once more, and the second reading
+# of each line by the rules that fold look-alike letters): 11.92, 12.58 and 12.57 s, so 11.92 s
+# is the figure, "about 24 seconds". The two trees were measured back to back in that hour, on the
+# same file and the same loaded machine: wave A 3.20, 3.65 and 4.04 s in this process; and
+# `yakiire scan skill` on a file of 1 MiB and one of 2 MiB, three runs each, medians 6.47 s and
+# 14.66 s for wave A and 24.04 s and 48.61 s for this tree: 3.3 to 3.7 times wave A.
 MEASURED_BYTES: Final = 512 * KIB
-MEASURED_CPU_SECONDS: Final = 4.79
+MEASURED_CPU_SECONDS: Final = 11.92
 SECONDS_PER_MIB: Final = MEASURED_CPU_SECONDS * MIB / MEASURED_BYTES
 BLANK_SECONDS_PER_MIB: Final = round(SECONDS_PER_MIB)
+BUDGET_MIB: Final = math.ceil(DEFAULT_TIME_BUDGET_S / BLANK_SECONDS_PER_MIB)
 REMEASURED_BYTES: Final = 128 * KIB
 RATE_TOLERANCE: Final = 2.0
 TINY_BUDGET_S: Final = 0.05
@@ -171,14 +182,21 @@ def test_a_scan_with_the_time_it_needs_reads_both_files(tmp_path: Path) -> None:
     assert "SCAN-EXEC-001" in {item.rule_id for item in result.findings}
 
 
-def test_the_recorded_rate_is_ten_seconds_for_each_mib() -> None:
-    assert BLANK_SECONDS_PER_MIB == 10
+def test_the_recorded_rate_is_twenty_four_seconds_for_each_mib() -> None:
+    assert BLANK_SECONDS_PER_MIB == 24
     assert BLANK_SECONDS_PER_MIB - 1 < SECONDS_PER_MIB < BLANK_SECONDS_PER_MIB + 1
 
 
 def test_at_that_rate_a_file_of_the_size_limit_uses_the_whole_budget() -> None:
     biggest_mib = DEFAULT_MAX_FILE_BYTES // MIB
     assert BLANK_SECONDS_PER_MIB * biggest_mib >= DEFAULT_TIME_BUDGET_S
+
+
+def test_at_that_rate_the_smallest_whole_number_of_mib_that_uses_the_budget_is_three() -> None:
+    assert BUDGET_MIB == 3
+    assert BLANK_SECONDS_PER_MIB * BUDGET_MIB >= DEFAULT_TIME_BUDGET_S
+    assert BLANK_SECONDS_PER_MIB * (BUDGET_MIB - 1) < DEFAULT_TIME_BUDGET_S
+    assert BUDGET_MIB < DEFAULT_MAX_FILE_BYTES // MIB
 
 
 @pytest.mark.slow
@@ -232,16 +250,16 @@ BLANK_CLAIMS: Final[tuple[Scoped, ...]] = (
         CAPS,
         f"A file of nothing but blank lines costs about {BLANK_SECONDS_PER_MIB} seconds of CPU "
         f"for each MiB (measured on a file of {MEASURED_BYTES // KIB} KiB), so one of "
-        f"{DEFAULT_MAX_FILE_BYTES // MIB} MiB, the largest file that is read, uses the whole "
-        f"{int(DEFAULT_TIME_BUDGET_S)} seconds and ends the scan as incomplete (`time_budget`, "
-        "exit status 3).",
+        f"{BUDGET_MIB} MiB or more, up to {DEFAULT_MAX_FILE_BYTES // MIB} MiB, the largest "
+        f"file that is read, uses the whole {int(DEFAULT_TIME_BUDGET_S)} seconds and ends the "
+        "scan as incomplete (`time_budget`, exit status 3).",
         "what a file of blank lines costs the scan",
     ),
     in_bullet(
         CHANGELOG,
         "- a file of nothing but blank lines costs about",
         f"{BLANK_SECONDS_PER_MIB} seconds of CPU for each MiB, so one of "
-        f"{DEFAULT_MAX_FILE_BYTES // MIB} MiB uses the {int(DEFAULT_TIME_BUDGET_S)} seconds and "
+        f"{BUDGET_MIB} MiB or more uses the {int(DEFAULT_TIME_BUDGET_S)} seconds and "
         "ends the scan as incomplete;",
         "the changelog line on a file of blank lines",
     ),

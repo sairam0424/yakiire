@@ -56,6 +56,8 @@ def test_the_decode_pass_runs_the_injection_execution_credential_and_network_rul
         "SCAN-CRED-002",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-EXEC-006",
+        "SCAN-NET-003",
     }
 
 
@@ -73,6 +75,8 @@ def test_the_rescan_runs_every_rule_that_looks_at_all_files_or_at_code() -> None
         "SCAN-ENV-002",
         "SCAN-NET-001",
         "SCAN-NET-002",
+        "SCAN-EXEC-006",
+        "SCAN-NET-003",
         "SCAN-DEP-001",
         "SCAN-DEP-002",
         "SCAN-SECRET-001",

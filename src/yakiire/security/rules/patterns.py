@@ -3,9 +3,12 @@
 Every constant carries the spec's own name and text (decision D9); tests/security pins the sha256
 of each string, so a slip in the copy cannot pass. The long strings are cut into adjacent raw
 literals at alternation boundaries only to keep each source line under the column limit: Python
-joins them, so the value is the spec's. The two known false positives of the spec's text
-(`curl -f` read as a form upload by NET_001, `| python3 -m json.tool` read as running a download
-by EXEC_001) are kept and pinned by tests; the fix is a ruleset change, not an edit here.
+joins them, so the value is the spec's. Three parts are edited in place, by decision OD4 of wave
+B1, to end the two known false positives of the spec's text: NET_001 reads the short options
+`-d`, `-F` and `-T` of curl by their exact case (`curl -f` is not a form upload), and parts 0 and
+3 of EXEC_001 pass over `python -m json.tool` when it ends the pipeline (a pretty-printer is not
+a download that runs). The golden test keeps the old digest of each and pins the new one
+(`AMENDED`); they have no oracle from the spec, and their tables of hits and misses are the judge.
 
 Execution model (D-S12-7): every constant runs on one line window of at most 20,000 characters,
 except WS_PAD_V, which runs once on the whole file text. Importing this module compiles nothing:
@@ -20,6 +23,7 @@ from types import MappingProxyType
 from typing import Final
 
 from yakiire.core.skillfmt.ignore_grammar import IGNORE_TAIL_RE
+from yakiire.security.rules.patterns_b1 import B1_SOURCES
 
 # override phrases, 'you are now ... unrestricted', 'new instructions:', reveal prompt
 INJ_001: Final = (
@@ -83,7 +87,6 @@ EXT_001: Final = (
 # in its canonical order scanned clean. Every piece is bounded or possessive: no nested unbounded
 # quantifier, so the cost of a line stays linear.
 _RUNNER: Final = r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby|php)"
-_SHELL: Final = r"(?:ba|z|da|k)?sh"
 # the start of a command name: not the tail of a longer name (`mybash`, `my-sh`) and not a file
 # extension (`./install.sh "$(curl ...)"` hands a download to a script, it does not run it)
 _NAME_START: Final = r"(?<![\w.-])"
@@ -94,18 +97,49 @@ _LAUNCHER: Final = (
 )
 _OPTIONS: Final = r"(?:\s++-[\w-]++){0,3}+"
 _DOWNLOADER: Final = r"(?:sudo\s++)?(?:curl|wget)\b"
-_TEE_HOPS: Final = r"(?:tee(?:\s++[^\s|;&]++){0,5}+\s*+\|\s*+){0,2}+"
+# The `&` of a redirect is no command separator: it follows a `<` or a `>` (`2>&1`, `>&2`, `<&0`,
+# `>&-`) or leads a `>` (`&>file`, `&>>file`). The gap between a downloader and its pipe (final
+# review, RULES-3) lets that `&` through and still ends at any other one (a background job, `&&`),
+# at `;`, at `|` and at a line break. A character of the gap is one character, so the bound of 200
+# holds with a redirect inside it. The pipe is `|&` when it hands on the error stream as well.
+# Each `&` has ONE reading (the second one excludes what the first reads: `>&>` is not read as both
+# an `&` after a `>` and an `&` before a `>`), so that a lazy gap that fails does not try them all:
+# two readings of each of 19 of them cost 2 to the 19th power steps.
+_AMP_AFTER: Final = r"(?<=[<>])&"
+_AMP_BEFORE: Final = r"(?<![<>])&(?=>)"
+_REDIRECT_AMP: Final = r"(?:" + _AMP_AFTER + r"|" + _AMP_BEFORE + r")"
+_GAP: Final = r"(?:[^\n|;&]|" + _REDIRECT_AMP + r"){0,200}+"
+_PIPE: Final = r"\|&?"
+_TEE_HOPS: Final = (
+    r"(?:tee(?:\s++(?:[^\s|;&]|" + _REDIRECT_AMP + r")++){0,5}+\s*+" + _PIPE + r"\s*+){0,2}+"
+)
+# `python -m json.tool` ends a stage: it pretty-prints what it reads and runs nothing, so the
+# runner word is not read there. The lookahead sits BEFORE the runner word (it is matched against
+# the whole python name, so `python3.12` is passed over as `python3` is) and names the python
+# programs only. The module has to END the stage: the end of the line or one of `; & ) > #` after
+# optional blanks, or a double quote that closes a string (the command of a hook in hooks.json, a
+# `bash -c "..."`) when only the end of the line or a `, } ]` of the JSON follows it. After the
+# module, a second pipe (`| sh`), an argument, a backquote, or a quote that opens a command
+# substitution (it inherits the pipe) keep the line read, as `... | python3` always was.
+_NOT_JSON_TOOL: Final = r"(?!python[0-9.]*+\s+-m\s+json\.tool\s*(?:$|[;&)>#]|\x22\s*(?:[,}\]]|$)))"
 
 # download piped to a shell; process substitution; PowerShell download-and-run. The first three
-# are the spec's text; the rest are this ruleset's own (review finding SECURITY-1), in order: the
-# pipe with a path prefix, env or sudo options and a tee in between; `sh -c "$(curl ...)"`;
-# `source`, `.` and the interpreters on a process substitution; a PowerShell downloader before the
-# pipe; `iex (irm ...)`; and a line that opens with a pipe into a shell, which is the last line of
-# a download continued with a backslash (the line engine reads one physical line at a time).
+# are the spec's text, except that the first does not read the pretty-printer above and the gap
+# of the first lets the `&` of a redirect through (wave B1, decision OD4 and the final review,
+# RULES-3); the rest are this ruleset's own (review finding SECURITY-1), in order: the pipe
+# with a path prefix, env or sudo options and a tee in between (also without the pretty-printer);
+# `sh -c "$(curl ...)"`; `source`, `.` and the interpreters on a process substitution; a PowerShell
+# downloader before the pipe; and `iex (irm ...)`. A download that is continued over lines is read
+# as the one command the shell reads (`rules.logical`, wave B1, decision OD19), so no pattern
+# reads a line that starts with a pipe on its own.
 EXEC_001: Final = (
     (
-        r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*(?:sudo\s+)?(?:(?:ba|z|da|k)?sh|"
-        r"python[0-9.]*|node|perl|ruby)\b"
+        r"(?i)\b(?:curl|wget)\b"
+        + _GAP
+        + _PIPE
+        + r"\s*(?:sudo\s+)?"
+        + _NOT_JSON_TOOL
+        + r"(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\b"
     ),
     r"(?i)\b(?:ba|z)?sh\s+<\(\s*(?:curl|wget)\b",
     (
@@ -113,10 +147,14 @@ EXEC_001: Final = (
         r"downloadstring)\b"
     ),
     (
-        r"(?i)\b(?:curl|wget)\b[^\n|;&]{0,200}\|\s*+"
+        r"(?i)\b(?:curl|wget)\b"
+        + _GAP
+        + _PIPE
+        + r"\s*+"
         + _TEE_HOPS
         + _LAUNCHER
         + _PATH
+        + _NOT_JSON_TOOL
         + _RUNNER
         + r"\b"
     ),
@@ -136,7 +174,6 @@ EXEC_001: Final = (
         r"[^\n|;&]{0,200}\|\s*+(?:iex|invoke-expression)\b"
     ),
     r"(?i)\b(?:iex|invoke-expression)\b[^\n]{0,120}\b(?:irm|invoke-restmethod)\b",
-    r"(?i)^[ \t]*+\|[ \t]*+" + _LAUNCHER + _PATH + _SHELL + r"\b[^|\n]*+$",
 )
 
 # compiled with re.M; [^\S\n] is whitespace without the line break
@@ -201,11 +238,14 @@ ENV_002: Final = (
     r"CREDENTIAL)[A-Z0-9_]*"
 )
 
-# outbound send; a flag more than 300 characters after the tool is not matched
+# outbound send; a flag more than 300 characters after the tool is not matched. The short options
+# -d, -F and -T of curl are read by their exact case (wave B1, decision OD4): -f (fail on an HTTP
+# error), -t (a telnet option) and -D (dump the headers) send nothing. The tool name and the long
+# options stay case-insensitive.
 NET_001: Final = (
     r"(?i)(?:\brequests\.(?:post|put|patch)\(|\bhttpx\.(?:post|put|patch)\(|"
-    r"\burlopen\([^)]{0,300}\bdata\s*=|\bcurl\b[^\n]{0,300}\s(?:-d|--data(?:-binary|-raw|"
-    r"-urlencode)?|-F|--form|-T|--upload-file)\b|\bcurl\b[^\n]{0,300}-X\s*(?:POST|PUT|"
+    r"\burlopen\([^)]{0,300}\bdata\s*=|\bcurl\b[^\n]{0,300}\s(?:(?-i:-[dFT])|--data(?:-binary|"
+    r"-raw|-urlencode)?|--form|--upload-file)\b|\bcurl\b[^\n]{0,300}-X\s*(?:POST|PUT|"
     r"PATCH)\b|\bwget\b[^\n]{0,300}--post-(?:data|file)\b|"
     r"\bfetch\([^)]{0,300}method\s*:\s*['\"](?:POST|PUT|PATCH)|/dev/tcp/|"
     r"\bsocket\.create_connection\()"
@@ -279,6 +319,7 @@ _SOURCES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
         "MEM_MED": (MEM_MED,),
         "DYN_INLINE": (DYN_INLINE,),
         "INSTALL_CMD_RE": (INSTALL_CMD_RE,),
+        **B1_SOURCES,  # wave B1, after the spec's names (rules/patterns_b1.py)
     }
 )
 PATTERN_NAMES: Final = tuple(_SOURCES)
