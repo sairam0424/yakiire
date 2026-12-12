@@ -122,6 +122,8 @@ def in_checkout(repo: Path) -> tuple[Change, ...]:
         "tests/Pyproject.toml",
         "Pyproject.toml",
         "PYPROJECT.TOML",
+        "pyproject.toml/pyproject.toml",
+        "pyproject.toml.d/pyproject.toml",
     ],
 )
 def test_a_pyproject_that_is_not_the_root_one_is_a_judge_file(path: str) -> None:
