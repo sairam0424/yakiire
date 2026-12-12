@@ -49,7 +49,14 @@ changed itself (its Windows CI job in `.github/workflows/ci.yml`) is not the bra
   added file. Only a check in a module that every test passes through closes it,
   `refuse_judge_file_changes` in `tests/__init__.py` (a later judge step for the owner;
   `test_judge_j3_ignored_modules.py` and `test_judge_j3_nested_pyproject.py` run that call in a
-  throwaway clone and pin what stops and what does not);
+  throwaway clone and pin what stops and what does not). Not even that closes the whole hole
+  class: any code that the same diff adds and that runs before the guard modules are imported can
+  defeat a guard that runs in the test process (a `conftest.py`, a module named in `pytest_plugins`
+  with a hook that marks every test as skipped, a `collect_ignore`, a rebinding of a guard
+  function), and the call in `tests/__init__.py` does not stop the `pytest_plugins` route either,
+  since that route adds no file of `JUDGE_FILE_NAMES`. No further refusal was added for it; the
+  gate for the adversarial case is the owner's review of the diff and a check outside the test
+  process;
 - the `[tool.*]` tables of `pyproject.toml` are those of the base (ruff, mypy, pytest and its
   markers, hatch), so no rule was loosened, no marker added to skip a test and no path ignored;
 - no file that overrides those tables was added or changed at the root (`pytest.ini`, `tox.ini`,

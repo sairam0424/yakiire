@@ -46,6 +46,20 @@ of a `pyproject.toml` below the root whose pytest table has an `addopts` that ig
 modules (`test_judge_j3_nested_pyproject.py`): a run that starts below it is configured by it and
 ends with 0, while the run of the gate, which reads the root configuration, stops at the guard
 modules with the file named.
+
+No guard that runs in the test process is proof against code that the same diff adds and that runs
+before the guard modules are imported, or beside them: a `conftest.py`, a `collect_ignore`, a module
+named in `pytest_plugins`, a rebinding of a guard function. The `pytest_plugins` route needs no
+`conftest.py`: a new test module that sets `pytest_plugins = [...]` and a new plain module with a
+`pytest_collection_modifyitems` hook that marks every test as skipped (or removes the guard tests)
+end `pytest` with 0 and every guard test skipped, and no file of it is one of `JUDGE_FILE_NAMES`,
+so nothing here refuses it and the call in `tests/__init__.py` does not stop the `pytest_plugins`
+route either (`test_judge_j3_ignored_modules.py` runs it in a throwaway clone; those rows turn red
+on purpose when a later step closes the route). No further refusal was added for it: any one is
+answered by the next module that the diff adds. The gate for the adversarial case is the owner's
+review of the diff (a new module that names a plugin or defines such a hook is in it), the later
+step that moves the call to `tests/__init__.py`, and a check outside the test process, such as a
+step of the workflow that reads the diff itself, which code that pytest runs cannot rebind.
 """
 
 import os
@@ -269,7 +283,9 @@ def refuse_judge_file_changes(repo: Path) -> None:
 
     The residual (module docstring): a `conftest.py` that keeps those modules from being imported,
     by naming them in `collect_ignore_glob`, `collect_ignore` or `pytest_ignore_collect`, is not
-    stopped by a call that lives in them; the same call in `tests/__init__.py` would stop it."""
+    stopped by a call that lives in them; the same call in `tests/__init__.py` would stop it. Code
+    that is no judge file is not stopped by either, a module named in `pytest_plugins` for one: the
+    gate for that is the owner's review of the diff and a check outside the test process."""
     from tests.contracts.diff_base import resolve_diff_base  # which imports this module
 
     base = resolve_diff_base(repo).base
