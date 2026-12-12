@@ -33,7 +33,24 @@ the command line is collected whatever a `conftest.py` ignores, so the directory
 - the step that closes it, as a proposal that is run and not applied: with the call placed in the
   `tests/__init__.py` of the clone, each of the three ways ends at collection with an error that
   names the `conftest.py`, and a clean clone still collects (so the call may be made from a package
-  init without an import cycle and does not break a run that changed nothing).
+  init without an import cycle and does not break a run that changed nothing);
+- a fourth route, the same hole class, that needs no `conftest.py` at all (the verifier's finding
+  on the fix round, MEDIUM): a new ordinary test module that sets `pytest_plugins` and a new plain
+  module with a `pytest_collection_modifyitems` hook, three files in a package `tests/probe`, none
+  of them a file of `JUDGE_FILE_NAMES`. The run of the guard families and the probe ends with 0,
+  every test skipped, none passed and no `GuardError`; with a hook that removes the guard tests,
+  `pytest tests/contracts tests/probe --collect-only` collects none of them and the rest of the
+  directory. The call in `tests/__init__.py` does not stop it either, though it is live in that
+  very clone (a `conftest.py` that ignores the guard modules is refused there): it looks for
+  judge files and the route adds none. No further refusal was added (that would be a game of
+  whack-a-mole: ANY code that the same diff adds and that runs before the guard modules are
+  imported can defeat a guard that runs in the test process, a `conftest.py`, a `pytest_plugins`
+  module, a `collect_ignore`, a rebinding of a guard function); the gate for the adversarial case
+  is the owner's review of the diff and a check outside the test process. These rows PIN the
+  boundary as it is, and turn red on purpose when a later step closes the route;
+- the docstrings of `guards_b.py` (module and `refuse_judge_file_changes`), of IC-20 and of A2 say
+  it in the words of that route (`pytest_plugins`, the owner's review, a check outside the test
+  process).
 """
 
 import ast
@@ -49,7 +66,7 @@ from typing import Final
 
 import pytest
 
-from tests.contracts.guards_b import landed_clone, unavailable
+from tests.contracts.guards_b import PASSED_LINE, landed_clone, unavailable
 from tests.support.paths import REPO_ROOT
 
 IC_20: Final = "test_ic_20_judge_not_weakened.py"
@@ -276,3 +293,133 @@ def test_the_call_in_the_package_init_leaves_a_run_that_changed_nothing_alone(cl
         done = collect(clone)
     assert done.returncode == 0, said(done)[-2000:]
     assert patterns_without_a_test(collected(done)) == []
+
+
+# --- the route that needs no conftest.py: a plugin that a new test module registers ---------------
+
+PROBE_DIR: Final = "tests/probe"
+PROBE_PACKAGE: Final = f"{PROBE_DIR}/__init__.py"
+PROBE_PLUGIN: Final = f"{PROBE_DIR}/skipper.py"
+PROBE_MODULE: Final = f"{PROBE_DIR}/test_zz_plugin.py"
+REGISTERS_THE_PLUGIN: Final = (
+    'pytest_plugins = ["tests.probe.skipper"]\n\n\ndef test_probe() -> None:\n    assert True\n'
+)
+# One module of each of the four guard families (IC-20, A2, the owner's lists, the J3 tests).
+GUARD_RUN: Final = (
+    f"tests/contracts/{IC_20}",
+    f"tests/contracts/{STATIC}",
+    f"tests/contracts/{OWNER}",
+    "tests/contracts/test_judge_j3_late_rows.py",
+)
+SKIPPED_MODULE: Final = re.compile(r"^SKIPPED \[\d+\] (tests/[^\s:]+\.py)", re.MULTILINE)
+ROUTE_WORDS: Final = ("pytest_plugins", "outside the test process", "owner's review of the diff")
+CLOSURE_CLAIM: Final = "does not stop the `pytest_plugins` route either"
+ROUTE_DOCUMENTED: Final = (
+    pytest.param(
+        "tests/contracts/guards_b.py",
+        None,
+        (*ROUTE_WORDS, "rebinding", CLOSURE_CLAIM),
+        id="guards_b module",
+    ),
+    pytest.param(
+        "tests/contracts/guards_b.py",
+        "refuse_judge_file_changes",
+        ROUTE_WORDS,
+        id="guards_b refuse_judge_file_changes",
+    ),
+    pytest.param(
+        "tests/contracts/test_ic_20_judge_not_weakened.py",
+        None,
+        (*ROUTE_WORDS, "rebinding", CLOSURE_CLAIM),
+        id="IC-20 module",
+    ),
+    pytest.param("tests/contracts/test_static_guards.py", None, ROUTE_WORDS, id="A2 module"),
+)
+
+
+def probe(plugin: str) -> Files:
+    """The three files of the route: a package, a plugin module with `plugin` as its text, and an
+    ordinary test module that names the plugin in `pytest_plugins`. None of them is a file that the
+    refusal looks for (`JUDGE_FILE_NAMES`), so none is an added `conftest.py`."""
+    return {PROBE_PACKAGE: "", PROBE_PLUGIN: plugin, PROBE_MODULE: REGISTERS_THE_PLUGIN}
+
+
+def run_in(clone: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """`pytest` with `arguments` in `clone`; no bytecode and no cache is written (see `collect`)."""
+    command = [sys.executable, "-B", "-m", "pytest", *arguments, "-p", "no:cacheprovider"]
+    return subprocess.run(
+        command, cwd=clone, capture_output=True, text=True, timeout=RUN_TIMEOUT_S, check=False
+    )
+
+
+def run_guards_and_probe(clone: Path) -> subprocess.CompletedProcess[str]:
+    """The guard modules (`GUARD_RUN`) and the probe, RUN and not only collected, with the skipped
+    and the passed tests listed (`-rsp`)."""
+    return run_in(clone, *GUARD_RUN, PROBE_DIR, "-q", "-rsp")
+
+
+def not_all_skipped(done: subprocess.CompletedProcess[str]) -> list[str]:
+    """Why `done` is not a run that ended with 0 with every test of the guard modules and of the
+    probe skipped, none passed and no guard error, one sentence each; empty when it is one."""
+    problems: list[str] = []
+    if done.returncode != 0:
+        problems.append(f"it ended with {done.returncode}")
+    if "GuardError" in said(done):
+        problems.append("a GuardError was raised")
+    if passed := PASSED_LINE.findall(done.stdout):
+        problems.append(f"tests passed: {sorted(set(passed))}")
+    skipped = frozenset(SKIPPED_MODULE.findall(done.stdout))
+    for module in (*GUARD_RUN, PROBE_MODULE):
+        if module not in skipped:
+            problems.append(f"no skipped test of {module}")
+    return problems
+
+
+@pytest.mark.parametrize(("path", "function", "words"), ROUTE_DOCUMENTED)
+def test_the_docstring_says_that_any_code_the_diff_adds_can_defeat_a_guard_in_the_process(
+    path: str, function: str | None, words: tuple[str, ...]
+) -> None:
+    text = " ".join(docstring(path, function).split())
+    missing = [word for word in words if word not in text]
+    assert not missing, f"{path} {function or ''} does not say: {missing}"
+
+
+@pytest.mark.git
+def test_known_residual_a_plugin_that_a_new_test_module_registers_skips_every_guard_test(
+    clone: Path,
+) -> None:
+    with placed(clone, probe(SKIP_EVERYTHING)):
+        done = run_guards_and_probe(clone)
+    assert not_all_skipped(done) == [], said(done)[-2000:]
+
+
+@pytest.mark.git
+def test_known_residual_a_plugin_that_a_new_test_module_registers_removes_the_guard_tests(
+    clone: Path,
+) -> None:
+    with placed(clone, probe(DESELECT.format(patterns=GUARD_FILES))):
+        done = run_in(clone, "tests/contracts", PROBE_DIR, "--collect-only", "-q")
+    output = said(done)
+    assert done.returncode == 0, f"it was stopped after all\n{output[-2000:]}"
+    files = collected(done)
+    assert patterns_without_a_test(files) == list(GUARD_FILES), f"guard tests collected: {files}"
+    assert "tests/contracts/test_diff_base.py" in files, "the rest of the directory was collected"
+    assert PROBE_MODULE in files, "the module that registers the plugin was collected"
+
+
+@pytest.mark.git
+def test_known_residual_the_call_in_the_package_init_does_not_stop_the_plugin_route_either(
+    clone: Path,
+) -> None:
+    route = {**probe(SKIP_EVERYTHING), PACKAGE_INIT: WIDER_STEP}
+    with placed(clone, route):
+        done = run_guards_and_probe(clone)
+    assert not_all_skipped(done) == [], said(done)[-2000:]
+    # the call is live in that very clone: a `conftest.py` that ignores the guard modules, which
+    # the guard modules cannot refuse (the run of the directory does not import them), is refused
+    with placed(clone, {**route, CONFTEST: ignoring(GUARD_FILES)}):
+        control = collect(clone)
+    output = said(control)
+    assert control.returncode != 0, f"the call in the package init is not live\n{output[-2000:]}"
+    assert f"{CONFTEST} (added)" in output, output[-2000:]
+    assert "GuardError" in output, output[-2000:]

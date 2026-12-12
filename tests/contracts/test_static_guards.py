@@ -23,7 +23,10 @@ are not touched at all, against `main` as against the tag: the whole list, `uv.l
 `main` before wave A was on it). pyproject.toml gained only the two requirement lines of A4. No file
 that decides how the tests are found, hooked and run (`guards_b.JUDGE_FILE_NAMES`: a `conftest.py`,
 a pytest configuration file, a `pyproject.toml` below the root) was added or changed: a test and an
-error at import say so. A `conftest.py` that ignores this module avoids it (`guards_b` residual).
+error at import say so. A `conftest.py` that ignores this module avoids it, and so does any other
+code that the same diff adds and that runs before this module is imported, such as a module named
+in `pytest_plugins` (the `guards_b` residual: the gate for that is the owner's review of the diff
+and a check outside the test process).
 
 The owner's allow-list. Wave B1 must edit existing wave-A tests and scanner sources, which these
 guards refuse by design once wave A is on `main`. On 10 December 2026 the owner approved a closed
