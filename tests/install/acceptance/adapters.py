@@ -10,4 +10,4 @@ OWNED: Final[dict[str, int]] = {
     "26/token-file": 15,
     "26/wire-header": 15,
 }
-PENDING: Final = frozenset({"19/fake-client", "20/fake-client", "26/token-file"})
+PENDING: Final = frozenset(OWNED)

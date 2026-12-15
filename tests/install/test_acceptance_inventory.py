@@ -191,16 +191,27 @@ def test_the_owned_parts_cover_at_s03_01_to_34_exactly_once() -> None:
     assert {at_number(part) for part in every} == set(AT_NUMBERS)
 
 
-def test_every_deferred_part_has_a_reason_and_an_owner() -> None:
-    owned = {part for manifest in MANIFESTS.values() for part in manifest.owned}
-    assert set(deferred.DEFERRED) <= owned
-    assert all(reason.strip() for reason in deferred.DEFERRED.values())
-    assert set(deferred.DEFERRED) == {
-        "14/BAN-10",
-        "19/in-memory-server",
-        "20/real-socket",
-        "26/wire-header",
-    }
+SEAM_PARTS: Final = frozenset({"01", "02", "03", "04"})
+BUILD_RISK_PARTS: Final = frozenset(
+    {"14/BAN-10", "19/in-memory-server", "20/real-socket", "26/wire-header"}
+)
+
+
+def test_nothing_is_deferred_without_an_owner_decision() -> None:
+    assert deferred.DEFERRED == {}
+
+
+def test_only_the_seam_parts_are_not_pending() -> None:
+    every = {part for manifest in MANIFESTS.values() for part in manifest.owned}
+    pending = {part for manifest in MANIFESTS.values() for part in manifest.pending}
+    assert every - pending == SEAM_PARTS
+
+
+def test_every_build_risk_is_a_pending_part_with_a_reason() -> None:
+    pending = {part for manifest in MANIFESTS.values() for part in manifest.pending}
+    assert set(deferred.BUILD_RISKS) == BUILD_RISK_PARTS
+    assert set(deferred.BUILD_RISKS) <= pending
+    assert all(reason.strip() for reason in deferred.BUILD_RISKS.values())
 
 
 def test_the_seam_parts_are_the_ones_with_tests_and_nothing_else_is_both_pending_and_tested() -> (

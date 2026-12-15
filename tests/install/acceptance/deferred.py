@@ -1,5 +1,10 @@
-"""Parts that are deliberately not built in wave 2, each with its reason (labelled proposals:
-the owner may move any of them back into PENDING). A deferred part has no test and no PENDING row.
+"""Parts deferred out of wave 2, and the risks the owning steps must know about.
+
+`DEFERRED` is empty: a part leaves the build only by an explicit owner decision, and none has
+been taken. The four parts the builder proposed to defer stay PENDING in their lane manifests.
+`BUILD_RISKS` keeps, for each of them, why it may not be buildable as the spec words it, so the
+owning step sees it. A risk note is not a deferral: the part keeps its PENDING row and, when its
+step lands, its tests.
 
 `REQUIRES_CLAUDE` lists the parts whose tests need the real `claude` binary: they carry the
 `requires_claude` marker and only a human runs them (OD-W2-14).
@@ -7,7 +12,9 @@ the owner may move any of them back into PENDING). A deferred part has no test a
 
 from typing import Final
 
-DEFERRED: Final[dict[str, str]] = {
+DEFERRED: Final[dict[str, str]] = {}
+
+BUILD_RISKS: Final[dict[str, str]] = {
     "14/BAN-10": (
         "plan step 6 covers AT-S03-14 minus the BAN-10 clause; the warn path prints "
         "W_MCP_SURFACE, which needs the CLI of step 19 (proposed owner step, unconfirmed)"
