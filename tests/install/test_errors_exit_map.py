@@ -9,6 +9,7 @@ from typing import Final, cast
 import pytest
 
 import yakiire.cli as cli
+from tests.install.support import fixtures
 from yakiire.core.errors import YakiireError
 from yakiire.install import errors as errors_module
 from yakiire.install import exitmap
@@ -22,6 +23,11 @@ from yakiire.install.errors import (
     InstallUsageError,
     install_error,
 )
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 # Independent pins: spec 4.4 lists these 29 codes; plan S03 step 1 and OD-W2-36/37 add two; S10
 # adds seven gateway codes. A code added to or dropped from the table turns a test red.

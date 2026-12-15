@@ -10,7 +10,13 @@ from typing import Final
 
 import pytest
 
+from tests.install.support import fixtures
 from tests.support.paths import SRC
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 INSTALL_ROOT: Final = SRC / "yakiire" / "install"
 FROZEN_MODULES: Final = ("__init__", "errors", "exitmap", "roots", "seam", "capabilities")

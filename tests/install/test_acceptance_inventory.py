@@ -18,6 +18,12 @@ from typing import Final
 import pytest
 
 from tests.install.acceptance import adapters, deferred, pure, sync, write
+from tests.install.support import fixtures
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 TESTS_ROOT: Final = Path(__file__).resolve().parent
 AT_NUMBERS: Final = tuple(range(1, 35))

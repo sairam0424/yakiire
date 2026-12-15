@@ -7,9 +7,15 @@ from pathlib import Path
 
 import pytest
 
+from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
 from yakiire.core.errors import ConfigError
 from yakiire.install.roots import Roots, default_roots, is_within, real, scope_key
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 
 def test_a_relative_home_is_refused() -> None:

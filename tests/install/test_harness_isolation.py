@@ -4,6 +4,7 @@ Mutation check: removing one variable from `support.env` turns the test named af
 (the list below is its own copy, not imported from the support module).
 """
 
+import ast
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from typing import Final
 import pytest
 
 from tests.contracts.w2_pins import HEALME_INSTALLED_SHA256, HEALME_SOURCE_SHA256
+from tests.install.support import fixtures
 from tests.install.support.audit import WriteAudit
 from tests.install.support.env import (
     TempWorld,
@@ -29,6 +31,11 @@ from tests.install.support.market import PLUGINS, build_acme, write_acme_layers
 from tests.install.support.runner import FakeRunner, RunResult
 from tests.install.support.skills import build_hostile
 from tests.install.support.stubs import DEFAULT_STUBS, SHEBANG, StubSpec, install_stubs
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 VARIABLES: Final = (
     "HOME",
@@ -284,3 +291,48 @@ def test_the_hostile_builders_make_the_three_skill_defects(tmp_path: Path) -> No
     )
     with pytest.raises(ValueError, match="unknown"):
         build_hostile(tmp_path / "x", "nope")
+
+
+INSTALL_TESTS: Final = Path(__file__).resolve().parent
+
+
+def binds_the_temp_world(source: str) -> bool:
+    """True when the module binds `world` at module level and marks every test with it."""
+    bound = False
+    marked = False
+    for statement in ast.parse(source).body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        names = {target.id for target in statement.targets if isinstance(target, ast.Name)}
+        bound = bound or "world" in names
+        if "pytestmark" in names:
+            marked = marked or any(
+                isinstance(node, ast.Constant) and node.value == "world"
+                for node in ast.walk(statement.value)
+            )
+    return bound and marked
+
+
+def test_every_installer_test_module_binds_the_temp_world() -> None:
+    modules = sorted(INSTALL_TESTS.glob("test_*.py"))
+    assert len(modules) >= 6
+    unbound = [m.name for m in modules if not binds_the_temp_world(m.read_text(encoding="utf-8"))]
+    assert not unbound, f"these modules do not bind the temp world: {unbound}"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = 1\n",
+        "world = fixtures.world\n",
+        "pytestmark = pytest.mark.usefixtures('world')\n",
+        "world = 1\npytestmark = pytest.mark.usefixtures('tmp_path')\n",
+    ],
+)
+def test_a_module_that_does_not_bind_and_mark_the_world_is_refused(source: str) -> None:
+    assert not binds_the_temp_world(source)
+
+
+def test_a_module_that_binds_and_marks_the_world_is_accepted() -> None:
+    source = "world = fixtures.world\npytestmark = pytest.mark.usefixtures('world', 'x')\n"
+    assert binds_the_temp_world(source)

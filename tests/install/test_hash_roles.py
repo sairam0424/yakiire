@@ -20,6 +20,7 @@ from tests.contracts.w2_pins import (
     HEALME_RACE_SHA256,
     HEALME_SOURCE_SHA256,
 )
+from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
 from tests.install.support.skills import (
     HEALME_EDITED_SKILL_MD,
@@ -33,6 +34,11 @@ from tests.install.support.skills import (
     write_tree,
 )
 from yakiire.core.folderhash import folder_hash
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 ONLY_SHA256 = "d8f095da02396d2259d735dc23590fa2f90388e531869a9d85a67f250cc973f4"

@@ -1,4 +1,14 @@
-"""Every installer test runs in a temp world; the write audit fails the session at teardown."""
+"""The two fixtures of the temp-root harness, bound by every installer test module.
+
+`conftest.py` is a judge file (`tests/contracts/guards_b.JUDGE_FILE_NAMES`) and the guards refuse
+one that is added, so the fixtures are not collected from a folder file. Each
+`tests/install/test_*.py` binds them with the three lines below, and `test_harness_isolation`
+fails a module that does not:
+
+    world = fixtures.world
+    write_audit = fixtures.write_audit
+    pytestmark = pytest.mark.usefixtures("world", "write_audit")
+"""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,7 +19,7 @@ from tests.install.support.audit import WriteAudit
 from tests.install.support.env import TempWorld, apply_world, build_world, verify_world
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TempWorld:
     """Build the temp world, apply it, and assert the process sees nothing else."""
     built = build_world(tmp_path)
@@ -18,7 +28,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TempWorld:
     return built
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def write_audit(tmp_path_factory: pytest.TempPathFactory) -> Iterator[WriteAudit]:
     """The sink FsJail reports to; any write outside the base temp dir fails the session."""
     sink = WriteAudit(root=tmp_path_factory.getbasetemp().resolve())
