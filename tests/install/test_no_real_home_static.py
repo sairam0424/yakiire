@@ -22,6 +22,7 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 INSTALL_ROOT: Final = SRC / "yakiire" / "install"
 FROZEN_MODULES: Final = ("__init__", "errors", "exitmap", "roots", "seam", "capabilities")
 HOME_CALLS: Final = frozenset({"home", "expanduser", "getpwuid", "getpwnam"})
+OS_MODULES: Final = frozenset({"os", "posix", "nt"})
 HOME_MODULES: Final = frozenset({"os", "os.path", "posixpath", "ntpath", "pwd", "pathlib"})
 HOME_VARIABLES: Final = frozenset(
     {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"}
@@ -76,6 +77,21 @@ def is_home_variable(name: str) -> bool:
     )
 
 
+def module_names(tree: ast.Module, modules: frozenset[str]) -> frozenset[str]:
+    """The local names that mean one of `modules`: the module itself and every import alias,
+    so `import os as _os` cannot hide `_os.environ` from a rule written for `os.environ`."""
+    names = set(modules)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Import):
+            continue
+        for alias in node.names:
+            if alias.asname is None and alias.name.split(".")[0] in modules:
+                names.add(alias.name.split(".")[0])
+            elif alias.asname is not None and alias.name in modules:
+                names.add(alias.asname)
+    return frozenset(names)
+
+
 class _Scanner(ast.NodeVisitor):
     def __init__(self, tree: ast.Module) -> None:
         self.findings: list[Finding] = []
@@ -84,6 +100,9 @@ class _Scanner(ast.NodeVisitor):
         self._home_calls: set[str] = set()
         self._environ_names: set[str] = set()
         self._getenv_names: set[str] = set()
+        self._spawn_names: dict[str, str] = {}
+        self._os_names = module_names(tree, OS_MODULES)
+        self._subprocess_names = module_names(tree, frozenset({"subprocess"}))
         self._docstrings = {
             id(node.body[0].value)
             for node in ast.walk(tree)
@@ -93,15 +112,18 @@ class _Scanner(ast.NodeVisitor):
             and isinstance(node.body[0].value, ast.Constant)
         }
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in HOME_MODULES:
-                for alias in node.names:
-                    local = alias.asname or alias.name
-                    if alias.name in HOME_CALLS:
-                        self._home_calls.add(local)
-                    if node.module == "os" and alias.name in ENVIRON_NAMES:
-                        self._environ_names.add(local)
-                    if node.module == "os" and alias.name in GETENV_NAMES:
-                        self._getenv_names.add(local)
+            if not (isinstance(node, ast.ImportFrom) and node.level == 0 and node.module):
+                continue
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if node.module in HOME_MODULES | OS_MODULES and alias.name in HOME_CALLS:
+                    self._home_calls.add(local)
+                if node.module in OS_MODULES and alias.name in ENVIRON_NAMES:
+                    self._environ_names.add(local)
+                if node.module in OS_MODULES and alias.name in GETENV_NAMES:
+                    self._getenv_names.add(local)
+                if node.module == "subprocess" and alias.name in PROCESS_CALLS:
+                    self._spawn_names[local] = alias.name
 
     def _add(self, rule: str, node: ast.AST) -> None:
         function = self._stack[-1] if self._stack else "<module>"
@@ -113,7 +135,7 @@ class _Scanner(ast.NodeVisitor):
             return (
                 node.attr in ENVIRON_NAMES
                 and isinstance(node.value, ast.Name)
-                and node.value.id == "os"
+                and node.value.id in self._os_names
             )
         return isinstance(node, ast.Name) and node.id in self._environ_names
 
@@ -180,7 +202,7 @@ class _Scanner(ast.NodeVisitor):
             isinstance(func, ast.Attribute)
             and name in GETENV_NAMES
             and isinstance(func.value, ast.Name)
-            and func.value.id == "os"
+            and func.value.id in self._os_names
         ) or (isinstance(func, ast.Name) and func.id in self._getenv_names)
         if is_getenv:
             self._env_key(first, node)
@@ -203,11 +225,14 @@ class _Scanner(ast.NodeVisitor):
                 isinstance(keyword.value, ast.Constant) and keyword.value.value is False
             ):
                 self._add("shell", node)
+        if isinstance(func, ast.Name):
+            name = self._spawn_names.get(func.id, name)  # `from subprocess import run as go`
         spawns = (
             isinstance(func, ast.Attribute)
             and isinstance(func.value, ast.Name)
-            and func.value.id == "subprocess"
+            and func.value.id in self._subprocess_names
         ) or name in {"Popen", "check_output", "check_call"}
+        spawns = spawns or (isinstance(func, ast.Name) and func.id in self._spawn_names)
         if spawns and name in PROCESS_CALLS:
             argv = (
                 first
@@ -255,13 +280,14 @@ def imported_roots(tree: ast.Module) -> set[str]:
 
 def os_process_uses(tree: ast.Module) -> set[str]:
     found: set[str] = set()
+    os_names = module_names(tree, OS_MODULES)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            if node.value.id == "os" and (
+            if node.value.id in os_names and (
                 node.attr.startswith(("exec", "spawn")) or node.attr in FORBIDDEN_OS
             ):
                 found.add(f"os.{node.attr}")
-        elif isinstance(node, ast.ImportFrom) and node.module == "os":
+        elif isinstance(node, ast.ImportFrom) and node.module in OS_MODULES:
             found.update(
                 f"os.{a.name}"
                 for a in node.names
@@ -387,6 +413,44 @@ SAMPLES: Final = {
         "import subprocess\ndef f(n):\n    subprocess.Popen(f'ls {n}')\n",
         "argv-string",
     ),
+    # the same rules through a module alias: `import os as _os` must not hide anything
+    "aliased-os-environ-get": (
+        "import os as _os\ndef f():\n    return _os.environ.get('XDG_CONFIG_HOME')\n",
+        "real-home",
+    ),
+    "aliased-os-dynamic-name": (
+        "import os as _os\ndef f(name):\n    return _os.environ.get(name)\n",
+        "real-home",
+    ),
+    "aliased-os-environ-subscript": (
+        "import os as _os\ndef f():\n    return _os.environ['XDG_STATE_HOME']\n",
+        "real-home",
+    ),
+    "aliased-os-environ-whole": (
+        "import os as _os\ndef f():\n    return dict(_os.environ)\n",
+        "real-home",
+    ),
+    "aliased-os-environ-copy": (
+        "import os as _os\ndef f():\n    return _os.environ.copy()\n",
+        "real-home",
+    ),
+    "aliased-os-getenv": (
+        "import os as _os\ndef f():\n    return _os.getenv('CODEX_HOME')\n",
+        "real-home",
+    ),
+    "aliased-os-path-expanduser": (
+        "import os.path as osp\ndef f():\n    return osp.expanduser('x')\n",
+        "real-home",
+    ),
+    "aliased-os-rename": ("import os as _os\ndef f(a, b):\n    _os.rename(a, b)\n", "rename"),
+    "aliased-subprocess-string": (
+        "import subprocess as sp\ndef f():\n    sp.run('ls -l')\n",
+        "argv-string",
+    ),
+    "from-subprocess-alias-string": (
+        "from subprocess import run as go\ndef f():\n    go('ls -l')\n",
+        "argv-string",
+    ),
 }
 CLEAN: Final = (
     "import os\nfrom os import environ\nfrom pathlib import Path\n"
@@ -411,8 +475,22 @@ def test_the_scanner_finds_each_pattern(name: str) -> None:
     assert {finding.rule for finding in scan_source(source)} == {rule}
 
 
+CLEAN_ALIASED: Final = (
+    "import os as _os\nimport subprocess as sp\n"
+    "def f(argv):\n"
+    "    _os.replace('a', 'b')\n"
+    "    sp.run(argv)\n"
+    "    sp.run(['x', '--version'], shell=False)\n"
+    "    return _os.environ.get('PATH'), _os.environ['TMPDIR'], _os.getenv('LANG')\n"
+)
+
+
 def test_the_scanner_leaves_clean_code_alone() -> None:
     assert scan_source(CLEAN) == []
+
+
+def test_the_scanner_leaves_clean_code_behind_a_module_alias_alone() -> None:
+    assert scan_source(CLEAN_ALIASED) == []
 
 
 def test_the_real_home_is_allowed_only_in_default_roots_of_roots_py() -> None:
@@ -427,6 +505,15 @@ def test_the_import_and_os_scans_see_each_spelling() -> None:
     tree = ast.parse("import subprocess\nfrom os import execvpe\nimport os\nos.execv\nos.system\n")
     assert imported_roots(tree) >= {"subprocess", "os"}
     assert os_process_uses(tree) == {"os.execvpe", "os.execv", "os.system"}
+
+
+def test_the_import_and_os_scans_see_a_module_alias() -> None:
+    tree = ast.parse(
+        "import subprocess as sp\nimport os as _os\nimport os.path\n"
+        "_os.execv\n_os.system\n_os.spawnl\n_os.environ\n"
+    )
+    assert imported_roots(tree) >= {"subprocess", "os"}
+    assert os_process_uses(tree) == {"os.execv", "os.system", "os.spawnl"}
 
 
 # --- the rule as stated: no variable that carries the home, and no way round the name check ----
@@ -462,6 +549,41 @@ PLANTS: Final = {
         "exitmap.py",
         "\n\nfrom pathlib import Path\n\n\ndef planted():\n    return Path.home()\n",
     ),
+    "aliased-xdg-read-in-roots": (
+        "roots.py",
+        "\n\nimport os as _os\n\n\ndef planted():\n    return _os.environ.get('XDG_CONFIG_HOME')\n",
+    ),
+    "aliased-dynamic-read-in-seam": (
+        "seam.py",
+        "\n\nimport os as _os\n\n\ndef planted(name):\n    return _os.environ.get(name)\n",
+    ),
+    "aliased-getenv-in-errors": (
+        "errors.py",
+        "\n\nimport os as _os\n\n\ndef planted():\n    return _os.getenv('HOME')\n",
+    ),
+}
+
+PROCESS_PLANTS: Final = {
+    "aliased-system-in-exitmap": (
+        "exitmap.py",
+        "\n\nimport os as _os\n\n\ndef planted():\n    _os.system('true')\n",
+        "os.system",
+    ),
+    "aliased-execvpe-in-exitmap": (
+        "exitmap.py",
+        "\n\nimport os as _os\n\n\ndef planted():\n    _os.execvpe('x', ['x'], {})\n",
+        "os.execvpe",
+    ),
+    "aliased-spawn-in-seam": (
+        "seam.py",
+        "\n\nimport os as _os\n\n\ndef planted():\n    _os.spawnlp(0, 'x', 'x')\n",
+        "os.spawnlp",
+    ),
+    "from-import-alias-in-capabilities": (
+        "capabilities.py",
+        "\n\nfrom os import execvpe as go\n\n\ndef planted():\n    go('x', ['x'], {})\n",
+        "os.execvpe",
+    ),
 }
 
 
@@ -471,6 +593,13 @@ def test_a_read_planted_in_a_real_module_is_found(name: str) -> None:
     source = (INSTALL_ROOT / filename).read_text() + extra
     found = [(f.rule, f.function) for f in outside_default_roots(source, filename)]
     assert found == [("real-home", "planted")]
+
+
+@pytest.mark.parametrize("name", sorted(PROCESS_PLANTS))
+def test_a_process_call_planted_in_a_frozen_module_is_found(name: str) -> None:
+    filename, extra, expected = PROCESS_PLANTS[name]
+    source = (INSTALL_ROOT / filename).read_text() + extra
+    assert os_process_uses(ast.parse(source)) == {expected}
 
 
 def test_a_second_read_inside_default_roots_is_counted_and_so_refused() -> None:

@@ -11,7 +11,7 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -170,6 +170,95 @@ def real_problems() -> list[str]:
     return problems(MANIFESTS, deferred.DEFERRED, deferred.REQUIRES_CLAUDE, scan_tests())
 
 
+# --- the 18 known unknowns of the spec table (K-S03-1 .. 18) ------------------------------------
+
+K_NUMBERS: Final = tuple(range(1, 19))
+K_RE: Final = re.compile(r"^K-S03-(\d{1,2})$")
+K_TEST_RE: Final = re.compile(r"^test_k_s03_(\d{2})_")
+
+
+@dataclass(frozen=True, slots=True)
+class KTable:
+    owned: Mapping[str, int]  # K item -> the S03 step whose test answers it
+    pending: frozenset[str]
+    open_items: Mapping[str, str]  # K item -> why wave 2 leaves it open
+    owner_items: Mapping[str, str]  # K item -> what the owner decides
+    requires_claude: frozenset[str]
+
+
+def k_prefix(item: str) -> str | None:
+    match = K_RE.match(item)
+    return None if match is None else f"test_k_s03_{int(match.group(1)):02d}_"
+
+
+def k_problems(
+    table: KTable, tests: Sequence[FoundTest], numbers: Sequence[int] = K_NUMBERS
+) -> list[str]:
+    """Every way the K-S03 tracking is wrong, as short sentences (empty when it is right)."""
+    found: list[str] = []
+    tracked = [*table.owned, *table.open_items, *table.owner_items]
+    counts = Counter(tracked)
+    found += [f"{item} is tracked {n} times" for item, n in sorted(counts.items()) if n > 1]
+    found += [
+        f"{item} is not a K-S03 item in range"
+        for item in sorted(counts)
+        if (match := K_RE.match(item)) is None or int(match.group(1)) not in numbers
+    ]
+    covered = {int(m.group(1)) for item in counts if (m := K_RE.match(item))}
+    found += [f"K-S03-{n} is not tracked" for n in numbers if n not in covered]
+    found += [
+        f"{item}: step {step} is not an S03 step"
+        for item, step in table.owned.items()
+        if step not in STEPS
+    ]
+    found += [
+        f"pending {i} is not an owned K item" for i in sorted(table.pending - set(table.owned))
+    ]
+    for kind, reasons in (("open", table.open_items), ("owner", table.owner_items)):
+        found += [
+            f"{kind} item {i} has no reason"
+            for i, why in sorted(reasons.items())
+            if not why.strip()
+        ]
+    found += [
+        f"requires_claude {i} is not an owned K item"
+        for i in sorted(table.requires_claude - set(table.owned))
+    ]
+    for item in sorted(counts):
+        prefix = k_prefix(item)
+        if prefix is None:
+            continue
+        matching = [test for test in tests if test.name.startswith(prefix)]
+        if item not in table.owned and matching:
+            found.append(f"{item} is an open or owner item but has test {matching[0].name}")
+        if item in table.owned and item in table.pending and matching:
+            found.append(f"{item} is pending but has test {matching[0].name} (stale entry)")
+        if item in table.owned and item not in table.pending and not matching:
+            found.append(f"{item} landed but no test starts with {prefix}")
+        if item in table.requires_claude:
+            found += [
+                f"{t.name} needs the {CLAUDE_MARKER} marker"
+                for t in matching
+                if CLAUDE_MARKER not in t.markers
+            ]
+    prefixes = tuple(p for item in table.owned if (p := k_prefix(item)) is not None)
+    found += [
+        f"{t.name} belongs to no owned K item"
+        for t in tests
+        if K_TEST_RE.match(t.name) and not t.name.startswith(prefixes)
+    ]
+    return found
+
+
+K_TABLE: Final = KTable(
+    write.K_OWNED,
+    write.K_PENDING,
+    deferred.K_OPEN,
+    deferred.K_OWNER,
+    deferred.K_REQUIRES_CLAUDE,
+)
+
+
 def test_the_inventory_is_consistent_with_the_tests_on_disk() -> None:
     assert real_problems() == []
 
@@ -221,6 +310,32 @@ def test_the_seam_parts_are_the_ones_with_tests_and_nothing_else_is_both_pending
     for manifest in MANIFESTS.values():
         for part in manifest.pending:
             assert not any(name.startswith(prefix_for(part)) for name in tested), part
+
+
+def test_the_k_s03_tracking_is_consistent_with_the_tests_on_disk() -> None:
+    assert k_problems(K_TABLE, scan_tests()) == []
+
+
+def test_the_18_k_s03_items_are_each_tracked_exactly_once() -> None:
+    every = [*write.K_OWNED, *deferred.K_OPEN, *deferred.K_OWNER]
+    assert len(every) == len(set(every))
+    assert set(every) == {f"K-S03-{n}" for n in K_NUMBERS}
+
+
+def test_the_real_claude_probes_are_k_s03_1_and_2_owned_with_at_s03_21() -> None:
+    assert {"K-S03-1", "K-S03-2"} == deferred.K_REQUIRES_CLAUDE
+    assert write.K_OWNED["K-S03-1"] == write.K_OWNED["K-S03-2"] == write.OWNED["21"]
+    assert write.OWNED["21"] == 11
+    assert "21" in deferred.REQUIRES_CLAUDE
+
+
+def test_the_swap_seam_item_k_s03_11_belongs_to_step_7() -> None:
+    assert write.K_OWNED["K-S03-11"] == 7
+
+
+def test_at_the_seam_every_k_test_is_still_pending() -> None:
+    assert frozenset(write.K_OWNED) == write.K_PENDING
+    assert not [t for t in scan_tests() if K_TEST_RE.match(t.name)]
 
 
 # --- the checker on small worlds (so a blind checker cannot pass) ------------------------------
@@ -300,4 +415,86 @@ CASES: Final[dict[str, tuple[Callable[[], list[str]], str]]] = {
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_checker_reports_each_kind_of_mistake(name: str) -> None:
     run, expected = CASES[name]
+    assert any(expected in line for line in run())
+
+
+KBASE: Final = KTable(
+    owned={"K-S03-1": 11, "K-S03-2": 7},
+    pending=frozenset({"K-S03-2"}),
+    open_items={"K-S03-3": "needs a Cursor run"},
+    owner_items={},
+    requires_claude=frozenset({"K-S03-1"}),
+)
+K_LANDED: Final = FoundTest("test_k_s03_01_probe", frozenset({CLAUDE_MARKER}))
+
+
+def kcheck(
+    table: KTable = KBASE,
+    tests: Sequence[FoundTest] = (K_LANDED,),
+    numbers: Sequence[int] = (1, 2, 3),
+) -> list[str]:
+    return k_problems(table, tests, numbers)
+
+
+def test_the_base_k_world_is_clean() -> None:
+    assert kcheck() == []
+
+
+K_CASES: Final[dict[str, tuple[Callable[[], list[str]], str]]] = {
+    "not tracked": (lambda: kcheck(numbers=(1, 2, 3, 4)), "K-S03-4 is not tracked"),
+    "tracked twice": (
+        lambda: kcheck(replace(KBASE, open_items={"K-S03-1": "x", "K-S03-3": "y"})),
+        "K-S03-1 is tracked 2 times",
+    ),
+    "out of range": (
+        lambda: kcheck(replace(KBASE, owner_items={"K-S03-9": "owner"})),
+        "K-S03-9 is not a K-S03 item in range",
+    ),
+    "malformed id": (
+        lambda: kcheck(replace(KBASE, owner_items={"K-S03-x": "owner"})),
+        "K-S03-x is not a K-S03 item in range",
+    ),
+    "bad step": (
+        lambda: kcheck(replace(KBASE, owned={"K-S03-1": 99, "K-S03-2": 7})),
+        "step 99 is not an S03 step",
+    ),
+    "pending not owned": (
+        lambda: kcheck(replace(KBASE, pending=frozenset({"K-S03-2", "K-S03-3"}))),
+        "pending K-S03-3 is not an owned K item",
+    ),
+    "open without reason": (
+        lambda: kcheck(replace(KBASE, open_items={"K-S03-3": " "})),
+        "open item K-S03-3 has no reason",
+    ),
+    "owner without reason": (
+        lambda: kcheck(replace(KBASE, open_items={}, owner_items={"K-S03-3": ""})),
+        "owner item K-S03-3 has no reason",
+    ),
+    "claude not owned": (
+        lambda: kcheck(replace(KBASE, requires_claude=frozenset({"K-S03-1", "K-S03-3"}))),
+        "requires_claude K-S03-3 is not an owned K item",
+    ),
+    "stale pending": (
+        lambda: kcheck(tests=(K_LANDED, FoundTest("test_k_s03_02_x", frozenset()))),
+        "stale entry",
+    ),
+    "landed without test": (lambda: kcheck(tests=()), "K-S03-1 landed but no test starts with"),
+    "claude without marker": (
+        lambda: kcheck(tests=(FoundTest("test_k_s03_01_probe", frozenset()),)),
+        "needs the requires_claude marker",
+    ),
+    "open item with a test": (
+        lambda: kcheck(tests=(K_LANDED, FoundTest("test_k_s03_03_x", frozenset()))),
+        "is an open or owner item but has test",
+    ),
+    "orphan test": (
+        lambda: kcheck(tests=(K_LANDED, FoundTest("test_k_s03_07_x", frozenset()))),
+        "belongs to no owned K item",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(K_CASES))
+def test_the_k_checker_reports_each_kind_of_mistake(name: str) -> None:
+    run, expected = K_CASES[name]
     assert any(expected in line for line in run())
