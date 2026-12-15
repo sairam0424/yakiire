@@ -1,0 +1,286 @@
+"""The acceptance inventory: data-driven, green at the seam tag.
+
+Each lane module under `acceptance/` exports OWNED (AT part -> owning S03 plan step) and PENDING
+(parts whose step has not landed); `deferred.py` exports DEFERRED (part -> reason) and
+REQUIRES_CLAUDE. A part is `NN` or `NN/qualifier` for AT-S03-NN; its tests are named
+`test_at_s03_NN_...` or `test_at_s03_NN_<qualifier>_...`. The tests are found by reading the
+source (not by the session), so running this file alone gives the same answer.
+"""
+
+import ast
+import re
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from tests.install.acceptance import adapters, deferred, pure, sync, write
+
+TESTS_ROOT: Final = Path(__file__).resolve().parent
+AT_NUMBERS: Final = tuple(range(1, 35))
+STEPS: Final = tuple(range(1, 22))
+PART_RE: Final = re.compile(r"^(\d{2})(?:/([A-Za-z0-9-]+))?$")
+TEST_RE: Final = re.compile(r"^test_at_s03_(\d{2})_")
+CLAUDE_MARKER: Final = "requires_claude"
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    owned: Mapping[str, int]
+    pending: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class FoundTest:
+    name: str
+    markers: frozenset[str]
+
+
+MANIFESTS: Final = {
+    "write": Manifest(write.OWNED, write.PENDING),
+    "pure": Manifest(pure.OWNED, pure.PENDING),
+    "adapters": Manifest(adapters.OWNED, adapters.PENDING),
+    "sync": Manifest(sync.OWNED, sync.PENDING),
+}
+
+
+def prefix_for(part: str) -> str:
+    match = PART_RE.match(part)
+    assert match, f"{part!r} is not an AT part"
+    number, qualifier = match.groups()
+    if qualifier is None:
+        return f"test_at_s03_{number}_"
+    return f"test_at_s03_{number}_{re.sub('[^a-z0-9]+', '_', qualifier.lower())}_"
+
+
+def _marker_names(nodes: Sequence[ast.expr]) -> set[str]:
+    names: set[str] = set()
+    for node in nodes:
+        target = node.func if isinstance(node, ast.Call) else node
+        if (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Attribute)
+            and target.value.attr == "mark"
+        ):
+            names.add(target.attr)
+    return names
+
+
+def scan_source(source: str) -> tuple[FoundTest, ...]:
+    """The test functions of one module and the marker names each carries."""
+    tree = ast.parse(source)
+    module_markers: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "pytestmark" for t in statement.targets
+        ):
+            value = statement.value
+            module_markers |= _marker_names(value.elts if isinstance(value, ast.List) else [value])
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith(
+            "test"
+        ):
+            markers = module_markers | _marker_names(node.decorator_list)
+            found.append(FoundTest(node.name, frozenset(markers)))
+    return tuple(found)
+
+
+def scan_tests(root: Path = TESTS_ROOT) -> tuple[FoundTest, ...]:
+    found: list[FoundTest] = []
+    for path in sorted(root.rglob("test_*.py")):
+        found.extend(scan_source(path.read_text()))
+    return tuple(found)
+
+
+def problems(
+    manifests: Mapping[str, Manifest],
+    deferred_parts: Mapping[str, str],
+    requires_claude: frozenset[str],
+    tests: Sequence[FoundTest],
+    at_numbers: Sequence[int] = AT_NUMBERS,
+) -> list[str]:
+    """Every way the inventory is wrong, as short sentences (empty when it is right)."""
+    found: list[str] = []
+    if not tests:
+        found.append("no test was collected")
+    counts = Counter(part for m in manifests.values() for part in m.owned)
+    owned = set(counts)
+    found += [f"part {part} is owned {n} times" for part, n in sorted(counts.items()) if n > 1]
+    for part in sorted(owned):
+        match = PART_RE.match(part)
+        if match is None or int(match.group(1)) not in at_numbers:
+            found.append(f"part {part} is not a part of an AT in range")
+    covered = {int(m.group(1)) for part in owned if (m := PART_RE.match(part))}
+    found += [f"AT-S03-{n:02d} has no owned part" for n in at_numbers if n not in covered]
+    for lane, manifest in manifests.items():
+        found += [
+            f"{lane}: step {s} of {p} is not an S03 step"
+            for p, s in manifest.owned.items()
+            if s not in STEPS
+        ]
+        found += [
+            f"{lane}: pending {p} is not owned there"
+            for p in sorted(manifest.pending - set(manifest.owned))
+        ]
+    pending = {part for m in manifests.values() for part in m.pending}
+    found += [f"deferred {p} is not owned" for p in sorted(set(deferred_parts) - owned)]
+    found += [f"{p} is both pending and deferred" for p in sorted(pending & set(deferred_parts))]
+    found += [
+        f"deferred {p} has no reason"
+        for p, why in sorted(deferred_parts.items())
+        if not why.strip()
+    ]
+    found += [f"requires_claude {p} is not owned" for p in sorted(requires_claude - owned)]
+    names = [test.name for test in tests]
+    for part in sorted(owned):
+        prefix = prefix_for(part)
+        matching = [test for test in tests if test.name.startswith(prefix)]
+        if part in pending and matching:
+            found.append(f"part {part} is pending but has test {matching[0].name} (stale entry)")
+        if part in deferred_parts and matching:
+            found.append(f"part {part} is deferred but has test {matching[0].name}")
+        if part not in pending and part not in deferred_parts and not matching:
+            found.append(f"part {part} landed but no test starts with {prefix}")
+        if part in requires_claude:
+            found += [
+                f"{t.name} needs the {CLAUDE_MARKER} marker"
+                for t in matching
+                if CLAUDE_MARKER not in t.markers
+            ]
+    prefixes = tuple(prefix_for(part) for part in owned)
+    found += [
+        f"{n} belongs to no owned part"
+        for n in names
+        if TEST_RE.match(n) and not n.startswith(prefixes)
+    ]
+    return found
+
+
+def real_problems() -> list[str]:
+    return problems(MANIFESTS, deferred.DEFERRED, deferred.REQUIRES_CLAUDE, scan_tests())
+
+
+def test_the_inventory_is_consistent_with_the_tests_on_disk() -> None:
+    assert real_problems() == []
+
+
+def test_the_session_collected_something(request: pytest.FixtureRequest) -> None:
+    assert request.session.testscollected > 0
+    assert len(scan_tests()) >= 50
+
+
+def at_number(part: str) -> int:
+    match = PART_RE.match(part)
+    assert match is not None
+    return int(match.group(1))
+
+
+def test_the_owned_parts_cover_at_s03_01_to_34_exactly_once() -> None:
+    every = [part for manifest in MANIFESTS.values() for part in manifest.owned]
+    assert len(every) == len(set(every))
+    assert {at_number(part) for part in every} == set(AT_NUMBERS)
+
+
+def test_every_deferred_part_has_a_reason_and_an_owner() -> None:
+    owned = {part for manifest in MANIFESTS.values() for part in manifest.owned}
+    assert set(deferred.DEFERRED) <= owned
+    assert all(reason.strip() for reason in deferred.DEFERRED.values())
+    assert set(deferred.DEFERRED) == {
+        "14/BAN-10",
+        "19/in-memory-server",
+        "20/real-socket",
+        "26/wire-header",
+    }
+
+
+def test_the_seam_parts_are_the_ones_with_tests_and_nothing_else_is_both_pending_and_tested() -> (
+    None
+):
+    tested = {t.name for t in scan_tests() if TEST_RE.match(t.name)}
+    for manifest in MANIFESTS.values():
+        for part in manifest.pending:
+            assert not any(name.startswith(prefix_for(part)) for name in tested), part
+
+
+# --- the checker on small worlds (so a blind checker cannot pass) ------------------------------
+
+SEAM = FoundTest("test_at_s03_01_a", frozenset())
+BASE = {"a": Manifest({"01": 1, "02/x": 2}, frozenset({"02/x"}))}
+
+
+def check(
+    manifests: Mapping[str, Manifest] = BASE,
+    deferred_parts: Mapping[str, str] | None = None,
+    requires_claude: frozenset[str] = frozenset(),
+    tests: Sequence[FoundTest] = (SEAM,),
+    at_numbers: Sequence[int] = (1, 2),
+) -> list[str]:
+    return problems(manifests, deferred_parts or {}, requires_claude, tests, at_numbers)
+
+
+def test_the_base_world_is_clean() -> None:
+    assert check() == []
+
+
+CASES: Final[dict[str, tuple[Callable[[], list[str]], str]]] = {
+    "zero collected": (lambda: check(tests=()), "no test was collected"),
+    "owned twice": (
+        lambda: check(manifests={**BASE, "b": Manifest({"01": 3}, frozenset())}),
+        "01 is owned 2 times",
+    ),
+    "missing at": (lambda: check(at_numbers=(1, 2, 3)), "AT-S03-03 has no owned part"),
+    "stale pending": (
+        lambda: check(tests=(SEAM, FoundTest("test_at_s03_02_x_foo", frozenset()))),
+        "stale entry",
+    ),
+    "landed without test": (
+        lambda: check(tests=(FoundTest("test_other", frozenset()),)),
+        "landed but no test",
+    ),
+    "pending not owned": (
+        lambda: check(manifests={"a": Manifest({"01": 1, "02/x": 2}, frozenset({"02/x", "09"}))}),
+        "pending 09 is not owned there",
+    ),
+    "deferred with test": (lambda: check(deferred_parts={"01": "later"}), "deferred but has test"),
+    "deferred without reason": (lambda: check(deferred_parts={"02/x": " "}), "has no reason"),
+    "pending and deferred": (
+        lambda: check(deferred_parts={"02/x": "later"}),
+        "both pending and deferred",
+    ),
+    "deferred not owned": (
+        lambda: check(deferred_parts={"09": "later"}),
+        "deferred 09 is not owned",
+    ),
+    "claude without marker": (
+        lambda: check(requires_claude=frozenset({"01"})),
+        "needs the requires_claude marker",
+    ),
+    "claude not owned": (
+        lambda: check(requires_claude=frozenset({"09"})),
+        "requires_claude 09 is not owned",
+    ),
+    "orphan test": (
+        lambda: check(tests=(SEAM, FoundTest("test_at_s03_05_zzz", frozenset()))),
+        "belongs to no owned part",
+    ),
+    "bad step": (
+        lambda: check(manifests={"a": Manifest({"01": 99, "02/x": 2}, frozenset({"02/x"}))}),
+        "not an S03 step",
+    ),
+    "part out of range": (
+        lambda: check(
+            manifests={"a": Manifest({"01": 1, "02/x": 2, "77": 3}, frozenset({"02/x", "77"}))}
+        ),
+        "not a part of an AT in range",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_the_checker_reports_each_kind_of_mistake(name: str) -> None:
+    run, expected = CASES[name]
+    assert any(expected in line for line in run())
