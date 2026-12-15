@@ -11,6 +11,7 @@ from typing import Final
 import pytest
 
 from tests.install.support import fixtures
+from tests.install.support.env import ISOLATED_VARIABLES
 from tests.support.paths import SRC
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
@@ -21,8 +22,15 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 INSTALL_ROOT: Final = SRC / "yakiire" / "install"
 FROZEN_MODULES: Final = ("__init__", "errors", "exitmap", "roots", "seam", "capabilities")
 HOME_CALLS: Final = frozenset({"home", "expanduser", "getpwuid", "getpwnam"})
-HOME_VARIABLES: Final = frozenset({"HOME", "USERPROFILE"})
-ENV_READERS: Final = frozenset({"get", "getenv", "pop"})
+HOME_MODULES: Final = frozenset({"os", "os.path", "posixpath", "ntpath", "pwd", "pathlib"})
+HOME_VARIABLES: Final = frozenset(
+    {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"}
+)
+HOME_VARIABLE_PREFIXES: Final = ("XDG_",)
+HOME_VARIABLE_SUFFIXES: Final = ("_HOME", "_DIR")
+ENV_READERS: Final = frozenset({"get", "getenv", "pop", "setdefault"})
+ENVIRON_NAMES: Final = frozenset({"environ", "environb"})
+GETENV_NAMES: Final = frozenset({"getenv", "getenvb"})
 RENAMES: Final = frozenset({"rename", "renames"})
 PROCESS_CALLS: Final = frozenset({"Popen", "run", "call", "check_call", "check_output"})
 ARGV_STRING_NODES: Final = (ast.Constant, ast.JoinedStr, ast.BinOp)
@@ -59,10 +67,23 @@ class Finding:
     line: int
 
 
+def is_home_variable(name: str) -> bool:
+    """A variable that can carry the real home or a config dir below it."""
+    return (
+        name in HOME_VARIABLES
+        or name.startswith(HOME_VARIABLE_PREFIXES)
+        or name.endswith(HOME_VARIABLE_SUFFIXES)
+    )
+
+
 class _Scanner(ast.NodeVisitor):
     def __init__(self, tree: ast.Module) -> None:
         self.findings: list[Finding] = []
         self._stack: list[str] = []
+        self._keyed: set[int] = set()
+        self._home_calls: set[str] = set()
+        self._environ_names: set[str] = set()
+        self._getenv_names: set[str] = set()
         self._docstrings = {
             id(node.body[0].value)
             for node in ast.walk(tree)
@@ -71,10 +92,36 @@ class _Scanner(ast.NodeVisitor):
             and isinstance(node.body[0], ast.Expr)
             and isinstance(node.body[0].value, ast.Constant)
         }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in HOME_MODULES:
+                for alias in node.names:
+                    local = alias.asname or alias.name
+                    if alias.name in HOME_CALLS:
+                        self._home_calls.add(local)
+                    if node.module == "os" and alias.name in ENVIRON_NAMES:
+                        self._environ_names.add(local)
+                    if node.module == "os" and alias.name in GETENV_NAMES:
+                        self._getenv_names.add(local)
 
     def _add(self, rule: str, node: ast.AST) -> None:
         function = self._stack[-1] if self._stack else "<module>"
         self.findings.append(Finding(rule, function, getattr(node, "lineno", 0)))
+
+    def _is_environ(self, node: ast.AST) -> bool:
+        """`os.environ` (or `os.environb`), or a name bound by `from os import environ`."""
+        if isinstance(node, ast.Attribute):
+            return (
+                node.attr in ENVIRON_NAMES
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "os"
+            )
+        return isinstance(node, ast.Name) and node.id in self._environ_names
+
+    def _env_key(self, key: ast.expr | None, node: ast.AST) -> None:
+        """An environment read must name a constant variable that is not a home variable."""
+        is_constant = isinstance(key, ast.Constant) and isinstance(key.value, str)
+        if not is_constant or is_home_variable(str(getattr(key, "value", ""))):
+            self._add("real-home", node)
 
     def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._stack.append(node.name)
@@ -87,10 +134,21 @@ class _Scanner(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr in RENAMES:
             self._add("rename", node)
+        if self._is_environ(node) and id(node) not in self._keyed:
+            self._add("real-home", node)  # the whole environment is read
         self.generic_visit(node)
 
+    def visit_Name(self, node: ast.Name) -> None:
+        whole = self._is_environ(node) and isinstance(node.ctx, ast.Load)
+        if whole and id(node) not in self._keyed:
+            self._add("real-home", node)  # the whole environment is read
+
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if isinstance(node.slice, ast.Constant) and node.slice.value in HOME_VARIABLES:
+        key = node.slice
+        if self._is_environ(node.value):
+            self._keyed.add(id(node.value))
+            self._env_key(key, node)
+        elif isinstance(key, ast.Constant) and key.value in HOME_VARIABLES:
             self._add("real-home", node)
         self.generic_visit(node)
 
@@ -100,18 +158,46 @@ class _Scanner(ast.NodeVisitor):
         if is_tilde and id(node) not in self._docstrings:
             self._add("real-home", node)
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def _is_home_call(self, node: ast.Call, name: str) -> bool:
         func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-        if name in HOME_CALLS and isinstance(func, ast.Attribute):
-            self._add("real-home", node)
-        first = node.args[0] if node.args else None
-        if (
+        if isinstance(func, ast.Attribute):
+            return name in HOME_CALLS
+        if isinstance(func, ast.Name) and func.id in self._home_calls:
+            return True
+        second = node.args[1] if len(node.args) > 1 else None
+        return name == "getattr" and isinstance(second, ast.Constant) and second.value in HOME_CALLS
+
+    def _scan_env_read(self, node: ast.Call, name: str, first: ast.expr | None) -> None:
+        func = node.func
+        if isinstance(func, ast.Attribute) and self._is_environ(func.value):
+            self._keyed.add(id(func.value))
+            if name in ENV_READERS:
+                self._env_key(first, node)
+            else:
+                self._add("real-home", node)  # copy, items, keys, values, update ...
+            return
+        is_getenv = (
+            isinstance(func, ast.Attribute)
+            and name in GETENV_NAMES
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "os"
+        ) or (isinstance(func, ast.Name) and func.id in self._getenv_names)
+        if is_getenv:
+            self._env_key(first, node)
+        elif (
             name in ENV_READERS
             and isinstance(first, ast.Constant)
             and first.value in HOME_VARIABLES
         ):
             self._add("real-home", node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        first = node.args[0] if node.args else None
+        if self._is_home_call(node, name):
+            self._add("real-home", node)
+        self._scan_env_read(node, name, first)
         for keyword in node.keywords:
             if keyword.arg == "shell" and not (
                 isinstance(keyword.value, ast.Constant) and keyword.value.value is False
@@ -233,6 +319,62 @@ SAMPLES: Final = {
     "environ-get": ("import os\ndef f():\n    return os.environ.get('HOME', '')\n", "real-home"),
     "getpwuid": ("import pwd\ndef f():\n    return pwd.getpwuid(0)\n", "real-home"),
     "tilde-literal": ("def f():\n    return '~/.agents/skills'\n", "real-home"),
+    "xdg-environ-get": (
+        "import os\ndef f():\n    return os.environ.get('XDG_CONFIG_HOME')\n",
+        "real-home",
+    ),
+    "xdg-getenv": ("import os\ndef f():\n    return os.getenv('XDG_DATA_HOME', '')\n", "real-home"),
+    "xdg-subscript": (
+        "import os\ndef f():\n    return os.environ['XDG_STATE_HOME']\n",
+        "real-home",
+    ),
+    "config-dir": (
+        "import os\ndef f():\n    return os.environ.get('CLAUDE_CONFIG_DIR')\n",
+        "real-home",
+    ),
+    "agent-home": ("import os\ndef f():\n    return os.environ.get('CODEX_HOME')\n", "real-home"),
+    "home-drive": ("import os\ndef f():\n    return os.environ.get('HOMEDRIVE')\n", "real-home"),
+    "dynamic-name": ("import os\ndef f(name):\n    return os.environ.get(name)\n", "real-home"),
+    "dynamic-subscript": ("import os\ndef f(name):\n    return os.environ[name]\n", "real-home"),
+    "environ-copy": ("import os\ndef f():\n    return os.environ.copy()\n", "real-home"),
+    "environ-items": (
+        "import os\ndef f():\n    return list(os.environ.items())\n",
+        "real-home",
+    ),
+    "environ-dict": ("import os\ndef f():\n    return dict(os.environ)\n", "real-home"),
+    "environ-iteration": (
+        "import os\ndef f():\n    return [name for name in os.environ]\n",
+        "real-home",
+    ),
+    "from-environ-get": (
+        "from os import environ\ndef f():\n    return environ.get('XDG_CACHE_HOME')\n",
+        "real-home",
+    ),
+    "from-environ-whole": (
+        "from os import environ\ndef f():\n    return dict(environ)\n",
+        "real-home",
+    ),
+    "from-getenv": (
+        "from os import getenv\ndef f():\n    return getenv('XDG_CONFIG_HOME')\n",
+        "real-home",
+    ),
+    "from-expanduser": (
+        "from os.path import expanduser\ndef f():\n    return expanduser('x')\n",
+        "real-home",
+    ),
+    "aliased-expanduser": (
+        "from os.path import expanduser as eu\ndef f():\n    return eu('x')\n",
+        "real-home",
+    ),
+    "from-getpwuid": ("from pwd import getpwuid\ndef f():\n    return getpwuid(0)\n", "real-home"),
+    "getattr-expanduser": (
+        "import os\ndef f():\n    return getattr(os.path, 'expanduser')('x')\n",
+        "real-home",
+    ),
+    "path-method": (
+        "from pathlib import Path\ndef f(p):\n    return Path(p).expanduser()\n",
+        "real-home",
+    ),
     "os-rename": ("import os\ndef f(a, b):\n    os.rename(a, b)\n", "rename"),
     "path-rename": ("def f(p, q):\n    p.rename(q)\n", "rename"),
     "shell-true": ("import subprocess\ndef f():\n    subprocess.run(['x'], shell=True)\n", "shell"),
@@ -247,11 +389,15 @@ SAMPLES: Final = {
     ),
 }
 CLEAN: Final = (
-    "import os\nfrom pathlib import Path\n"
-    "def f(roots, argv):\n"
+    "import os\nfrom os import environ\nfrom pathlib import Path\n"
+    "def home(roots):\n    return roots.home\n"
+    "def f(roots, argv, env):\n"
     "    '''doc with ~/x in it'''\n"
     "    os.replace('a', 'b')\n"
-    "    return Path('/x'), os.environ.get('PATH'), argv\n"
+    "    home(roots)\n"
+    "    env.get('PATH')\n"
+    "    environ.get('LANG')\n"
+    "    return Path('/x'), os.environ.get('PATH'), os.environ['TMPDIR'], argv\n"
     "def g(argv):\n"
     "    import subprocess\n"
     "    subprocess.run(['x', '--version'], shell=False)\n"
@@ -281,3 +427,58 @@ def test_the_import_and_os_scans_see_each_spelling() -> None:
     tree = ast.parse("import subprocess\nfrom os import execvpe\nimport os\nos.execv\nos.system\n")
     assert imported_roots(tree) >= {"subprocess", "os"}
     assert os_process_uses(tree) == {"os.execvpe", "os.execv", "os.system"}
+
+
+# --- the rule as stated: no variable that carries the home, and no way round the name check ----
+
+
+def test_every_variable_the_harness_isolates_counts_as_a_home_variable() -> None:
+    for name in ISOLATED_VARIABLES:
+        assert is_home_variable(name), name
+        source = f"import os\ndef f():\n    return os.environ.get({name!r})\n"
+        assert [finding.rule for finding in scan_source(source)] == ["real-home"], name
+
+
+def test_variables_that_do_not_carry_the_home_are_not_home_variables() -> None:
+    for name in ("PATH", "LANG", "TMPDIR", "SHELL", "PYTHONPATH", "GIT_TERMINAL_PROMPT"):
+        assert not is_home_variable(name), name
+
+
+PLANTS: Final = {
+    "xdg-read-in-roots": (
+        "roots.py",
+        "\n\ndef planted():\n    return os.environ.get('XDG_CONFIG_HOME')\n",
+    ),
+    "environ-copy-in-roots": ("roots.py", "\n\ndef planted():\n    return os.environ.copy()\n"),
+    "bare-expanduser-in-seam": (
+        "seam.py",
+        "\n\nfrom os.path import expanduser\n\n\ndef planted():\n    return expanduser('x')\n",
+    ),
+    "aliased-getenv-in-capabilities": (
+        "capabilities.py",
+        "\n\nfrom os import getenv as read\n\n\ndef planted():\n    return read('CODEX_HOME')\n",
+    ),
+    "path-home-in-exitmap": (
+        "exitmap.py",
+        "\n\nfrom pathlib import Path\n\n\ndef planted():\n    return Path.home()\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PLANTS))
+def test_a_read_planted_in_a_real_module_is_found(name: str) -> None:
+    filename, extra = PLANTS[name]
+    source = (INSTALL_ROOT / filename).read_text() + extra
+    found = [(f.rule, f.function) for f in outside_default_roots(source, filename)]
+    assert found == [("real-home", "planted")]
+
+
+def test_a_second_read_inside_default_roots_is_counted_and_so_refused() -> None:
+    source = (INSTALL_ROOT / "roots.py").read_text()
+    planted = source.replace(
+        "Roots(home=Path.home(), project=project)",
+        "Roots(home=Path.home() / os.environ.get('XDG_CONFIG_HOME', ''), project=project)",
+    )
+    assert planted != source
+    reads = [f.function for f in scan_source(planted) if f.rule == "real-home"]
+    assert reads == ["default_roots", "default_roots"]
