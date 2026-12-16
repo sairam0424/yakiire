@@ -71,6 +71,15 @@ the owner approves then. Emptying them by hand is no step that works: it edits t
 no list, which these guards blame, and tests assert that the lists are not empty. The derivation
 tests do not change when wave B1 lands either, because an existing file is a file of the wave-A
 commit (`WAVE_A_COMMIT` in `test_owner_approved_edits.py`), not a file of the diff base.
+
+Wave 2 (judge change J1). Wave B1 is on `main`, so the B1 rows excuse nothing of the wave-2 diff.
+The owner replaced them in one judge step (decisions OD8 for the premise edits of existing tests
+and sources and OD9 for the five judge files; both ids are proposals until the owner issues the
+numbers) by the rows that wave 2 needs, which `test_owner_approved_edits.py` derives from
+RED-SET.md, the plan (`PLAN-W2.json`, `existingTestsAffected`, `ownedPaths` and its `j1` key) and
+its pins. The two files that hold the lists are now judge rows themselves, and `LATE_TEST_EDITS`
+is unchanged. A row that waits for a held decision is not in the lists until the owner answers it.
+
 """
 
 import re
@@ -96,60 +105,59 @@ NEVER_ALLOWED_FILES: Final = frozenset(
     }
 )
 
-_LANE_X: Final = "OD1: edited by lane X-scanner (plan ownedPaths)"
-_JUDGE: Final = "OD7: the judge change approved by the owner"
-
+# BEGIN ROWS
+# Written from the derivation of test_owner_approved_edits.py (RED-SET.md, PLAN-W2.json and its `j1`
+# key, in the planning folder) and approved by the owner as a whole in judge change J1; the pins of
+# that file hold their row counts and digests. The ids are PROPOSALS: the owner issues the numbers.
 TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType(
     {
-        "tests/contracts/test_docs_claims.py": "OD1: RED-SET.md; plan step 12",
-        "tests/contracts/test_docs_examples.py": "OD1: RED-SET.md; plan step 12",
-        "tests/contracts/test_docs_gap_exec_reads.py": "OD1: RED-SET.md",
-        "tests/contracts/test_docs_gap_scan_blind.py": "OD1: RED-SET.md",
-        "tests/contracts/test_docs_gap_scan_names.py": "OD1: RED-SET.md; plan step 19",
-        "tests/contracts/test_docs_ledger.py": "OD1: RED-SET.md",
-        "tests/contracts/test_docs_ledger_helpers.py": "OD1: RED-SET.md; plan step 12",
-        "tests/contracts/test_docs_ledger_numbers_changelog.py": "OD1: RED-SET.md",
-        "tests/contracts/test_docs_ledger_numbers_readme.py": "OD1: RED-SET.md; plan step 15",
-        "tests/contracts/test_docs_ledger_numbers_security.py": "OD1: RED-SET.md; plan step 19",
-        "tests/contracts/test_docs_ledger_tokens_changelog.py": "OD1: RED-SET.md; plan step 12",
-        "tests/contracts/test_docs_ledger_tokens_readme_more.py": "OD1: RED-SET.md; plan step 12",
-        "tests/contracts/test_docs_ledger_tokens_security.py": "OD1: RED-SET.md",
-        "tests/contracts/test_ic_02_namespaces.py": "OD1: RED-SET.md; plan step 15",
-        "tests/contracts/test_ic_03_registry_counts.py": "OD1: RED-SET.md; plan step 15",
-        "tests/contracts/test_ratio_tripwire.py": "OD1: RED-SET.md; plan steps 14, 15, 17",
-        "tests/security/test_catalog.py": "OD1: RED-SET.md; plan step 15",
-        "tests/security/test_catalog_text.py": "OD1: RED-SET.md; plan steps 14, 15, 17, 18",
-        "tests/security/test_cli.py": "OD1: RED-SET.md",
-        "tests/security/test_cli_golden.py": "OD1: RED-SET.md",
-        "tests/security/test_cli_rules.py": "OD1: RED-SET.md; plan steps 15, 17, 18",
-        "tests/security/test_derived.py": "OD1: RED-SET.md",
-        "tests/security/test_filescan.py": "OD1: RED-SET.md; plan step 15",
-        "tests/security/test_filescan_passes.py": "OD1: RED-SET.md; plan step 15",
-        "tests/security/test_patterns_golden.py": "OD1: RED-SET.md; plan steps 14, 16, 17",
-        "tests/security/test_patterns_oracles.py": "OD1: RED-SET.md; plan step 16",
-        "tests/security/test_render_text.py": "OD1: RED-SET.md",
-        "tests/security/test_rfix_exec_001_continued_pin.py": "OD1: RED-SET.md; plan step 17",
-        "tests/security/test_rfix_exec_001_forms.py": "OD1: RED-SET.md; plan steps 16, 17",
-        "tests/security/test_rules_code.py": "OD1: RED-SET.md; plan step 15",
-        "tests/security/test_rules_regression.py": "OD1: RED-SET.md; plan step 16",
-        "tests/contracts/test_ic_20_judge_not_weakened.py": _JUDGE,
-        "tests/contracts/test_static_guards.py": _JUDGE,
-        "tests/contracts/guards_b.py": _JUDGE,
+        "tests/contracts/guards_b.py": "OD9: the judge change J1 approved by the owner",
+        "tests/contracts/owner_approved_edits.py": "OD9: the judge change J1 approved by the owner",
+        "tests/contracts/test_docs_claims.py": "OD8: RED-SET.md; plan steps 10, 24",
+        "tests/contracts/test_docs_epilog.py": "OD8: RED-SET.md",
+        "tests/contracts/test_docs_ledger.py": "OD8: RED-SET.md",
+        "tests/contracts/test_docs_ledger_helpers.py": "OD8: RED-SET.md",
+        "tests/contracts/test_docs_ledger_numbers_changelog.py": "OD8: plan j1 rows",
+        "tests/contracts/test_docs_ledger_numbers_readme.py": "OD8: plan j1 rows",
+        "tests/contracts/test_docs_ledger_numbers_security.py": "OD8: plan j1 rows",
+        "tests/contracts/test_docs_ledger_tokens_changelog.py": "OD8: plan j1 rows",
+        "tests/contracts/test_docs_ledger_tokens_readme.py": "OD8: plan step 10",
+        "tests/contracts/test_docs_ledger_tokens_readme_more.py": "OD8: plan j1 rows",
+        "tests/contracts/test_docs_ledger_tokens_security.py": "OD8: plan j1 rows",
+        "tests/contracts/test_docs_options.py": "OD8: plan j1 rows",
+        "tests/contracts/test_ic_10_json_is_boolean.py": "OD8: RED-SET.md",
+        "tests/contracts/test_ic_20_judge_not_weakened.py": (
+            "OD9: the judge change J1 approved by the owner"
+        ),
+        "tests/contracts/test_ic_30_only_subprocess.py": "OD8: RED-SET.md; plan step 5",
+        "tests/contracts/test_judge_j3_wave_landing.py": "OD8: plan j1 rows",
+        "tests/contracts/test_owner_approved_edits.py": (
+            "OD9: the judge change J1 approved by the owner"
+        ),
+        "tests/contracts/test_static_guards.py": "OD9: the judge change J1 approved by the owner",
+        "tests/core/test_doctor.py": "OD8: RED-SET.md; plan step 27",
+        "tests/core/test_doctor_core.py": "OD8: RED-SET.md",
+        "tests/security/test_cli.py": "OD8: RED-SET.md",
+        "tests/security/test_cli_help_texts.py": "OD8: plan step 10",
+        "tests/security/test_cli_rules.py": "OD8: RED-SET.md",
+        "tests/security/test_cli_text.py": "OD8: plan j1 rows",
+        "tests/test_doctor_cli.py": "OD8: RED-SET.md",
     }
 )
 
 SRC_EDITS: Final[Mapping[str, str]] = MappingProxyType(
     {
-        "src/yakiire/security/catalog.py": _LANE_X,
-        "src/yakiire/security/catalog_examples.py": _LANE_X,
-        "src/yakiire/security/filescan.py": _LANE_X,
-        "src/yakiire/security/rules/code.py": _LANE_X,
-        "src/yakiire/security/rules/derived.py": _LANE_X,
-        "src/yakiire/security/rules/lines.py": _LANE_X,
-        "src/yakiire/security/rules/patterns.py": _LANE_X,
-        "src/yakiire/security/text.py": _LANE_X,
+        "src/yakiire/core/doctor.py": "OD8: plan j1 rows",
+        "src/yakiire/security/cli.py": "OD8: edited by lane S12P2-security-state (plan ownedPaths)",
+        "src/yakiire/security/models.py": (
+            "OD8: edited by lane S12P2-security-state (plan ownedPaths)"
+        ),
+        "src/yakiire/security/scanner.py": (
+            "OD8: edited by lane S12P2-security-state (plan ownedPaths)"
+        ),
     }
 )
+# END ROWS
 
 LATE_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType(
     {
