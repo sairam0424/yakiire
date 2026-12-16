@@ -31,7 +31,7 @@ import dataclasses
 import inspect
 import json
 import os
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -60,6 +60,9 @@ from yakiire.supplychain.errors import StoreError
 from yakiire.supplychain.policy import (
     FeedAge,
     FileSha256Indicator,
+    NameIndicator,
+    PublisherIndicator,
+    SignerIndicator,
     SkillSha256Indicator,
     Tier,
 )
@@ -284,7 +287,24 @@ def test_a_policy_that_forbids_the_catalog_id_or_an_indicator_denies_without_a_v
     by_file = dataclasses.replace(
         base.policy, forbidden_indicators=(FileSha256Indicator(tree.file_sha256s[0]),)
     )
-    for label, policy in [("id", by_id), ("hash", by_hash), ("file", by_file)]:
+    by_name = dataclasses.replace(
+        base.policy, forbidden_indicators=(NameIndicator("skill", "demo"),)
+    )
+    by_publisher = dataclasses.replace(
+        base.policy, forbidden_indicators=(PublisherIndicator("acme"),)
+    )
+    by_signer = dataclasses.replace(
+        base.policy, forbidden_indicators=(SignerIndicator(SIGNER_IDENTITY),)
+    )
+    cases = [
+        ("id", by_id),
+        ("hash", by_hash),
+        ("file", by_file),
+        ("name", by_name),
+        ("publisher", by_publisher),
+        ("signer", by_signer),
+    ]
+    for label, policy in cases:
         merged = dataclasses.replace(policy, trusted_signers=base.policy.trusted_signers)
         got = dataclasses.replace(base, policy=merged).decide()
         assert (got.decision, got.reason) == ("deny", "revoked"), label
@@ -443,6 +463,27 @@ def test_a_clock_without_a_time_zone_is_refused(tmp_path: Path) -> None:
     naive = dataclasses.replace(inputs, now=datetime(2026, 12, 16, 12, 0))
     with pytest.raises(ValueError, match="time zone"):
         naive.decide()
+
+
+class _NoOffset(tzinfo):
+    """A time zone that does not know its offset: its datetime is naive by the Python rule."""
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        return None
+
+
+def test_a_clock_whose_time_zone_has_no_offset_is_refused(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=_NoOffset())
+    assert now.tzinfo is not None
+    assert now.utcoffset() is None
+    with pytest.raises(ValueError, match="time zone"):
+        dataclasses.replace(make(tmp_path), now=now).decide()
 
 
 @pytest.mark.parametrize(
