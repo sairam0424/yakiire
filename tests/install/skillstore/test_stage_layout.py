@@ -192,3 +192,24 @@ def test_stage_discard_removes_a_stage_whose_folders_lost_their_search_bit(
     discard_stage(dest)
     assert not os.path.lexists(dest)
     assert list(dest.parent.iterdir()) == []
+
+
+def test_stage_discard_never_enters_a_link_to_a_folder_outside_the_stage(tmp_path: Path) -> None:
+    """The discard retry fixes folder modes under the stage only, and a link is never followed.
+
+    A refused stage holding a 0644 folder is deleted by the retry, which chmods every real stage
+    folder to 0700 first. The 0644 folder here also holds a link to a folder OUTSIDE the stage: if
+    the retry stepped into that link it would chmod the outside folder (a security property, the
+    caller's own data), so the outside folder must keep its 0755 mode and its file.
+    """
+    dest = _clean_stage(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep\n")
+    outside.chmod(0o755)
+    (dest / "sub" / "to-outside").symlink_to(outside, target_is_directory=True)
+    (dest / "sub").chmod(0o644)
+    discard_stage(dest)
+    assert not os.path.lexists(dest)
+    assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o755
+    assert (outside / "keep.txt").read_text() == "keep\n"
