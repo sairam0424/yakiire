@@ -122,16 +122,42 @@ def _clean_stage(tmp_path: Path) -> Path:
     return dest
 
 
-@pytest.mark.parametrize("mode", [0o700, 0o750, 0o775, 0o777])
+@pytest.mark.parametrize("mode", [0o700, 0o750, 0o775, 0o777, 0o644])
 def test_stage_the_layout_check_refuses_a_stage_root_with_the_wrong_mode(
     mode: int, tmp_path: Path
 ) -> None:
     dest = _clean_stage(tmp_path)
     dest.chmod(mode)
-    with pytest.raises(InstallError) as caught:
-        verify_stage_layout(dest)
-    assert caught.value.code == "E_SKILL_INVALID"
-    assert (caught.value.details["reason"], caught.value.details["path"]) == (BAD_MODE, "")
+    try:
+        with pytest.raises(InstallError) as caught:
+            verify_stage_layout(dest)
+        assert caught.value.code == "E_SKILL_INVALID"
+        assert (caught.value.details["reason"], caught.value.details["path"]) == (BAD_MODE, "")
+    finally:
+        dest.chmod(0o755)
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o700, 0o775])
+@pytest.mark.parametrize("rel", ["sub", "empty"])
+def test_stage_the_layout_check_refuses_a_stage_folder_with_the_wrong_mode(
+    rel: str, mode: int, tmp_path: Path
+) -> None:
+    """LENS-1: folders are exactly 0755. 0644 is the file mode, so a folder in it is not searchable.
+
+    `empty` has no children, so a check that wrongly let 0644 through would return quietly instead
+    of failing later on a child it cannot reach: the refusal itself is what is pinned.
+    """
+    dest = _clean_stage(tmp_path)
+    (dest / "empty").mkdir()
+    (dest / "empty").chmod(0o755)
+    (dest / rel).chmod(mode)
+    try:
+        with pytest.raises(InstallError) as caught:
+            verify_stage_layout(dest)
+        assert caught.value.code == "E_SKILL_INVALID"
+        assert (caught.value.details["reason"], caught.value.details["path"]) == (BAD_MODE, rel)
+    finally:
+        (dest / rel).chmod(0o755)
 
 
 def test_stage_the_layout_check_refuses_a_stage_root_that_is_a_link(tmp_path: Path) -> None:
