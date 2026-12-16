@@ -203,3 +203,71 @@ def test_a_missing_folder_is_the_os_error(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         write_shared_file(tmp_path / "no" / "such" / "f", b"x")
+
+
+# --- the temporary file: exclusive create and a random name (fix round of S12 step 6) -----------
+
+
+def test_the_temporary_name_is_random_for_every_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    from yakiire.supplychain.atomicfile import write_shared_file
+
+    names: list[str] = []
+    real_replace = os.replace
+
+    def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        names.append(Path(src).name)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    for _ in range(3):
+        write_shared_file(tmp_path / "f", b"data")
+    monkeypatch.undo()
+    assert len(names) == 3
+    assert len(set(names)) == 3
+    assert all(re.fullmatch(r"\.yakiire-[0-9a-f]{16}\.tmp", name) for name in names), names
+
+
+def test_a_file_planted_at_a_constant_temporary_name_does_not_stop_a_write(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.atomicfile import write_shared_file
+
+    planted = tmp_path / ".yakiire-.tmp"
+    planted.write_bytes(b"planted")
+    write_shared_file(tmp_path / "f", b"data")
+    assert (tmp_path / "f").read_bytes() == b"data"
+    assert planted.read_bytes() == b"planted"
+
+
+@pytest.mark.parametrize("plant", ["file", "hard link", "dangling symlink"])
+def test_a_temporary_name_that_already_exists_is_never_opened_or_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plant: str
+) -> None:
+    import secrets
+
+    from yakiire.supplychain.atomicfile import write_shared_file
+
+    monkeypatch.setattr(secrets, "token_hex", lambda _size=None: "0123456789abcdef")
+    planted = tmp_path / ".yakiire-0123456789abcdef.tmp"
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"precious original bytes")
+    if plant == "file":
+        planted.write_bytes(b"planted original bytes")
+    elif plant == "hard link":
+        os.link(victim, planted)
+    else:
+        planted.symlink_to(tmp_path / "nowhere")
+    target = tmp_path / "skills.lock"
+    with pytest.raises(FileExistsError):
+        write_shared_file(target, b"X" * 64)
+    monkeypatch.undo()
+    assert victim.read_bytes() == b"precious original bytes"
+    assert not target.exists()
+    assert os.path.lexists(planted)
+    assert not (tmp_path / "nowhere").exists()
+    if plant == "file":
+        assert planted.read_bytes() == b"planted original bytes"

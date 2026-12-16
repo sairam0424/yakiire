@@ -519,3 +519,177 @@ def test_a_resolved_tree_refuses_a_malformed_hash(tmp_path: Path) -> None:
             ResolvedTree(path=tmp_path, skill=None, source_sha256=bad, installed_sha256=HEX_A)
         with pytest.raises(ValueError, match="sha256"):
             ResolvedTree(path=tmp_path, skill=None, source_sha256=HEX_A, installed_sha256=bad)
+
+
+# --- fix round of S12 step 6: the report, the revocation of skill hashes, the ruleset ------------
+
+
+def test_a_report_with_an_ok_finding_and_a_failing_one_is_not_ok_and_exits_one_when_frozen() -> (
+    None
+):
+    from yakiire.supplychain.verify import VerifyFinding, VerifyReport
+
+    clean = VerifyFinding(key=BASIC_KEY, status="ok")
+    drifted = VerifyFinding(key="skill:other@local", status="drift", reason="installed_modified")
+    for findings in ((clean, drifted), (drifted, clean)):
+        report = VerifyReport(findings=findings)
+        assert not report.ok
+        assert report.exit_code(frozen=True) == 1
+        assert report.exit_code(frozen=False) == 0
+    assert VerifyReport(findings=(clean, clean)).ok
+    assert VerifyReport(findings=()).ok
+
+
+def test_a_lock_with_one_clean_and_one_drifted_entry_is_not_ok_and_fails_frozen(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.resolver import FixtureResolver, ResolvedTree
+
+    root_a, hash_a = _tree(tmp_path, "alpha")
+    root_z, hash_z = _tree(tmp_path, "zeta")
+    (root_z / "SKILL.md").write_text("edited\n", encoding="utf-8")
+    entries = (
+        basic_entry(name="alpha", folder_hash=hash_a),
+        basic_entry(name="zeta", folder_hash=hash_z),
+    )
+    rows = {
+        "skill:alpha@local": [ResolvedTree(root_a, None, hash_a, hash_a)],
+        "skill:zeta@local": [ResolvedTree(root_z, None, hash_z, hash_z)],
+    }
+    report = _verify(lock_of(*entries), FixtureResolver(rows))
+    assert _seen(report) == [
+        ("skill:alpha@local", "ok", None, None),
+        ("skill:zeta@local", "drift", "installed_modified", None),
+    ]
+    assert not report.ok
+    assert report.exit_code(frozen=True) == 1
+    assert report.exit_code(frozen=False) == 0
+
+
+def _plugin_rows(
+    tmp_path: Path,
+) -> "tuple[Lockfile, FixtureResolver, str, str]":
+    from yakiire.supplychain.resolver import FixtureResolver, ResolvedTree
+
+    lock, plugin_root, plugin_hash, skill_root, skill_hash = _plugin(tmp_path)
+    rows = [
+        ResolvedTree(plugin_root, None, plugin_hash, plugin_hash),
+        ResolvedTree(skill_root, "analyze", skill_hash, skill_hash),
+    ]
+    return lock, FixtureResolver({"plugin:plug@local": rows}), plugin_hash, skill_hash
+
+
+def test_a_revoked_hash_of_one_skill_of_a_plugin_revokes_the_plugin(tmp_path: Path) -> None:
+    key = "plugin:plug@local"
+    lock, resolver, plugin_hash, skill_hash = _plugin_rows(tmp_path)
+    assert plugin_hash != skill_hash
+    assert _seen(_verify(lock, resolver, revocations=FakeRevocations())) == [
+        (key, "ok", None, None)
+    ]
+    revocations = FakeRevocations(skill_hashes={skill_hash})
+    report = _verify(lock, resolver, revocations=revocations)
+    assert _seen(report) == [(key, "revoked", None, None)]
+    (finding,) = report.findings
+    assert dict(finding.detail) == {"kind": "skill_sha256", "source": "local"}
+    assert skill_hash in [call["skill_sha256"] for call in revocations.calls]
+    assert not report.ok
+    assert report.exit_code(frozen=True) == 1
+    only_plugin = _verify(lock, resolver, revocations=FakeRevocations(skill_hashes={plugin_hash}))
+    assert _seen(only_plugin) == [(key, "revoked", None, None)]
+
+
+def test_a_policy_that_forbids_the_hash_of_one_skill_of_a_plugin_marks_it_revoked(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.policy import Policy, SkillSha256Indicator
+
+    key = "plugin:plug@local"
+    lock, resolver, _plugin_hash, skill_hash = _plugin_rows(tmp_path)
+    policy = Policy(forbidden_indicators=(SkillSha256Indicator(skill_hash),))
+    report = _verify(lock, resolver, policy=policy)
+    assert _seen(report) == [(key, "revoked", None, None)]
+    assert dict(report.findings[0].detail) == {"source": "policy"}
+    other = Policy(forbidden_indicators=(SkillSha256Indicator(HEX_A),))
+    assert _verify(lock, resolver, policy=other).ok
+
+
+def test_a_policy_that_forbids_one_file_hash_of_the_installed_tree_marks_it_revoked(
+    tmp_path: Path,
+) -> None:
+    from yakiire.core.folderhash import tree_manifest
+    from yakiire.supplychain.policy import FileSha256Indicator, Policy
+
+    lock, resolver, root, _digest = _setup(tmp_path)
+    digests = sorted(f.sha256 for f in tree_manifest(root).files)
+    assert len(digests) == 2
+    for digest in digests:
+        policy = Policy(forbidden_indicators=(FileSha256Indicator(digest),))
+        report = _verify(lock, resolver, policy=policy)
+        assert _seen(report) == [(BASIC_KEY, "revoked", None, None)]
+        assert dict(report.findings[0].detail) == {"source": "policy"}
+    unrelated = Policy(forbidden_indicators=(FileSha256Indicator(HEX_A),))
+    assert _verify(lock, resolver, policy=unrelated).ok
+
+
+@pytest.mark.parametrize(
+    "current",
+    ["", "abc", "1.0.0-beta", "1.2.3.4.5", "v1.0", " 1.0", "1.0\n", "1..0", "1.", ".1"],
+)
+def test_a_current_ruleset_that_is_not_a_dotted_number_is_an_error_not_never_stale(
+    tmp_path: Path, current: str
+) -> None:
+    lock, resolver, _root, _digest = _setup(tmp_path)
+    with pytest.raises(ValueError, match="ruleset version"):
+        _verify(lock, resolver, ruleset_version=current)
+
+
+@pytest.mark.parametrize("current", ["1", "1.0", "1.0.0", "1.2.3.4", "10.20.30.40"])
+def test_a_current_ruleset_of_one_to_four_numbers_is_read(tmp_path: Path, current: str) -> None:
+    lock, resolver, _root, _digest = _setup(tmp_path)
+    assert _verify(lock, resolver, ruleset_version=current).findings
+
+
+def test_a_plugin_entry_resolved_under_a_root_has_its_skills_below_skills(tmp_path: Path) -> None:
+    from yakiire.core.folderhash import folder_hash
+    from yakiire.supplychain.lockfile import LockSource
+    from yakiire.supplychain.resolver import SourceTreeResolver
+
+    root = tmp_path / "root"
+    base = make_tree(root / "plugins" / "plug", {".claude-plugin/plugin.json": "{}\n"})
+    first = make_tree(base / "skills" / "analyze", {"SKILL.md": SKILL_MD})
+    second = make_tree(base / "skills" / "review", {"SKILL.md": SKILL_MD + "more\n"})
+    plugin_hash, first_hash, second_hash = (folder_hash(p) for p in (base, first, second))
+    assert len({plugin_hash, first_hash, second_hash}) == 3
+    entry = basic_entry(
+        kind="plugin",
+        name="plug",
+        folder_hash=plugin_hash,
+        skills={"analyze": first_hash, "review": second_hash},
+        source=LockSource(type="path", path="plugins/plug"),
+    )
+    resolver = SourceTreeResolver(root)
+    rows = resolver.paths(entry)
+    assert [(r.path, r.skill, r.source_sha256, r.installed_sha256) for r in rows] == [
+        (base, None, plugin_hash, plugin_hash),
+        (base / "skills" / "analyze", "analyze", first_hash, first_hash),
+        (base / "skills" / "review", "review", second_hash, second_hash),
+    ]
+    key = "plugin:plug@local"
+    assert _seen(_verify(lock_of(entry), resolver)) == [(key, "ok", None, None)]
+    (first / "SKILL.md").write_text("edited\n", encoding="utf-8")
+    assert _seen(_verify(lock_of(entry), resolver)) == [
+        (key, "drift", "installed_modified", None),
+        (key, "drift", "installed_modified", "analyze"),
+    ]
+
+
+@pytest.mark.parametrize("tail", ["\n", "0", "g", "a" * 64])
+def test_a_resolved_tree_refuses_a_hash_with_anything_after_its_64_characters(
+    tmp_path: Path, tail: str
+) -> None:
+    from yakiire.supplychain.resolver import ResolvedTree
+
+    with pytest.raises(ValueError, match="sha256"):
+        ResolvedTree(path=tmp_path, skill=None, source_sha256=HEX_A + tail, installed_sha256=HEX_A)
+    with pytest.raises(ValueError, match="sha256"):
+        ResolvedTree(path=tmp_path, skill=None, source_sha256=HEX_A, installed_sha256=HEX_B + tail)

@@ -207,3 +207,24 @@ def test_update_lock_over_a_corrupt_file_raises_and_leaves_it_alone(tmp_path: Pa
     with pytest.raises(LockCorrupt):
         update_lock(path, keep)
     assert path.read_text(encoding="utf-8") == "{not json"
+
+
+@pytest.mark.parametrize("mask", [0o022, 0o077, 0o002, 0o000])
+def test_the_lock_file_beside_the_lock_is_0666_minus_the_umask(tmp_path: Path, mask: int) -> None:
+    from yakiire.supplychain.lockfile import write_lock
+
+    path = tmp_path / "skills.lock"
+    with umask(mask):
+        write_lock(path, lock_of(basic_entry()))
+    lock_file = tmp_path / "skills.lock.lck"
+    assert stat.S_IMODE(os.lstat(lock_file).st_mode) == 0o666 & ~mask
+
+
+def test_the_lock_file_beside_the_lock_is_0644_under_the_usual_umask(tmp_path: Path) -> None:
+    from yakiire.supplychain.lockfile import write_lock
+
+    path = tmp_path / "skills.lock"
+    with umask(0o022):
+        write_lock(path, lock_of(basic_entry()))
+    assert stat.S_IMODE(os.lstat(tmp_path / "skills.lock.lck").st_mode) == 0o644
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o644

@@ -339,3 +339,105 @@ def test_the_entries_of_a_lock_cannot_be_changed_in_place() -> None:
     entries: Any = lock.entries
     with pytest.raises(TypeError):
         entries["skill:x@local"] = basic_entry()
+
+
+# --- boundaries of the grammar (fix round of S12 step 6) ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "character",
+    ["\u2028", "\u2029", "\u202e", "\u200b"],
+    ids=["line separator Zl", "paragraph separator Zp", "bidi override Cf", "zero width space Cf"],
+)
+def test_a_line_separator_or_a_formatting_character_in_a_text_field_is_corrupt(
+    character: str,
+) -> None:
+    from yakiire.supplychain.errors import LockCorrupt
+
+    obj = copy.deepcopy(golden_object())
+    _set(("scan", "tool"), f"yakiire{character}-scan")(obj)
+    with pytest.raises(LockCorrupt):
+        _parse(json.dumps(obj))
+    with pytest.raises(LockCorrupt):
+        _parse(json.dumps(obj, ensure_ascii=False))
+
+
+def test_a_visible_non_ascii_letter_in_a_text_field_is_still_accepted() -> None:
+    from yakiire.supplychain.lockfile import parse_lock
+
+    obj = copy.deepcopy(golden_object())
+    _set(("scan", "tool"), "yakiire-\u00e9")(obj)
+    parsed = parse_lock(json.dumps(obj, ensure_ascii=False), source="skills.lock")
+    assert parsed.entries[BASIC_KEY].scan.tool == "yakiire-\u00e9"
+
+
+@pytest.mark.parametrize("level", [4, 5, -1, 2**40])
+def test_a_provenance_level_outside_zero_to_three_is_corrupt(level: int) -> None:
+    from yakiire.supplychain.errors import LockCorrupt
+
+    obj = copy.deepcopy(golden_object())
+    _set(("provenance", "level"), level)(obj)
+    with pytest.raises(LockCorrupt):
+        _parse(json.dumps(obj))
+
+
+@pytest.mark.parametrize("level", [0, 1, 2, 3])
+def test_a_provenance_level_from_zero_to_three_is_accepted(level: int) -> None:
+    from yakiire.supplychain.lockfile import parse_lock
+
+    obj = copy.deepcopy(golden_object())
+    _set(("provenance", "level"), level)(obj)
+    parsed = parse_lock(json.dumps(obj), source="skills.lock")
+    assert parsed.entries[BASIC_KEY].provenance.level == level
+
+
+@pytest.mark.parametrize(
+    "commit",
+    ["a" * 40 + "\n", "a" * 41, "a" * 40 + "g", "a" * 64, "a" * 39, "A" * 40, ""],
+    ids=[
+        "trailing newline",
+        "41 characters",
+        "trailing letter",
+        "64 characters",
+        "39",
+        "upper",
+        "empty",
+    ],
+)
+def test_a_source_commit_that_is_not_exactly_40_lowercase_hex_characters_is_corrupt(
+    commit: str,
+) -> None:
+    from yakiire.supplychain.errors import LockCorrupt
+
+    obj = copy.deepcopy(golden_object())
+    _set(("source", "commit"), commit)(obj)
+    with pytest.raises(LockCorrupt):
+        _parse(json.dumps(obj))
+
+
+def test_a_source_commit_of_exactly_40_lowercase_hex_characters_is_accepted() -> None:
+    from yakiire.supplychain.lockfile import parse_lock
+
+    obj = copy.deepcopy(golden_object())
+    _set(("source", "commit"), "0123456789abcdef" * 2 + "01234567")(obj)
+    parsed = parse_lock(json.dumps(obj), source="skills.lock")
+    assert parsed.entries[BASIC_KEY].source.commit == "0123456789abcdef" * 2 + "01234567"
+
+
+def test_the_size_cap_accepts_a_text_of_exactly_the_cap_and_refuses_one_byte_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from yakiire.supplychain import lockfile
+    from yakiire.supplychain.errors import LockCorrupt
+
+    size = len(GOOD.encode("utf-8"))
+    path = tmp_path / "skills.lock"
+    path.write_text(GOOD, encoding="utf-8")
+    monkeypatch.setattr(lockfile, "MAX_LOCK_BYTES", size)
+    assert _parse(GOOD) == lock_of(basic_entry())
+    assert lockfile.load_lock(path) == lock_of(basic_entry())
+    monkeypatch.setattr(lockfile, "MAX_LOCK_BYTES", size - 1)
+    with pytest.raises(LockCorrupt):
+        _parse(GOOD)
+    with pytest.raises(LockCorrupt):
+        lockfile.load_lock(path)
