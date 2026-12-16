@@ -18,7 +18,12 @@ import pytest
 from tests.install.skillstore import helpers
 from tests.install.support import fixtures
 from yakiire.install.errors import InstallError
-from yakiire.install.skillstore import copy_skill, stage_skill, verify_stage_layout
+from yakiire.install.skillstore import (
+    copy_skill,
+    discard_stage,
+    stage_skill,
+    verify_stage_layout,
+)
 from yakiire.install.skillstore import stage as stage_module
 from yakiire.install.skillstore.overlay import apply_overlay
 
@@ -58,10 +63,14 @@ TAMPERS: dict[str, tuple[Tamper, str, str]] = {
     "file-0666": (_chmod("sub/data.txt", 0o666), BAD_MODE, "sub/data.txt"),
     "folder-0700": (_chmod("sub", 0o700), BAD_MODE, "sub"),
     "folder-0775": (_chmod("sub", 0o775), BAD_MODE, "sub"),
+    "folder-0644": (_chmod("sub", 0o644), BAD_MODE, "sub"),
+    "folder-0000": (_chmod("sub", 0o000), BAD_MODE, "sub"),
     "root-0700": (_chmod("", 0o700), BAD_MODE, ""),
     "root-0775": (_chmod("", 0o775), BAD_MODE, ""),
+    "root-0644": (_chmod("", 0o644), BAD_MODE, ""),
     "overlay-file-0600": (_chmod("agents/openai.yaml", 0o600), BAD_MODE, "agents/openai.yaml"),
     "overlay-folder-0700": (_chmod("agents", 0o700), BAD_MODE, "agents"),
+    "overlay-folder-0644": (_chmod("agents", 0o644), BAD_MODE, "agents"),
     "link": (_add_link, NOT_PLAIN, "link"),
     "fifo": (_add_fifo, NOT_PLAIN, "pipe"),
 }
@@ -168,3 +177,18 @@ def test_stage_the_layout_check_refuses_a_stage_root_that_is_a_link(tmp_path: Pa
         verify_stage_layout(link)
     assert caught.value.code == "E_SKILL_INVALID"
     assert (caught.value.details["reason"], caught.value.details["path"]) == (NOT_PLAIN, "")
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o444, 0o000])
+def test_stage_discard_removes_a_stage_whose_folders_lost_their_search_bit(
+    mode: int, tmp_path: Path
+) -> None:
+    """A refused stage must not stay behind because the refusal was about a folder's mode."""
+    dest = _clean_stage(tmp_path)
+    (dest / "sub" / "deeper").mkdir()
+    (dest / "sub" / "deeper" / "f.txt").write_text("x\n")
+    for rel in ("sub/deeper", "sub", ""):
+        (dest / rel).chmod(mode)
+    discard_stage(dest)
+    assert not os.path.lexists(dest)
+    assert list(dest.parent.iterdir()) == []

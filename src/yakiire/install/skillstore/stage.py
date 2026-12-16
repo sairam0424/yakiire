@@ -35,6 +35,7 @@ EVALS_DIR: Final = "yakiire-evals"
 DIR_MODE: Final = 0o755
 EXEC_MODE: Final = 0o755
 FILE_MODE: Final = 0o644
+_OWNER_FOLDER_MODE: Final = 0o700
 _CHUNK: Final = 1 << 20
 _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _READ_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -155,15 +156,39 @@ def _drop_evals(stage_dir: Path) -> None:
 
 
 def discard_stage(stage_dir: Path) -> None:
-    """Delete the stage folder if it exists; never follows a link."""
+    """Delete the stage folder if it exists; never follows a link.
+
+    A folder that lost its search or read bit cannot be emptied, and a refusal because of such a
+    folder must still leave no stage. So when the delete is refused by permission, every real
+    folder of the stage is first made owner-accessible (top-down, links are never entered) and the
+    delete is run once more. The caller owns `stage_dir` and passes a path inside a folder it owns.
+    """
     try:
         info = os.lstat(stage_dir)
     except FileNotFoundError:
         return
-    if stat.S_ISDIR(info.st_mode):
-        shutil.rmtree(stage_dir)
-    else:
+    if not stat.S_ISDIR(info.st_mode):
         os.unlink(stage_dir)
+        return
+    try:
+        shutil.rmtree(stage_dir)
+    except PermissionError:
+        _make_folders_removable(stage_dir)
+        shutil.rmtree(stage_dir)
+
+
+def _make_folders_removable(stage_dir: Path) -> None:
+    """chmod every real folder under `stage_dir` (itself included) to 0700, parents first."""
+    pending = [stage_dir]
+    while pending:
+        folder = pending.pop()
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            continue
+        os.chmod(folder, _OWNER_FOLDER_MODE)
+        with os.scandir(folder) as scanner:
+            pending.extend(
+                Path(entry.path) for entry in scanner if entry.is_dir(follow_symlinks=False)
+            )
 
 
 def verify_stage_layout(stage_dir: Path) -> None:
