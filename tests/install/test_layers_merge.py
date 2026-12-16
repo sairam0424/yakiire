@@ -7,7 +7,15 @@ import pytest
 
 from tests.install.support import fixtures
 from tests.install.support.pure_layers import expect_error
-from yakiire.install.layer_schema import FileLayerKind, LayerDoc, parse_layer_text
+from yakiire.install.layer_schema import (
+    MAX_DESCRIPTION_CHARS,
+    MAX_LIST_ENTRIES,
+    MAX_SHOWN_CHARS,
+    FileLayerKind,
+    LayerDoc,
+    parse_layer_text,
+    shown_key,
+)
 from yakiire.install.layers import EffectiveConfig, merge_layers
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
@@ -179,6 +187,38 @@ def test_layers_unknown_key_with_control_characters_is_shown_escaped() -> None:
     assert "\\x1b" in str(error)
 
 
+def test_layers_the_echo_bound_of_a_key_is_sixty_four_characters() -> None:
+    assert MAX_SHOWN_CHARS == 64
+
+
+def test_layers_shown_key_keeps_a_key_of_exactly_the_bound_whole() -> None:
+    assert shown_key("k" * MAX_SHOWN_CHARS) == "k" * MAX_SHOWN_CHARS
+
+
+def test_layers_shown_key_cuts_a_key_one_over_the_bound() -> None:
+    assert shown_key("k" * (MAX_SHOWN_CHARS + 1)) == "k" * MAX_SHOWN_CHARS + "..."
+
+
+def test_layers_shown_key_escapes_before_it_cuts() -> None:
+    assert shown_key("\x1b" * 30) == "\\x1b" * 16 + "..."
+
+
+def test_layers_an_unknown_key_of_exactly_the_bound_is_echoed_whole() -> None:
+    key = "k" * MAX_SHOWN_CHARS
+    error = expect_error("E_CONFIG_UNKNOWN_KEY", lambda: doc("repo", REPO_REF, f"{key}: 1\n"))
+    assert error.details["key"] == key
+    assert f"{key!r}" in str(error)
+
+
+def test_layers_an_unknown_key_over_the_bound_is_cut_in_the_message_and_the_details() -> None:
+    key = "k" * (MAX_SHOWN_CHARS + 1)
+    shown = "k" * MAX_SHOWN_CHARS + "..."
+    error = expect_error("E_CONFIG_UNKNOWN_KEY", lambda: doc("repo", REPO_REF, f"{key}: 1\n"))
+    assert error.details["key"] == shown
+    assert f"{shown!r}" in str(error)
+    assert key not in str(error)
+
+
 # --- value shapes (every refusal is E_CONFIG_PARSE) -----------------------------------------------
 
 BAD_VALUES: Final = {
@@ -206,6 +246,7 @@ BAD_VALUES: Final = {
     "plugin-marketplace-bad": "version: 1\nplugins: [{name: a, marketplace: 'x y'}]\n",
     "plugin-list-too-long": "version: 1\nplugins: [" + ", ".join(["a"] * 501) + "]\n",
     "description-not-text": "version: 1\ndescription: [a]\n",
+    "description-over-the-cap": "version: 1\ndescription: " + "x" * 201 + "\n",
 }
 
 
@@ -245,6 +286,101 @@ def test_layers_bad_company_value_is_a_parse_error(case: str) -> None:
 def test_layers_interval_of_exactly_fifteen_minutes_is_accepted() -> None:
     layer = doc("company", "company:x", "sync: {interval_minutes: 15}\n")
     assert layer.sync["interval_minutes"] == 15
+
+
+# A YAML block scalar (`|`) keeps its final newline: the loader hands `abc\n` to the schema. `$` in
+# NAME_RE matches before that newline, so only a full match refuses it.
+BLOCK_NAME_BODIES: Final[dict[str, tuple[FileLayerKind, str]]] = {
+    "plugin": ("repo", "plugins:\n  - |{chomp}\n    abc\n"),
+    "skill": ("repo", "skills:\n  - |{chomp}\n    abc\n"),
+    "plugin-entry-name": ("repo", "plugins:\n  - name: |{chomp}\n      abc\n"),
+    "plugin-entry-marketplace": (
+        "repo",
+        "plugins:\n  - name: a\n    marketplace: |{chomp}\n      abc\n",
+    ),
+    "group": ("repo", "group: |{chomp}\n  abc\n"),
+    "persona": ("repo", "personas:\n  - |{chomp}\n    abc\n"),
+    "marketplace-name": ("company", "marketplace:\n  name: |{chomp}\n    abc\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BLOCK_NAME_BODIES))
+def test_layers_a_name_with_a_trailing_newline_is_refused(case: str) -> None:
+    kind, template = BLOCK_NAME_BODIES[case]
+    error = expect_error("E_CONFIG_PARSE", lambda: doc(kind, "repo:x", template.format(chomp="")))
+    assert error.details["reason"] == "value"
+
+
+@pytest.mark.parametrize("case", sorted(BLOCK_NAME_BODIES))
+def test_layers_the_same_block_scalar_without_the_newline_is_a_good_name(case: str) -> None:
+    kind, template = BLOCK_NAME_BODIES[case]
+    assert doc(kind, "repo:x", template.format(chomp="-")).ref == "repo:x"
+
+
+@pytest.mark.parametrize("char", ["\\n", "\\t", "\\u001b", "\\x7f"])
+def test_layers_a_token_file_with_a_control_character_is_refused(char: str) -> None:
+    error = expect_error(
+        "E_CONFIG_PARSE",
+        lambda: doc("company", "company:x", f'mcp: {{token_file: "/run/t{char}x"}}\n'),
+    )
+    assert error.details["key"] == "mcp.token_file"
+    assert error.details["reason"] == "value"
+
+
+def test_layers_a_token_file_that_is_a_plain_path_is_kept() -> None:
+    layer = doc("company", "company:x", 'mcp: {token_file: "/run/secrets/gateway"}\n')
+    assert layer.mcp["token_file"] == "/run/secrets/gateway"
+
+
+# --- the caps are exact: the limit passes, one more is refused -----------------------------------
+
+LIST_ITEMS: Final = {"plugins": "a", "skills": "a", "personas": "a", "agents": "codex"}
+
+
+def list_body(key: str, count: int) -> str:
+    return f"{key}: [{', '.join([LIST_ITEMS[key]] * count)}]\n"
+
+
+def test_layers_the_list_cap_is_five_hundred() -> None:
+    assert MAX_LIST_ENTRIES == 500
+
+
+@pytest.mark.parametrize("key", sorted(LIST_ITEMS))
+def test_layers_a_list_of_exactly_the_cap_is_accepted(key: str) -> None:
+    layer = doc("repo", REPO_REF, list_body(key, MAX_LIST_ENTRIES))
+    assert len(getattr(layer, key)) >= 1
+
+
+@pytest.mark.parametrize("key", sorted(LIST_ITEMS))
+def test_layers_a_list_one_over_the_cap_is_refused(key: str) -> None:
+    error = expect_error(
+        "E_CONFIG_PARSE", lambda: doc("repo", REPO_REF, list_body(key, MAX_LIST_ENTRIES + 1))
+    )
+    assert error.details["key"] == key
+    assert error.details["reason"] == "value"
+
+
+def test_layers_plugin_entries_up_to_the_cap_are_all_kept() -> None:
+    layer = doc("repo", REPO_REF, list_body("plugins", MAX_LIST_ENTRIES))
+    assert len(layer.plugins) == MAX_LIST_ENTRIES
+
+
+def test_layers_the_description_cap_is_two_hundred_characters() -> None:
+    assert MAX_DESCRIPTION_CHARS == 200
+
+
+def test_layers_a_description_of_exactly_the_cap_is_accepted() -> None:
+    text = "x" * MAX_DESCRIPTION_CHARS
+    layer = doc("persona", "persona:x", f"description: {text}\n")
+    assert layer.description == text
+
+
+def test_layers_a_description_one_over_the_cap_is_refused() -> None:
+    text = "x" * (MAX_DESCRIPTION_CHARS + 1)
+    error = expect_error(
+        "E_CONFIG_PARSE", lambda: doc("persona", "persona:x", f"description: {text}\n")
+    )
+    assert error.details["key"] == "description"
 
 
 # --- the additive merge with provenance ----------------------------------------------------------

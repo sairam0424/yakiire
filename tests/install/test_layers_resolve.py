@@ -20,7 +20,7 @@ from tests.install.support.pure_layers import (
     write_text,
 )
 from tests.support.paths import SRC
-from yakiire.install.layer_schema import parse_layer_text
+from yakiire.install.layer_schema import MAX_SHOWN_CHARS, parse_layer_text
 from yakiire.install.layers import ResolveContext, load_layers, merge_layers
 from yakiire.install.persona import defaults_text
 from yakiire.install.repo_root import dir_chain, find_repo_root
@@ -234,6 +234,48 @@ def test_layers_a_missing_group_file_is_e_unknown_group(world: TempWorld) -> Non
     write_text(acme.repo / ".yakiire" / "yakiire.yaml", "version: 1\ngroup: nogroup\n")
     error = expect_error("E_UNKNOWN_GROUP", lambda: load_layers(acme.context()))
     assert "nogroup" in str(error)
+
+
+# An unknown name can come straight from the environment, unchecked: the error shows it escaped and
+# cut at MAX_SHOWN_CHARS, in the message and in the details alike.
+UNKNOWN_BY_ENV: Final = (
+    ("E_UNKNOWN_GROUP", "group", "YAKIIRE_GROUP"),
+    ("E_UNKNOWN_PERSONA", "persona", "YAKIIRE_PERSONAS"),
+)
+
+
+@pytest.mark.parametrize(("code", "what", "variable"), UNKNOWN_BY_ENV)
+def test_layers_an_unknown_name_of_exactly_the_bound_is_shown_whole(
+    world: TempWorld, code: str, what: str, variable: str
+) -> None:
+    acme = build_acme(world)
+    name = "x" * MAX_SHOWN_CHARS
+    error = expect_error(code, lambda: load_layers(acme.context(env={variable: name})))
+    assert error.details[what] == name
+    assert f"{what} {name!r} has no file" in str(error)
+
+
+@pytest.mark.parametrize(("code", "what", "variable"), UNKNOWN_BY_ENV)
+def test_layers_an_unknown_name_over_the_bound_is_cut_in_the_message_and_the_details(
+    world: TempWorld, code: str, what: str, variable: str
+) -> None:
+    acme = build_acme(world)
+    name = "x" * 100
+    shown = "x" * MAX_SHOWN_CHARS + "..."
+    error = expect_error(code, lambda: load_layers(acme.context(env={variable: name})))
+    assert error.details[what] == shown
+    assert f"{what} {shown!r} has no file" in str(error)
+    assert "x" * (MAX_SHOWN_CHARS + 1) not in str(error)
+
+
+@pytest.mark.parametrize(("code", "what", "variable"), UNKNOWN_BY_ENV)
+def test_layers_an_unknown_name_with_control_characters_is_shown_escaped(
+    world: TempWorld, code: str, what: str, variable: str
+) -> None:
+    acme = build_acme(world)
+    error = expect_error(code, lambda: load_layers(acme.context(env={variable: "a\x1b[2Jb"})))
+    assert error.details[what] == "a\\x1b[2Jb"
+    assert "\x1b" not in str(error)
 
 
 @pytest.mark.parametrize("name", ["../escape", "a/b", "A", "x" * 65, ".hidden", "a b"])
