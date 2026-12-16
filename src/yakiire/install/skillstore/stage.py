@@ -6,7 +6,9 @@ after it was listed is refused, never followed. Everything it writes is its own:
 to 0755 (any execute bit on the source) or 0644 for files and 0755 for folders with `fchmod`, so
 the umask does not change the result; no owner, extended attribute, quarantine flag or timestamp
 is copied (the bytes are written to a fresh file, never `copystat`ed). On any failure everything
-it created is removed.
+it created is removed. The walk recurses two frames per folder level, so a folder
+nested deeper than `MAX_FOLDER_DEPTH` is refused (E_SKILL_TOO_LARGE, reason `too_deep`) before it is
+opened, instead of ending in a bare `RecursionError` on a hostile skill.
 
 `stage_skill` is the whole step: validate (nothing is opened for a refusal), the `after_gate`
 callback (the seam where a test, and in production nothing, changes the source between the gate
@@ -32,6 +34,7 @@ from yakiire.install.skillstore.overlay import apply_overlay
 from yakiire.install.skillstore.validate import SkillNote, validate_skill
 
 EVALS_DIR: Final = "yakiire-evals"
+MAX_FOLDER_DEPTH: Final = 64
 DIR_MODE: Final = 0o755
 EXEC_MODE: Final = 0o755
 FILE_MODE: Final = 0o644
@@ -324,6 +327,13 @@ def _copy_child_dir(
     before_open: BeforeOpen | None,
     allow_hardlinks: bool,
 ) -> _Tally:
+    depth = rel.count("/") + 1
+    if depth > MAX_FOLDER_DEPTH:
+        raise install_error(
+            "E_SKILL_TOO_LARGE",
+            f"{rel} is nested {depth} folders deep; the limit is {MAX_FOLDER_DEPTH}",
+            {"reason": "too_deep", "path": rel, "limit": MAX_FOLDER_DEPTH},
+        )
     child_src = _open_member(name, _DIR_FLAGS, src_fd, rel)
     try:
         os.mkdir(name, DIR_MODE, dir_fd=dst_fd)
