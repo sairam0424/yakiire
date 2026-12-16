@@ -90,7 +90,12 @@ def _agents_dangling(stage: Path) -> None:
     (stage / "agents").symlink_to("nowhere")
 
 
-COLLISIONS = [_agents_file, _agents_yaml, _agents_link, _agents_dangling]
+def _agents_yaml_dangling(stage: Path) -> None:
+    (stage / "agents").mkdir()
+    (stage / OVERLAY_PATH).symlink_to("nowhere")
+
+
+COLLISIONS = [_agents_file, _agents_yaml, _agents_link, _agents_dangling, _agents_yaml_dangling]
 COLLISION_IDS = [fn.__name__.lstrip("_") for fn in COLLISIONS]
 
 
