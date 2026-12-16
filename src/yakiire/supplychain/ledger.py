@@ -14,10 +14,12 @@ is healed and nothing is repaired on request (defect S-15): a mirror two lines b
 line or an extra line is `LedgerTampered` for an append and a named reason for `verify_chain`.
 
 `approvals_for` returns an event only if the chain verifies up to and including the last approving
-row (id order, link, hash and mirror line), else it raises `LedgerTampered`: the gate then denies
-(S12G-4). The limit of any unkeyed chain stays: a process with the user's file rights that
-recomputes hash, link and mirror line extends or rewrites the ledger undetected, and only `anchor`
-(the head hash kept somewhere the user cannot rewrite) or signed approvals reveal it (S12 5.8).
+row (id order, link, hash and mirror line) and every later row links to the one before it, else it
+raises `LedgerTampered`: the gate then denies (S12G-4). The limit of any unkeyed chain stays: a
+process with the user's file rights that recomputes hash, link and mirror line of the forged row
+and of every row after it, and the mirror, extends or rewrites the ledger undetected, and only
+`anchor` (the head hash kept somewhere the user cannot rewrite) or signed approvals reveal it
+(S12 5.8).
 
 Standard library plus `core.canonical_json`, `core.clock`, `core.ids`, the S05 redactor and this
 package's errors.
@@ -478,7 +480,28 @@ class Ledger:
         report = self._verify(upto=events[-1].id, anchor=None)
         if report.tampered:
             raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
+        self._require_linked_suffix(events[-1].id, report.head_hash)
         return events
+
+    def _require_linked_suffix(self, last_id: str, head_hash: str) -> None:
+        """Every row after `last_id` must link, by its stored fields, to the row before it.
+
+        A row spliced into the middle of the chain breaks the link of the row that follows it, and a
+        forger then has to re-seal every later row, not one. Their hashes and mirror lines are not
+        re-checked here (that is `verify_chain`, with the anchor).
+        """
+        try:
+            cursor = self._conn.execute(
+                "SELECT id, prev_hash, hash FROM sec_ledger WHERE id > ? ORDER BY id", (last_id,)
+            )
+            later = cursor.fetchall()
+        except sqlite3.Error as exc:
+            raise StoreError(_WHERE_TABLE, "cannot be read") from exc
+        previous: object = head_hash
+        for row_id, prev_hash, digest in later:
+            if prev_hash != previous:
+                raise _tampered(PREV_HASH_MISMATCH, _text_of(row_id))
+            previous = digest
 
     def verify_chain(self, *, anchor: str | None = None) -> ChainReport:
         """Recompute every hash and link in id order and compare the mirror line by line.
