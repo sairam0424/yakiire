@@ -1,10 +1,13 @@
 """Exclude block trust checks the first review left unpinned (fix round of installer step 7).
 
 The link back of a linked worktree, the other secondary branches of the link-back check, the size
-cap of the file and a foreign last line without a newline. Each test names the mutant it kills.
+cap of the file, a foreign last line without a newline and the modes of the written file and of
+a created `info` folder under every umask. Each test names the mutant it kills.
 """
 
+import os
 import shutil
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -216,3 +219,52 @@ def test_a_foreign_last_line_without_a_newline_is_kept_whole_and_the_block_start
     assert path.read_bytes() == written
     assert write_exclude_block(repo, (), home=world.home).action == "removed"
     assert path.read_bytes() == f"# mine{eol}build/{eol}".encode()
+
+
+def write_under_umask(mask: int, scope: Path, home: Path) -> Path:
+    """Run the writer with the process umask set to `mask`; return the exclude file it wrote."""
+    previous = os.umask(mask)
+    try:
+        result = write_exclude_block(scope, NAMES, home=home)
+    finally:
+        os.umask(previous)
+    assert result.action == "written" and result.path is not None
+    return result.path
+
+
+def mode_of(path: Path) -> int:
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+@pytest.mark.parametrize("had_file", [True, False], ids=["replaced", "created"])
+@pytest.mark.parametrize("mask", [0o000, 0o002, 0o022, 0o077])
+def test_the_exclude_file_is_never_wider_than_0644_whatever_the_umask(
+    tmp_path: Path, world: TempWorld, mask: int, had_file: bool
+) -> None:
+    """R11: os.open masks the mode, so a widened FILE_MODE (0o666) shows only under a wide umask.
+
+    The rewritten file replaces git's own, so a group- or world-writable result would let another
+    local user hide untracked files from `git status`. The mode is 0o644 minus the umask bits.
+    """
+    repo = make_repo(tmp_path / "repo")
+    exclude = exclude_of(repo / ".git")
+    if not had_file:
+        exclude.unlink()
+    path = write_under_umask(mask, repo, world.home)
+    assert path == exclude and BEGIN_MARKER in path.read_text()
+    assert mode_of(path) == 0o644 & ~mask
+
+
+@pytest.mark.parametrize("mask", [0o000, 0o002, 0o022, 0o077])
+def test_a_missing_info_folder_is_created_no_wider_than_0755_whatever_the_umask(
+    tmp_path: Path, world: TempWorld, mask: int
+) -> None:
+    """M60: `os.mkdir(info, 0o755)` is masked by the umask too; 0o777 shows only under umask 0."""
+    repo = make_repo(tmp_path / "repo")
+    info = repo / ".git" / "info"
+    exclude_of(repo / ".git").unlink()
+    info.rmdir()
+    path = write_under_umask(mask, repo, world.home)
+    assert path == info / "exclude" and BEGIN_MARKER in path.read_text()
+    assert mode_of(info) == 0o755 & ~mask
+    assert mode_of(path) == 0o644 & ~mask

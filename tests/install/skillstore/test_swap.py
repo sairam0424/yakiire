@@ -377,3 +377,45 @@ def test_the_shared_folder_is_deleted_only_with_the_last_row(
     assert remove(True) == "removed"
     assert not target.exists()
     assert remove(True) == "absent"
+
+
+def test_a_stage_id_that_is_not_a_ulid_is_refused_and_nothing_is_created(tmp_path: Path) -> None:
+    """R06: without the check an empty id returns the stage area itself and any other name makes
+    a stage folder the sweep (which fullmatches a ULID) can never see."""
+    scope = make_scope(tmp_path)
+    sink = Recorder()
+    jail = new_jail(scope, sink)
+    ulid = new_ulid()
+    for bad in ("", "x", "a/b", "../x", f"a/{ulid}", f"{ulid}.old", ulid.lower(), ulid[:-1]):
+        with pytest.raises(InstallError) as info:
+            prepare_stage_dir(jail, bad)
+        assert info.value.code == "E_PATH_ESCAPE"
+        assert info.value.details.get("reason") == "bad_stage_id"
+    assert not (scope / ".yakiire").exists()
+    assert sink.writes == []
+    assert prepare_stage_dir(jail, ulid) == scope / ".yakiire" / "tmp" / ulid
+
+
+@pytest.mark.parametrize("max_age_s", [None, 100.0], ids=["one_hour_default", "given_limit"])
+def test_the_sweep_keeps_an_entry_of_exactly_the_limit_and_removes_one_a_second_older(
+    tmp_path: Path, write_audit: WriteAudit, max_age_s: float | None
+) -> None:
+    """M35: `>` to `>=` would sweep the entry of exactly one hour; a changed MAX_LEFTOVER_AGE_S
+    (or a limit that is ignored) moves the line between kept and swept."""
+    scope = make_scope(tmp_path)
+    jail = new_jail(scope, write_audit)
+    jail.mkdirs(".yakiire/tmp")
+    area = scope / ".yakiire" / "tmp"
+    limit = ONE_HOUR if max_age_s is None else max_age_s
+    now = float(int(time.time()))
+    below, at_limit, above = new_ulid(), new_ulid() + ".old", new_ulid()
+    for name, age in ((below, limit - 1), (at_limit, limit), (above, limit + 1)):
+        (area / name).mkdir()
+        os.utime(area / name, (now - age, now - age))
+    removed = (
+        sweep_leftovers(jail, now=now)
+        if max_age_s is None
+        else sweep_leftovers(jail, now=now, max_age_s=max_age_s)
+    )
+    assert removed == (above,)
+    assert tmp_entries(scope) == sorted((below, at_limit))
