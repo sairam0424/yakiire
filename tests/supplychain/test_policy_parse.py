@@ -586,6 +586,87 @@ def test_more_than_sixty_four_signers_are_refused() -> None:
     assert "more than" in str(refused({"trusted_signers": signers}))
 
 
+def test_the_id_lists_accept_exactly_ten_thousand_entries_and_refuse_one_more() -> None:
+    assert policy_module.MAX_CATALOG_IDS == 10_000
+    for key in ("approved", "forbidden"):
+        ids = [f"a{n}@x" for n in range(10_000)]
+        assert getattr(parse({key: ids}), key) == tuple(ids)
+        error = refused({key: [*ids, "one-more@x"]})
+        assert f"policy {key} " in str(error)
+        assert "has more than 10000 entries" in str(error)
+
+
+def test_tenant_domains_accept_exactly_a_thousand_entries_and_refuse_one_more() -> None:
+    assert policy_module.MAX_TENANT_DOMAINS == 1_000
+    domains = [f"a{n}.example" for n in range(1_000)]
+    assert parse({"tenant_domains": domains}).tenant_domains == tuple(domains)
+    error = refused({"tenant_domains": [*domains, "one-more.example"]})
+    assert "policy tenant_domains " in str(error)
+    assert "has more than 1000 entries" in str(error)
+
+
+def test_trusted_signers_accept_exactly_sixty_four_entries_and_refuse_one_more() -> None:
+    assert policy_module.MAX_TRUSTED_SIGNERS == 64
+    signers = [_signer(id=f"s{n}") for n in range(64)]
+    assert len(parse({"trusted_signers": signers}).trusted_signers) == 64
+    error = refused({"trusted_signers": [*signers, _signer(id="s64")]})
+    assert "policy trusted_signers " in str(error)
+    assert "has more than 64 entries" in str(error)
+
+
+def _documents_holding(text: str) -> list[tuple[str, dict[str, Any]]]:
+    name_indicator = {"kind": "name", "asset_kind": "skill", "name": text}
+    return [
+        ("approved[0]", {"approved": [text]}),
+        ("forbidden_indicators[0].name", {"forbidden_indicators": [name_indicator]}),
+        ("trusted_signers[0].bundle_path", {"trusted_signers": [_signer(bundle_path=text)]}),
+    ]
+
+
+def test_a_string_of_1024_characters_is_accepted_and_1025_is_refused() -> None:
+    assert policy_module.MAX_STRING_CHARS == 1_024
+    for _place, document in _documents_holding("x" * 1_024):
+        assert "x" * 1_024 in dump_policy(parse(document))
+    for place, document in _documents_holding("x" * 1_025):
+        error = refused(document)
+        assert f"policy {place} " in str(error)
+        assert "must be 1 to 1024 characters long" in str(error)
+
+
+# --- a fraction is never read as a whole number ---------------------------------------------
+# Where 0 is a valid value, a hook that answered 0 for a float would load a hostile file as a
+# silent loosening (the lowest level); the places below accept 0, so only the float hook refuses.
+
+NUMBER_PLACES: Final = ("min_provenance.core", "trusted_signers[0].max_level")
+FRACTIONS: Final = ("1.5", "1e400", "0.0", "2.0", "-0.0", "1E2")
+
+
+def _number_text(place: str, token: str) -> str:
+    if place == "min_provenance.core":
+        document: dict[str, Any] = {"min_provenance": {"core": "@@"}}
+    else:
+        document = {"trusted_signers": [_signer(max_level="@@")]}
+    return json.dumps(document).replace('"@@"', token)
+
+
+def test_a_whole_zero_is_valid_in_the_places_the_fraction_tests_aim_at() -> None:
+    assert parse(_number_text("min_provenance.core", "0")).min_provenance == (("core", 0),)
+    assert (
+        parse(_number_text("trusted_signers[0].max_level", "0")).trusted_signers[0].max_level == 0
+    )
+
+
+@pytest.mark.parametrize("token", FRACTIONS)
+@pytest.mark.parametrize("place", NUMBER_PLACES)
+def test_a_fraction_or_exponent_is_refused_where_zero_would_be_valid(
+    place: str, token: str
+) -> None:
+    error = refused(_number_text(place, token))
+    assert type(error) is PolicyError
+    assert "only whole numbers are allowed" in str(error)
+    assert_nothing_echoed(error)
+
+
 # --- the file reader ------------------------------------------------------------------------
 
 
