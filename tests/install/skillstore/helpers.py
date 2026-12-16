@@ -323,3 +323,10 @@ def get_xattr(path: Path, name: str) -> bytes | None:
     buffer = ctypes.create_string_buffer(256)
     size = libc.getxattr(os.fsencode(path), name.encode(), buffer, ctypes.c_size_t(256), 0, 0)
     return None if size < 0 else bytes(buffer.raw[:size])
+
+
+def stage_parent(tmp_path: Path) -> Path:
+    """An empty folder that holds the stage of one test, so a test can see nothing was left."""
+    parent = tmp_path / "stage"
+    parent.mkdir()
+    return parent
