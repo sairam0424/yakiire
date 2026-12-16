@@ -36,7 +36,7 @@ def _stage(tmp_path: Path, files: dict[str, str] | None = None) -> Path:
     return write_tree(tmp_path / "stage", {"SKILL.md": "x\n", **(files or {})})
 
 
-def test_overlay_the_two_line_policy_file_is_pinned() -> None:
+def test_at_s03_16_the_two_line_policy_file_is_pinned() -> None:
     assert OVERLAY_PATH == "agents/openai.yaml"
     assert OVERLAY_TEXT == "policy:\n  allow_implicit_invocation: false\n"
     assert OVERLAY_TEXT == SUPPORT_OVERLAY_TEXT
@@ -150,7 +150,7 @@ def test_overlay_the_function_takes_no_agent_so_every_install_gets_the_same_byte
     ]
 
 
-def test_overlay_a_codex_first_and_an_opencode_only_install_are_identical(tmp_path: Path) -> None:
+def test_at_s03_16_a_codex_first_and_an_opencode_only_install_are_identical(tmp_path: Path) -> None:
     results = []
     for label in ("codex-first", "opencode-only"):
         root = tmp_path / label
@@ -171,7 +171,7 @@ def test_overlay_a_codex_first_and_an_opencode_only_install_are_identical(tmp_pa
         ("", False),
     ],
 )
-def test_overlay_is_written_by_the_whole_step_iff_the_skill_opts_out(
+def test_at_s03_16_the_overlay_is_written_iff_the_skill_opts_out(
     line: str, written: bool, tmp_path: Path
 ) -> None:
     src = write_tree(tmp_path / "work" / "src" / "sw", {"SKILL.md": helpers.skill_md("sw", line)})
@@ -181,7 +181,7 @@ def test_overlay_is_written_by_the_whole_step_iff_the_skill_opts_out(
     assert staged.roots.identity is not written
 
 
-def test_overlay_a_skill_with_its_own_file_is_refused_by_the_whole_step(tmp_path: Path) -> None:
+def test_at_s03_16_a_skill_with_its_own_overlay_file_is_refused(tmp_path: Path) -> None:
     src = helpers.build_optout(tmp_path / "work", "mine", {OVERLAY_PATH: "mine: true\n"})
     (tmp_path / "stage").mkdir()
     with pytest.raises(InstallError) as caught:

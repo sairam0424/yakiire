@@ -38,7 +38,7 @@ def _refused(row: Refusal, work: Path) -> InstallError:
     return caught.value
 
 
-def test_validate_the_refusal_table_covers_every_family() -> None:
+def test_at_s03_14_refusals_the_table_covers_every_family() -> None:
     assert len(ROWS) >= 25
     assert len(set(ROW_IDS)) == len(ROW_IDS)
     assert {row.code for row in ROWS} == {
@@ -50,7 +50,7 @@ def test_validate_the_refusal_table_covers_every_family() -> None:
 
 
 @pytest.mark.parametrize("row", ROWS, ids=ROW_IDS)
-def test_validate_refuses_with_the_pinned_code(row: Refusal, tmp_path: Path) -> None:
+def test_at_s03_14_refusals_refuse_with_the_pinned_code(row: Refusal, tmp_path: Path) -> None:
     error = _refused(row, tmp_path / "work")
     assert error.code == row.code
     if row.reason:
@@ -58,7 +58,7 @@ def test_validate_refuses_with_the_pinned_code(row: Refusal, tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("row", ROWS, ids=ROW_IDS)
-def test_validate_a_refusal_writes_nothing(row: Refusal, tmp_path: Path) -> None:
+def test_at_s03_14_refusals_write_nothing(row: Refusal, tmp_path: Path) -> None:
     work = tmp_path / "work"
     skill = row.build(work)
     before = helpers.snapshot(work)
@@ -68,7 +68,7 @@ def test_validate_a_refusal_writes_nothing(row: Refusal, tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("row", ROWS, ids=ROW_IDS)
-def test_validate_a_refusal_has_an_exit_status_and_a_message(row: Refusal, tmp_path: Path) -> None:
+def test_at_s03_14_refusals_have_an_exit_status_and_a_message(row: Refusal, tmp_path: Path) -> None:
     error = _refused(row, tmp_path / "work")
     assert error.exit_code == (3 if row.code == "E_MCP_IN_PLUGIN" else 1)
     assert str(error).startswith(f"{row.code}: ")
@@ -83,7 +83,7 @@ def test_validate_a_refusal_has_an_exit_status_and_a_message(row: Refusal, tmp_p
         ("mcp-manifest", "BAN-3"),
     ],
 )
-def test_validate_an_mcp_plugin_names_the_ban_and_the_surface(
+def test_at_s03_14_refusals_an_mcp_plugin_names_the_ban_and_the_surface(
     row_id: str, ban: str, tmp_path: Path
 ) -> None:
     row = next(item for item in ROWS if item.id == row_id)

@@ -339,7 +339,7 @@ EVALS_CASES: dict[str, tuple[dict[str, str], str, bool]] = {
 
 
 @pytest.mark.parametrize("case", sorted(EVALS_CASES))
-def test_stage_only_the_top_level_evals_entry_is_dropped(case: str, tmp_path: Path) -> None:
+def test_at_s03_16_only_the_top_level_evals_entry_is_dropped(case: str, tmp_path: Path) -> None:
     files, probe, kept = EVALS_CASES[case]
     src = helpers.build_good(tmp_path / "work", "evals", files)
     staged = stage_skill(src, _stage_parent(tmp_path) / "evals")

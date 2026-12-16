@@ -281,6 +281,10 @@ def test_the_owned_parts_cover_at_s03_01_to_34_exactly_once() -> None:
 
 
 SEAM_PARTS: Final = frozenset({"01", "02", "03", "04"})
+STEP_6_PARTS: Final = frozenset({"14/refusals", "16"})
+LANDED_PARTS: Final = SEAM_PARTS | STEP_6_PARTS
+"""The parts whose step has landed: the seam, and from fine step 6 (skill store A) 14/refusals and
+16. A lane that lands a step adds its parts here in the same commit, so the set stays exact."""
 BUILD_RISK_PARTS: Final = frozenset(
     {"14/BAN-10", "19/in-memory-server", "20/real-socket", "26/wire-header"}
 )
@@ -290,10 +294,10 @@ def test_nothing_is_deferred_without_an_owner_decision() -> None:
     assert deferred.DEFERRED == {}
 
 
-def test_only_the_seam_parts_are_not_pending() -> None:
+def test_only_the_landed_parts_are_not_pending() -> None:
     every = {part for manifest in MANIFESTS.values() for part in manifest.owned}
     pending = {part for manifest in MANIFESTS.values() for part in manifest.pending}
-    assert every - pending == SEAM_PARTS
+    assert every - pending == LANDED_PARTS
 
 
 def test_every_build_risk_is_a_pending_part_with_a_reason() -> None:
