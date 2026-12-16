@@ -527,6 +527,52 @@ def test_ten_thousand_and_one_indicators_are_refused_in_total() -> None:
         assert "more than" in str(caught.value)
 
 
+def _indicators_of(count: int) -> str:
+    entries = [{"kind": "skill_sha256", "sha256": f"{n:064x}"} for n in range(count)]
+    return json.dumps({"forbidden_indicators": entries}, separators=(",", ":"))
+
+
+def test_the_indicator_cap_is_the_literal_ten_thousand() -> None:
+    assert MAX_INDICATORS == 10_000
+    assert (
+        len(parse_policy(_indicators_of(10_000), source="literal").forbidden_indicators) == 10_000
+    )
+    with pytest.raises(PolicyError) as caught:
+        parse_policy(_indicators_of(10_001), source="literal")
+    assert "more than" in str(caught.value)
+
+
+def _tenant_domain(length: int) -> str:
+    labels = ["a" * 63, "b" * 63, "c" * 63, "d" * (length - 3 * 64)]
+    domain = ".".join(labels)
+    assert len(domain) == length
+    return domain
+
+
+def test_a_tenant_domain_of_253_characters_is_accepted_and_254_is_refused() -> None:
+    assert policy_module.MAX_DOMAIN_CHARS == 253
+    accepted = _tenant_domain(253)
+    assert parse({"tenant_domains": [accepted]}).tenant_domains == (accepted,)
+    error = refused({"tenant_domains": ["ok.example", _tenant_domain(254)]})
+    assert "policy tenant_domains[1]" in str(error)
+    assert "must be 1 to 253 characters long" in str(error)
+
+
+def test_a_feed_age_of_8760_hours_is_accepted_and_8761_is_refused() -> None:
+    assert policy_module.MAX_FEED_HOURS == 8760
+    at_limit = {"warn": 8760, "deny_reviewed_tiers": 8760}
+    assert parse({"feed_max_age_hours": at_limit}).feed_max_age_hours == FeedAge(
+        warn=8760, deny_reviewed_tiers=8760
+    )
+    for ages, place in (
+        ({"warn": 24, "deny_reviewed_tiers": 8761}, "feed_max_age_hours.deny_reviewed_tiers"),
+        ({"warn": 8761, "deny_reviewed_tiers": 8761}, "feed_max_age_hours.warn"),
+    ):
+        error = refused({"feed_max_age_hours": ages})
+        assert f"policy {place}" in str(error)
+        assert "from 1 to 8760" in str(error)
+
+
 @pytest.mark.parametrize(
     ("key", "count"), [("approved", 10_001), ("forbidden", 10_001), ("tenant_domains", 1001)]
 )
