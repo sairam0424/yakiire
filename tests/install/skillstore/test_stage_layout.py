@@ -213,3 +213,30 @@ def test_stage_discard_never_enters_a_link_to_a_folder_outside_the_stage(tmp_pat
     assert not os.path.lexists(dest)
     assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o755
     assert (outside / "keep.txt").read_text() == "keep\n"
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root ignores folder permissions: the delete never fails"
+)
+def test_stage_discard_retry_leaves_a_stage_it_could_not_delete_as_owner_only_0700(
+    tmp_path: Path,
+) -> None:
+    """The discard retry gives every stage folder exactly 0700, never a wider mode.
+
+    The stage's parent is read-only, so the final removal of the stage root is refused even after
+    the retry has emptied the stage: `discard_stage` raises PermissionError and the root stays. The
+    mode the retry left on that leftover is the only trace of the chmod, so it must be the
+    owner-only 0700 (a 0777 leftover would be open to every local user), and the stage must be
+    emptied (the retry did its job as far as the permissions let it).
+    """
+    dest = _clean_stage(tmp_path)
+    (dest / "sub").chmod(0o644)
+    parent = dest.parent
+    parent.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            discard_stage(dest)
+        assert stat.S_IMODE(os.lstat(dest).st_mode) == 0o700
+        assert list(dest.iterdir()) == []
+    finally:
+        parent.chmod(0o755)
