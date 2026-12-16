@@ -53,6 +53,9 @@ from tests.supplychain.gate_support import (
     make_scan,
     make_tree,
     signed_result,
+    source,
+    trusted_signer,
+    unsigned_result,
 )
 from yakiire.core.events import NullSink
 from yakiire.core.folderhash import folder_hash
@@ -374,6 +377,48 @@ def test_a_tree_path_that_is_a_file_cannot_be_hashed(tmp_path: Path) -> None:
         inputs, candidate=dataclasses.replace(inputs.candidate, tree=tmp_path / "SKILL.md")
     )
     assert shown.decide().reason == "tree_unhashable"
+
+
+def _decided_with_evidence(tmp_path: Path, level: int, *, tree_is_a_file: bool) -> "GateDecision":
+    """The default case with a pinned commit and provenance evidence for `level`, over the tree
+    folder (its index entry names the tree's hash) or over a path that is a file and so cannot be
+    hashed (its index entry has no `content_hash`, which is all the entry can say of that tree)."""
+    inputs = make(tmp_path)
+    content_hash = None if tree_is_a_file else folder_hash(tmp_path)
+    signers = () if level == 1 else (trusted_signer(level),)
+    result = unsigned_result(content_hash) if level == 1 else signed_result(content_hash)
+    candidate = dataclasses.replace(
+        inputs.candidate,
+        tree=tmp_path / "SKILL.md" if tree_is_a_file else tmp_path,
+        source=source(pinned=True),
+        provenance=result,
+    )
+    policy = dataclasses.replace(inputs.policy, trusted_signers=signers)
+    return dataclasses.replace(inputs, candidate=candidate, policy=policy).decide()
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_a_tree_that_cannot_be_hashed_matches_no_index_entry_even_one_without_a_hash(
+    tmp_path: Path, level: int
+) -> None:
+    """The record of a deny says what the gate saw: an index entry with no `content_hash` and a
+    tree with no hash are not "equal", so a pinned commit or a verified signer proves nothing about
+    a tree that was never hashed (the decision is the same either way: the record is not)."""
+    got = _decided_with_evidence(tmp_path, level, tree_is_a_file=True)
+    assert (got.decision, got.reason) == ("deny", "tree_unhashable")
+    assert got.scanned_hash is None
+    assert got.observed["provenance_level"] == 0
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_the_same_evidence_over_a_tree_that_hashes_and_matches_gives_its_level(
+    tmp_path: Path, level: int
+) -> None:
+    """The control of the test above: the evidence it builds is real, the level 0 comes from the
+    tree that cannot be hashed and not from a malformed result."""
+    got = _decided_with_evidence(tmp_path, level, tree_is_a_file=False)
+    assert got.scanned_hash == folder_hash(tmp_path)
+    assert got.observed["provenance_level"] == level
 
 
 def test_a_scan_of_another_tree_is_an_input_mismatch(tmp_path: Path) -> None:
