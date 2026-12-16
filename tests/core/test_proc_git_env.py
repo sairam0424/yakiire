@@ -230,3 +230,38 @@ def test_a_ceiling_stops_git_from_finding_an_outer_repository(tmp_path: Path) ->
 def test_the_module_says_that_cwd_must_not_be_an_untrusted_tree() -> None:
     assert "untrusted" in (proc.__doc__ or "")
     assert PYTHON
+
+
+# --- an environment that is not a mapping of strings is a ProcRefused, whatever the program -------
+
+SPOILED_ENVS = [
+    pytest.param(lambda env: None, "env must be a mapping", id="none"),
+    pytest.param(lambda env: list(env), "env must be a mapping", id="a-list-of-names"),
+    pytest.param(lambda env: "HOME=/tmp", "env must be a mapping", id="a-string"),
+    pytest.param(lambda env: {**env, "HOME": 5}, "no valid value", id="home-is-an-int"),
+    pytest.param(
+        lambda env: {**env, "GIT_CONFIG_GLOBAL": 5}, "no valid value", id="config-global-is-an-int"
+    ),
+    pytest.param(
+        lambda env: {**env, "GIT_CEILING_DIRECTORIES": 5}, "no valid value", id="ceiling-is-an-int"
+    ),
+    pytest.param(
+        lambda env: {**env, "GH_CONFIG_DIR": 5}, "no valid value", id="gh-config-dir-is-an-int"
+    ),
+]
+TAILS = {"git": TOPLEVEL, "gh": ["api", "--", "repos/o/r"]}
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("program", ["git", "gh"])
+@pytest.mark.parametrize(("spoil", "says"), SPOILED_ENVS)
+def test_a_bad_environment_is_a_refusal_before_the_git_rules_read_it(
+    entry: Any, program: str, spoil: Any, says: str, tmp_path: Path
+) -> None:
+    """The shape of the environment is checked before the git rule reads its values: a caller that
+    catches ProcError must not meet a TypeError or an AttributeError from the rule."""
+    binary = marker_program(tmp_path / "bin", program, tmp_path / "marker")
+    env = spoil(gh_env(tmp_path) if program == "gh" else pinned_env(tmp_path))
+    with pytest.raises(ProcRefused, match=says):
+        entry([binary, *TAILS[program]], env, tmp_path, [tmp_path / "bin"])
+    assert not (tmp_path / "marker").exists()

@@ -21,6 +21,7 @@ from tests.core.test_proc import (
     pinned_env,
     replacing,
 )
+from tests.core.test_proc_resolve import shown_texts
 from yakiire.core import proc
 from yakiire.core.proc import ProcRefused
 
@@ -294,3 +295,64 @@ def test_a_row_takes_positionals_only_after_the_marker(
 
 def test_the_only_programs_with_rows_are_git_and_gh() -> None:
     assert {key[0] for key in proc.ARGUMENT_RULES} == {proc.GIT_PROGRAM, proc.GH_PROGRAM}
+
+
+# --- a refusal never shows an argument ---------------------------------------------------------
+
+MARK = "ARG-NEEDLE-4d2f"
+LEAKY = [
+    pytest.param("git", ["rev-parse", f"--opt={MARK}"], "not allowed here", id="git-option"),
+    pytest.param("git", ["rev-parse", f"--{MARK}"], "not allowed here", id="git-bare-option"),
+    pytest.param(
+        "git", ["rev-parse", f"--show-toplevel={MARK}"], "not allowed here", id="git-switch-value"
+    ),
+    pytest.param("git", [f"--{MARK}=x", "rev-parse"], "git-dir", id="git-option-before-verb"),
+    pytest.param(
+        "git", [f"--git-dir=relative/{MARK}", "fetch"], "git-dir", id="git-relative-git-dir"
+    ),
+    pytest.param("git", ["-c", f"core.sshCommand={MARK}", "ls-remote"], "git-dir", id="git-dash-c"),
+    pytest.param("git", [MARK], "not an allowed subcommand", id="git-verb"),
+    pytest.param("git", ["config", "--get", MARK], "not an allowed subcommand", id="git-config"),
+    pytest.param("git", ["fetch", MARK], "positional argument", id="git-positional"),
+    pytest.param("git", ["fetch", "--depth", f"-{MARK}"], "plain value", id="git-dashed-value"),
+    pytest.param("git", ["fetch", f"--depth=-{MARK}"], "plain value", id="git-dashed-glued"),
+    pytest.param(
+        "git", ["fetch", "--", f"-{MARK}"], "after the end of options", id="git-dashed-after-marker"
+    ),
+    pytest.param("git", ["push", "--", f"+{MARK}"], "this row refuses", id="git-forced-ref"),
+    pytest.param("git", ["push", "--", f":{MARK}"], "this row refuses", id="git-deleted-ref"),
+    pytest.param("gh", ["api", f"--hostname={MARK}", "--", "x"], "not allowed here", id="gh-opt"),
+    pytest.param(
+        "gh", ["api", "--method", MARK, "--", "x"], "may only be one of", id="gh-method-value"
+    ),
+    pytest.param(
+        "gh", ["api", f"--method={MARK}", "--", "x"], "may only be one of", id="gh-method-glued"
+    ),
+    pytest.param("gh", [MARK], "not an allowed subcommand", id="gh-verb"),
+    pytest.param("gh", ["pr", MARK], "not an allowed subcommand", id="gh-second-word"),
+    pytest.param("gh", ["--repo", MARK, "api"], "not an allowed subcommand", id="gh-global"),
+    pytest.param("gh", ["api", MARK], "positional argument", id="gh-positional"),
+    pytest.param(
+        "gh", ["api", "--", f"-{MARK}"], "after the end of options", id="gh-dashed-after-marker"
+    ),
+    pytest.param(
+        "gh",
+        ["attestation", "verify", "--repo", f"-{MARK}", "--", "x"],
+        "plain value",
+        id="gh-dashed-value",
+    ),
+]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(("program", "tail", "says"), LEAKY)
+def test_a_refusal_of_an_argument_never_shows_the_argument(
+    entry: Any, program: str, tail: list[str], says: str, tmp_path: Path
+) -> None:
+    """The module promises "never an argument and never the value of a variable": the refusal says
+    which argument by its number and why, and the marker in the token reaches no text of the error.
+    `says` pins that each case is refused by the rule it is made for, not by an earlier one."""
+    with pytest.raises(ProcRefused, match=says) as caught:
+        entry(program, tail, tmp_path)
+    assert [text for text in shown_texts(caught.value) if MARK in text] == []
+    assert not (tmp_path / "marker").exists()

@@ -8,6 +8,7 @@ writes a marker when it is started, so that a refusal is shown to have started n
 """
 
 import os
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -252,3 +253,67 @@ def test_exec_replace_is_handed_the_absolute_file_found_on_the_path(tmp_path: Pa
         )
     assert caught.value.file == gemini
     assert caught.value.argv == [gemini, "--version"]
+
+
+# --- a refusal never shows the path or the PATH it refused -------------------------------------
+
+NEEDLE = "PATH-NEEDLE-5b9a"
+PLANTED_KINDS = [
+    "absolute-untrusted",
+    "absolute-without-trusted-folders",
+    "sibling-whose-name-starts-with-the-trusted-name",
+    "dot-dot-out-of-the-trusted-folder",
+    "relative-from-here",
+    "relative-dot-dot",
+]
+
+
+def shown_texts(error: BaseException) -> list[str]:
+    """Every text of `error` that a caller, a log or a traceback could show."""
+    return [
+        str(error),
+        repr(error),
+        *map(str, error.args),
+        "".join(traceback.format_exception(error)),
+    ]
+
+
+def planted_path(kind: str, home: Path) -> tuple[str, Any, Path]:
+    """(the program as the caller names it, the trusted folders it gives, the folder to stand in);
+    NEEDLE is in the name of the program."""
+    evil = marker_program(home / f"evil-{NEEDLE}", "git", home / "marker")
+    sibling = marker_program(home / f"bin-{NEEDLE}", "git", home / "marker")
+    (home / "bin").mkdir(exist_ok=True)
+    trusted = [home / "bin"]
+    out_of_it = f"{home / 'bin'}{os.sep}..{os.sep}evil-{NEEDLE}{os.sep}git"
+    cases = {
+        "absolute-untrusted": (evil, trusted, home),
+        "absolute-without-trusted-folders": (evil, None, home),
+        "sibling-whose-name-starts-with-the-trusted-name": (sibling, trusted, home),
+        "dot-dot-out-of-the-trusted-folder": (out_of_it, trusted, home),
+        "relative-from-here": (f"evil-{NEEDLE}{os.sep}git", trusted, home),
+        "relative-dot-dot": (f"..{os.sep}evil-{NEEDLE}{os.sep}git", trusted, home / "bin"),
+    }
+    return cases[kind]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("kind", PLANTED_KINDS)
+def test_a_refusal_of_a_program_path_does_not_show_the_path(
+    entry: Any, kind: str, tmp_path: Path
+) -> None:
+    program, trusted, standing = planted_path(kind, tmp_path)
+    with pytest.raises(ProcRefused, match="trusted") as caught:
+        entry([program, *GIT_TAIL], pinned_env(tmp_path), standing, trusted)
+    assert [text for text in shown_texts(caught.value) if NEEDLE in text] == []
+    assert not (tmp_path / "marker").exists()
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_refusal_of_a_bad_path_variable_does_not_show_its_value(
+    entry: Any, tmp_path: Path
+) -> None:
+    env = {**pinned_env(tmp_path), "PATH": f"rel-{NEEDLE}{os.pathsep}/usr/bin"}
+    with pytest.raises(ProcRefused, match="PATH") as caught:
+        entry(["git", *GIT_TAIL], env, tmp_path)
+    assert [text for text in shown_texts(caught.value) if NEEDLE in text] == []

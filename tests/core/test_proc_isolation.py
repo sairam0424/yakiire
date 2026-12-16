@@ -179,3 +179,37 @@ def test_run_leaves_the_caller_sigpipe_as_it_found_it(tmp_path: Path) -> None:
     before = signal.getsignal(signal.SIGPIPE)
     assert run_py(tmp_path, "pass", stdin=b"data").returncode == 0
     assert signal.getsignal(signal.SIGPIPE) == before
+
+
+# --- PROC-4: -I must be the FIRST flag, not a flag somewhere in the list --------------------------
+
+NOT_FIRST = [
+    pytest.param(["-c", "import json", "-I"], "json", id="after-the-code"),
+    pytest.param(["-c", "pass", "-I"], "json", id="after-a-trivial-code"),
+    pytest.param(["-m", "calendar", "-I"], "calendar", id="after-the-module"),
+    pytest.param(["-X", "dev", "-I", "-m", "calendar"], "calendar", id="after-an-x-option"),
+    pytest.param(["-E", "-I", "-c", "import json"], "json", id="after-the-ignore-env-flag"),
+    pytest.param(["-P", "-I", "-m", "calendar"], "calendar", id="after-the-safe-path-flag"),
+]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(("flags", "module"), NOT_FIRST)
+def test_isolated_mode_that_is_not_the_first_flag_is_refused(
+    entry: Any, flags: list[str], module: str, tmp_path: Path
+) -> None:
+    """`python -c CODE -I` hands -I to the program as an argument: the interpreter is not isolated
+    and the working folder is first on sys.path (a planted json.py or calendar.py runs). The rule
+    is one position (argv[1]), not "-I somewhere in the list"."""
+    work, marker = plant(tmp_path, module)
+    with pytest.raises(ProcRefused, match="-I"):
+        entry([PYTHON, *flags], base_env(tmp_path), work)
+    assert not marker.exists()
+
+
+def test_a_dash_i_after_the_first_flag_is_data_for_the_program_and_it_starts(
+    tmp_path: Path,
+) -> None:
+    """The control: the same -I given as an argument of an isolated program is not refused."""
+    argv = [PYTHON, "-I", "-c", "import sys; print(sys.argv[1:])", "-I"]
+    assert start_run(argv, base_env(tmp_path), tmp_path).stdout == b"['-I']\n"

@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from tests.core.test_proc import marker_program, pinned_env
+from tests.core.test_proc import marker_program, pinned_env, wait_until
 from tests.core.test_proc_resolve import ENTRIES, GIT_TAIL, start_run
 from yakiire.core.proc import ProcRefused
 
@@ -68,3 +68,47 @@ def test_the_control_the_same_program_starts_when_its_folder_is_an_absolute_entr
     result = start_run([program, *GIT_TAIL], pinned_env(tmp_path), tmp_path, [tmp_path / "bin"])
     assert result.stdout == b"ran\n"
     assert marker.exists()
+
+
+# --- the folder of the program is exactly one of the trusted folders ------------------------------
+
+NEIGHBOURS = [
+    pytest.param("bin/sub", "bin", id="program-in-a-subfolder-of-the-trusted-folder"),
+    pytest.param("bin-evil", "bin", id="program-in-a-sibling-named-like-the-trusted-folder"),
+    pytest.param("bin", "bin/sub", id="program-in-the-folder-above-the-trusted-folder"),
+    pytest.param("bin", "bin-evil", id="program-in-a-folder-the-trusted-name-starts-with"),
+]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(("where", "trusted"), NEIGHBOURS)
+def test_a_folder_that_only_looks_like_the_trusted_one_is_refused(
+    entry: Any, where: str, trusted: str, tmp_path: Path
+) -> None:
+    """A rule on the prefix of the path ("startswith") would accept every case here; the folder of
+    the program must be EXACTLY one of trusted_dirs (PROC-1)."""
+    marker = tmp_path / "marker"
+    program = marker_program(tmp_path / where, "git", marker)
+    (tmp_path / trusted).mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ProcRefused, match="trusted"):
+        entry([program, *GIT_TAIL], pinned_env(tmp_path), tmp_path, [tmp_path / trusted])
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_the_control_the_program_in_the_trusted_folder_itself_starts_beside_its_neighbours(
+    entry: Any, tmp_path: Path
+) -> None:
+    """Without this, a layout that could never start a program would make every refusal above
+    true: the program is in `bin` itself, the neighbours exist and hold programs of their own."""
+    marker = tmp_path / "marker"
+    marker_program(tmp_path / "bin" / "sub", "git", tmp_path / "other-marker")
+    marker_program(tmp_path / "bin-evil", "git", tmp_path / "other-marker")
+    program = marker_program(tmp_path / "bin", "git", marker)
+    try:
+        entry([program, *GIT_TAIL], pinned_env(tmp_path), tmp_path, [tmp_path / "bin"])
+    except AssertionError as error:  # exec_replace: handed to never_exec, which says it would start
+        assert "about to be started" in str(error)
+    else:
+        wait_until(marker.exists, "the program of the trusted folder to start")
+    assert not (tmp_path / "other-marker").exists()
