@@ -282,6 +282,29 @@ def test_catalog_index_behind_a_dot_yakiire_link_out_of_the_release_is_none(
     assert read_release_index(root) is None
 
 
+def test_catalog_index_behind_a_dot_yakiire_link_to_a_sibling_release_is_none(
+    world: TempWorld,
+) -> None:
+    sibling = new_release(world, "sibling")
+    write_tree(sibling, {INDEX_FILE: '{"provenance": "the-sibling-release"}'})
+    root = new_release(world)
+    (root / ".yakiire").symlink_to(sibling / ".yakiire")
+    reachable = json.loads((root / INDEX_FILE).read_text(encoding="utf-8"))
+    assert reachable == {"provenance": "the-sibling-release"}
+    assert read_release_index(root) is None
+
+
+def test_catalog_index_behind_a_dot_yakiire_link_to_the_parent_folder_is_none(
+    world: TempWorld,
+) -> None:
+    root = new_release(world)
+    write_tree(root.parent, {"index.json": '{"provenance": "the-parent-folder"}'})
+    (root / ".yakiire").symlink_to(root.parent)
+    reachable = json.loads((root / INDEX_FILE).read_text(encoding="utf-8"))
+    assert reachable == {"provenance": "the-parent-folder"}
+    assert read_release_index(root) is None
+
+
 def test_catalog_index_is_read_through_a_current_link_to_the_release(world: TempWorld) -> None:
     root = new_release(world)
     write_tree(root, {INDEX_FILE: '{"schema": "s"}'})
