@@ -296,6 +296,8 @@ def test_a_value_of_the_wrong_type_is_refused(key: str, bad: object) -> None:
         ("approved", "a\nb"),
         ("approved", "a\x1b[31m"),
         ("approved", "a\u202eb"),
+        ("approved", "a\u2028b"),
+        ("approved", "a\u2029b"),
         ("approved", "a" * 1025),
         ("forbidden", ["x"]),
         ("forbidden", {"id": "x"}),

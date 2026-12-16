@@ -112,6 +112,13 @@ ECHO_CASES: Final[list[Case]] = [
     ("control_newline", _approved("a\n" + SENTINEL), "policy approved[1]", "control or format"),
     ("control_escape", _approved("\x1b[31m" + SENTINEL), "policy approved[1]", "control or format"),
     ("control_bidi", _approved("\u202e" + SENTINEL), "policy approved[1]", "control or format"),
+    ("control_line_sep", _approved("\u2028" + SENTINEL), "policy approved[1]", "control or format"),
+    (
+        "control_paragraph_sep",
+        _approved("\u2029" + SENTINEL),
+        "policy approved[1]",
+        "control or format",
+    ),
     ("not_a_string", _approved([SENTINEL]), "policy approved[1]", "must be a string"),
     # _sha256: a string that is not a digest, and values that are not strings.
     ("digest_text", _digest(SENTINEL), "[1].sha256", "64 lowercase"),

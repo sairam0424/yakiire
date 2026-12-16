@@ -71,6 +71,23 @@ CASES: Final[list[tuple[str, Indicator, AssetView, AssetView, str]]] = [
         AssetView("skill", signer_identity=None),
         "unsanctioned",
     ),
+    # A different origin is not the named origin, and a different signer is not the named signer:
+    # a check that only asks "has it an origin" or "is it signed at all" would approve (or forbid)
+    # every such asset, so each miss must come from someone else, not from no one.
+    (
+        "publisher_other_origin",
+        PublisherIndicator("evil-market"),
+        AssetView("plugin", origin="evil-market"),
+        AssetView("plugin", origin="good-market"),
+        "unsanctioned",
+    ),
+    (
+        "signer_other_identity",
+        SignerIndicator(SIGNER_IDENTITY),
+        AssetView("skill", signer_identity=SIGNER_IDENTITY),
+        AssetView("skill", signer_identity=SIGNER_IDENTITY + "-other"),
+        "unsanctioned",
+    ),
 ]
 IDS: Final = [case[0] for case in CASES]
 
