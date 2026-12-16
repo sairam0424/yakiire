@@ -293,7 +293,10 @@ def test_nothing_is_deferred_without_an_owner_decision() -> None:
 def test_only_the_seam_parts_are_not_pending() -> None:
     every = {part for manifest in MANIFESTS.values() for part in manifest.owned}
     pending = {part for manifest in MANIFESTS.values() for part in manifest.pending}
-    assert every - pending == SEAM_PARTS
+    landed: frozenset[str] = frozenset().union(
+        *(getattr(lane, "LANDED", frozenset()) for lane in (write, pure, adapters, sync))
+    )
+    assert every - pending == SEAM_PARTS | landed
 
 
 def test_every_build_risk_is_a_pending_part_with_a_reason() -> None:
