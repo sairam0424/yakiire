@@ -12,6 +12,11 @@ line, a line added, and the anchor. Each case is built so that a verifier that s
 comparison, compares only the length of the mirror, escapes non-ASCII text, or orders by `ts`
 instead of `id` gives another answer (the first two here, the others in test_ledger_golden.py and
 test_ledger_ids.py).
+
+The third fix round adds the type refusal of the two nullable text columns: a BLOB in `folder_hash`
+or `tier` (the table has no typeof CHECK on them) is `row_malformed` for `verify_chain` and for the
+heal of an append, also when a forger re-seals the hash and the mirror line over `str(blob)`; a
+parser that accepts the blob gives `hash_mismatch` for a plain edit and passes the re-sealed row.
 """
 
 from pathlib import Path
@@ -19,15 +24,19 @@ from pathlib import Path
 import pytest
 
 from tests.supplychain.ledger_support import (
+    SUBJECT,
     Store,
     canonical,
     delete_row,
     edit_column,
+    expected_line,
     make_store,
     mirror_lines,
     open_ledger,
+    sealed,
     six_events,
     spaced_id,
+    stored_rows,
 )
 
 THIRD = 2
@@ -100,6 +109,52 @@ def test_a_row_that_is_not_an_event_is_malformed_and_named(tmp_path: Path) -> No
     edit_column(store.conn, events[-1].id, "id", "not-a-ulid")
     report = open_ledger(store).verify_chain()
     assert (report.bad_id, report.reason) == ("not-a-ulid", "row_malformed")
+
+
+def _head_with_a_blob(store: Store, column: str, *, resealed: bool) -> str:
+    """Put a BLOB into `folder_hash` or `tier` of the head row (the table has no typeof CHECK on
+    them) and return that row's id. With `resealed` the row also gets the hash and the mirror line
+    that a forger computes over the text form of the blob, `str(blob)`, so that the row passes every
+    other check of the walk and only its type can refuse it."""
+    head = stored_rows(store.conn)[-1]
+    edit_column(store.conn, head["id"], column, b"\x00\xffsmuggled")
+    if resealed:
+        forged = sealed({**head, column: str(b"\x00\xffsmuggled")})
+        edit_column(store.conn, head["id"], "hash", forged["hash"])
+        lines = mirror_lines(store.mirror)
+        _write_mirror(store, [*lines[:-1], expected_line(forged)])
+    return str(head["id"])
+
+
+@pytest.mark.parametrize("resealed", [False, True])
+@pytest.mark.parametrize("column", ["folder_hash", "tier"])
+def test_a_blob_in_a_text_column_is_a_malformed_row_not_a_hash_mismatch(
+    tmp_path: Path, column: str, resealed: bool
+) -> None:
+    store = make_store(tmp_path)
+    six_events(store)
+    head_id = _head_with_a_blob(store, column, resealed=resealed)
+    report = open_ledger(store).verify_chain()
+    assert (report.ok, report.bad_id, report.reason) == (False, head_id, "row_malformed")
+
+
+@pytest.mark.parametrize("resealed", [False, True])
+@pytest.mark.parametrize("column", ["folder_hash", "tier"])
+def test_the_heal_refuses_an_append_over_a_blob_in_a_text_column_and_writes_nothing(
+    tmp_path: Path, column: str, resealed: bool
+) -> None:
+    from yakiire.supplychain.errors import LedgerTampered
+
+    store = make_store(tmp_path)
+    six_events(store)
+    _head_with_a_blob(store, column, resealed=resealed)
+    before_rows, before_mirror = stored_rows(store.conn), store.mirror.read_bytes()
+    with pytest.raises(LedgerTampered, match="row_malformed"):
+        open_ledger(store).append(
+            "scan", SUBJECT, folder_hash=None, tier=None, actor="local", detail={}
+        )
+    assert stored_rows(store.conn) == before_rows
+    assert store.mirror.read_bytes() == before_mirror
 
 
 def test_a_mirror_one_line_behind_is_a_warning_and_never_tamper(tmp_path: Path) -> None:
