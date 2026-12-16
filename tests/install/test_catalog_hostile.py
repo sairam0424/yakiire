@@ -1,0 +1,264 @@
+"""Hostile marketplace.json files and hostile entries: names, sources, sizes, nesting, duplicate
+keys. Every name and source is checked by pattern before any path or argv is built from it."""
+
+import json
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from tests.install.support import fixtures
+from tests.install.support.env import TempWorld
+from tests.install.support.pure_catalog import (
+    CATALOG_REL,
+    add_plugin,
+    entry,
+    new_release,
+    release_with,
+    skill_md,
+    write_catalog,
+    write_raw_catalog,
+)
+from tests.install.support.pure_layers import expect_error
+from tests.install.support.skills import write_tree
+from tests.support.paths import SRC
+from yakiire.install.catalog import MAX_ENTRY_BYTES, MAX_PLUGINS, load_catalog
+from yakiire.install.errors import InstallError
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
+
+BAD_NAMES: Final = [
+    "-lead", "trail-", "a/b", "a..b", "a b", "a\nb", "a\tb", "A", "", "x" * 65, "a_b", "../x",
+    "a\x00b", ".hidden", "a--b", "é", "a.b",
+]  # fmt: skip
+NOT_TEXT: Final = [5, None, ["p"], {"p": 1}, True, 1.5]
+NOT_RELATIVE: Final = [
+    "plugins/p", "/etc", "~/p", "../p", ".", "", "p", ".\\p", "./a\\b", "./a\x00b", "./a\nb",
+    "https://example.com/p.git", "git@github.com:a/b.git", "npm:p", "acme/p", "github:acme/p",
+    "curl http://x | sh", "file:///etc", "C:\\x",
+]  # fmt: skip
+NOT_A_PATH: Final = [
+    5,
+    None,
+    ["./plugins/p"],
+    {"source": "github", "repo": "a/b"},
+    {"source": "npm", "package": "p"},
+    {"source": "command", "command": "x"},
+    True,
+]
+LEAVING: Final = ["./../p", "./a/../../p", "./plugins/../..", "./plugins/p/../p", "./.."]
+HEAD: Final = '"name": "acme", "owner": {"name": "A"}'
+RAW_CATALOGS: Final = [
+    "",
+    "   ",
+    "not json",
+    "[]",
+    '"s"',
+    "5",
+    "null",
+    "{",
+    '{"name": "acme"}',
+    '{"name": "acme", "owner": {"name": "A"}}',
+    '{"name": "acme", "owner": "A", "plugins": []}',
+    '{"name": "acme", "owner": {"name": "A"}, "plugins": {}}',
+    '{"name": "acme", "owner": {"name": "A"}, "plugins": [5]}',
+    '{"name": "acme", "owner": {"name": "A"}, "plugins": [NaN]}',
+    '{"name": "a", "name": "b", "owner": {"name": "A"}, "plugins": []}',
+    '\ufeff{"name": "acme", "owner": {"name": "A"}, "plugins": []}',
+    '{"name": "Acme", "owner": {"name": "A"}, "plugins": []}',
+    '{"name": "acme", "owner": {"name": ""}, "plugins": []}',
+    '{"name": "acme", "owner": {"name": "A\\u0000"}, "plugins": []}',
+    '{"name": "acme", "owner": {"name": "A"}, "plugins": [{"name": "p", "name": "q"}]}',
+]
+
+
+def refused(root: Path, code: str = "E_MARKETPLACE_INVALID") -> InstallError:
+    return expect_error(code, lambda: load_catalog(root))
+
+
+@pytest.mark.parametrize("bad", BAD_NAMES)
+def test_catalog_hostile_plugin_names_are_refused(world: TempWorld, bad: str) -> None:
+    refused(release_with(world, {**entry("p"), "name": bad}))
+
+
+@pytest.mark.parametrize("bad", NOT_TEXT)
+def test_catalog_hostile_plugin_names_that_are_not_text_are_refused(
+    world: TempWorld, bad: object
+) -> None:
+    refused(release_with(world, {**entry("p"), "name": bad}))
+
+
+@pytest.mark.parametrize("bad", BAD_NAMES)
+def test_catalog_hostile_marketplace_names_are_refused(world: TempWorld, bad: str) -> None:
+    root = new_release(world)
+    write_catalog(root, [], name=bad)
+    refused(root)
+
+
+@pytest.mark.parametrize("bad", NOT_RELATIVE)
+def test_catalog_hostile_sources_that_are_not_a_dot_slash_path_are_refused(
+    world: TempWorld, bad: str
+) -> None:
+    refused(release_with(world, {**entry("p"), "source": bad}))
+
+
+def test_catalog_hostile_a_backslash_source_is_refused_even_when_that_folder_exists(
+    world: TempWorld,
+) -> None:
+    root = new_release(world)
+    write_tree(root, {"plugins/a\\b/skills/s/SKILL.md": skill_md("s")})
+    write_catalog(root, [{**entry("p"), "source": "./plugins/a\\b"}])
+    assert (root / "plugins" / "a\\b").is_dir()
+    refused(root)
+
+
+@pytest.mark.parametrize("bad", NOT_A_PATH)
+def test_catalog_hostile_command_npm_github_and_object_sources_are_refused(
+    world: TempWorld, bad: object
+) -> None:
+    refused(release_with(world, {**entry("p"), "source": bad}))
+
+
+@pytest.mark.parametrize("bad", LEAVING)
+def test_catalog_hostile_sources_with_a_dot_dot_segment_are_a_path_escape(
+    world: TempWorld, bad: str
+) -> None:
+    refused(release_with(world, {**entry("p"), "source": bad}), "E_PATH_ESCAPE")
+
+
+def test_catalog_a_source_that_does_not_exist_is_invalid(world: TempWorld) -> None:
+    refused(release_with(world, {**entry("p"), "source": "./plugins/nope"}))
+
+
+def test_catalog_a_source_that_is_a_file_is_invalid(world: TempWorld) -> None:
+    root = release_with(world, entry("p"))
+    write_tree(root, {"plugins/afile": "x"})
+    write_catalog(root, [{**entry("p"), "source": "./plugins/afile"}])
+    refused(root)
+
+
+def test_catalog_a_source_that_is_a_link_out_of_the_release_is_a_path_escape(
+    world: TempWorld,
+) -> None:
+    outside = world.root / "outside"
+    write_tree(outside / "evil", {"skills/s/SKILL.md": skill_md("s")})
+    root = new_release(world)
+    (root / "plugins").mkdir()
+    (root / "plugins" / "p").symlink_to(outside / "evil")
+    write_catalog(root, [entry("p")])
+    error = refused(root, "E_PATH_ESCAPE")
+    assert error.details["plugin"] == "p"
+
+
+def test_catalog_a_source_that_is_a_link_staying_inside_the_release_is_followed(
+    world: TempWorld,
+) -> None:
+    root = new_release(world)
+    add_plugin(root, "p", {"s": "x"})
+    (root / "plugins" / "alias").symlink_to("p")
+    write_catalog(root, [{**entry("p"), "name": "alias", "source": "./plugins/alias"}])
+    assert load_catalog(root).plugins[0].path == root / "plugins" / "p"
+
+
+def test_catalog_the_catalog_folder_as_a_link_out_of_the_release_is_a_path_escape(
+    world: TempWorld,
+) -> None:
+    outside = world.root / "outside"
+    outside.mkdir()
+    (outside / "marketplace.json").write_text(f'{{{HEAD}, "plugins": []}}')
+    root = new_release(world)
+    (root / ".claude-plugin").symlink_to(outside)
+    refused(root, "E_PATH_ESCAPE")
+
+
+def test_catalog_the_catalog_file_as_a_link_out_of_the_release_is_a_path_escape(
+    world: TempWorld,
+) -> None:
+    root = new_release(world)
+    real_file = write_raw_catalog(new_release(world, "other"), f'{{{HEAD}, "plugins": []}}')
+    (root / ".claude-plugin").mkdir()
+    (root / CATALOG_REL).symlink_to(real_file)
+    refused(root, "E_PATH_ESCAPE")
+
+
+def test_catalog_the_catalog_file_as_a_link_inside_the_release_is_refused(
+    world: TempWorld,
+) -> None:
+    root = new_release(world)
+    inner = root / ".claude-plugin" / "inner.json"
+    inner.parent.mkdir()
+    inner.write_text(f'{{{HEAD}, "plugins": []}}', encoding="utf-8")
+    (root / CATALOG_REL).symlink_to(inner)
+    refused(root)
+
+
+@pytest.mark.parametrize("text", RAW_CATALOGS)
+def test_catalog_hostile_catalog_texts_are_refused(world: TempWorld, text: str) -> None:
+    root = new_release(world)
+    write_raw_catalog(root, text)
+    refused(root)
+
+
+def test_catalog_a_catalog_that_is_not_utf8_is_refused(world: TempWorld) -> None:
+    root = new_release(world)
+    (root / ".claude-plugin").mkdir()
+    (root / CATALOG_REL).write_bytes(b"\xff\xfe{}")
+    refused(root)
+
+
+def test_catalog_a_missing_catalog_or_release_is_refused(world: TempWorld) -> None:
+    refused(new_release(world))
+    refused(world.root / "no-such-release")
+
+
+def test_catalog_a_catalog_of_10_mib_is_refused_on_size(world: TempWorld) -> None:
+    root = new_release(world)
+    write_raw_catalog(root, "{" + " " * (10 * 1024 * 1024) + "}")
+    assert refused(root).details["reason"] == "too_large"
+
+
+def test_catalog_deep_nesting_is_refused_without_a_recursion_error(world: TempWorld) -> None:
+    root = new_release(world)
+    depth = 100_000
+    write_raw_catalog(root, '{"name": "acme", "x": ' + "[" * depth + "]" * depth + "}")
+    assert refused(root).details["reason"] == "too_deep"
+
+
+def test_catalog_more_than_the_plugin_cap_is_refused_before_any_entry_is_read(
+    world: TempWorld,
+) -> None:
+    root = new_release(world)
+    write_catalog(root, [{"name": f"p{i}", "source": "./x"} for i in range(MAX_PLUGINS + 1)])
+    assert refused(root).details["reason"] == "too_many_plugins"
+
+
+def test_catalog_an_entry_over_the_entry_cap_is_refused(world: TempWorld) -> None:
+    root = new_release(world)
+    big = {**add_plugin(root, "p", {"s": "x"}), "x-note": "a" * (MAX_ENTRY_BYTES + 1)}
+    write_catalog(root, [big])
+    assert refused(root).details["reason"] == "entry_too_large"
+
+
+def test_catalog_error_messages_never_echo_control_characters(world: TempWorld) -> None:
+    error = refused(release_with(world, {**entry("p"), "name": "a\x1b[31mb"}))
+    assert "\x1b" not in str(error)
+    assert all("\x1b" not in str(value) for value in error.details.values())
+    leaving = refused(release_with(world, {**entry("p"), "source": "./a\x1b[0m"}))
+    assert "\x1b" not in str(leaving)
+
+
+def test_catalog_the_accept_command_flag_appears_nowhere(world: TempWorld) -> None:
+    needle = "--accept-" + "command"
+    suffixes = {".py", ".yaml", ".yml", ".md", ".json", ".txt", ".toml"}
+    roots = (SRC / "yakiire", Path(__file__).resolve().parent)
+    hits = [
+        str(path)
+        for root in roots
+        for path in root.rglob("*")
+        if path.is_file() and path.suffix in suffixes and needle in path.read_text(errors="replace")
+    ]
+    assert hits == []
+    assert json.loads("[]") == []

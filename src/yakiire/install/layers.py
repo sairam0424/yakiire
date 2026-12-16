@@ -12,8 +12,8 @@ The fold only adds. A plugin or skill is seen first in one layer and later in ot
 layer is appended to its `declared_by`, its `agents` are unioned (no list means every agent, and
 that stays), and two pins must agree (`E_VERSION_CONFLICT` names both layers). Scalars are
 last-wins. A layer file is read through `core.safeio` (no symlink, no pipe, 256 KiB at most) and
-`core.strictyaml`. The catalog's always-on items are not folded here: they need the catalog, which
-is the next step.
+`core.strictyaml`. Given the catalog, `merge_layers` adds its always-on plugins as a synthetic
+company layer, `company:always-on`, after the company files (spec 5.3 step 5).
 """
 
 import os
@@ -28,6 +28,7 @@ from typing import Final
 from yakiire.core.safeio import Reason, UnsafeFile, read_untrusted_text
 from yakiire.core.terminal import printable
 from yakiire.install import persona, repo_root
+from yakiire.install.catalog_model import Catalog
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.layer_schema import (
     FileLayerKind,
@@ -47,6 +48,7 @@ LOCAL_FILE: Final = ".yakiire.local.yaml"
 USER_FILE: Final = "user.yaml"
 ENV_GROUP: Final = "YAKIIRE_GROUP"
 ENV_PERSONAS: Final = "YAKIIRE_PERSONAS"
+ALWAYS_ON_REF: Final = "company:always-on"
 _ENV_SPLIT: Final = re.compile(r"[,\s]+")
 _UNREADABLE: Final[Mapping[Reason, str]] = MappingProxyType(
     {
@@ -362,8 +364,24 @@ def _config_mcp(fields: Mapping[str, object]) -> McpConfig:
     )
 
 
-def merge_layers(docs: Sequence[LayerDoc]) -> EffectiveConfig:
-    """Fold `docs` (in layer order) into one configuration. Pure: no file, no environment."""
+def _with_always_on(docs: Sequence[LayerDoc], catalog: Catalog) -> tuple[LayerDoc, ...]:
+    """`docs` with the catalog's always-on plugins as one company layer after the company files."""
+    plugins = tuple(ItemRequest(kind="plugin", name=p.name) for p in catalog.always_on())
+    if not plugins:
+        return tuple(docs)
+    last_company = max((i for i, doc in enumerate(docs) if doc.kind == "company"), default=-1)
+    promoted = LayerDoc(kind="company", ref=ALWAYS_ON_REF, plugins=plugins)
+    return (*docs[: last_company + 1], promoted, *docs[last_company + 1 :])
+
+
+def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> EffectiveConfig:
+    """Fold `docs` (in layer order) into one configuration. Pure: no file, no environment.
+
+    With `catalog`, every plugin whose `metadata.tier` is `always-on` joins first, as the layer
+    `company:always-on` right after the company files, in catalog order.
+    """
+    if catalog is not None:
+        docs = _with_always_on(docs, catalog)
     group: str | None = None
     personas: tuple[str, ...] = ()
     agents: tuple[AgentId, ...] = ()
