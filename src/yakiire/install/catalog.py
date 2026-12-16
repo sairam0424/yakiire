@@ -331,10 +331,15 @@ def read_release_index(release_dir: Path) -> Mapping[str, object] | None:
     """`.yakiire/index.json` as a read-only mapping, None when absent or not a clean object.
 
     Read tolerantly: it never raises. Its shape belongs to S02; this function only hands the
-    object to the install gate as provenance input.
+    object to the install gate as provenance input. A `.yakiire` folder that is a link leaving
+    the release is not read (None), so a cloned marketplace cannot borrow the index of another.
     """
+    root = real(release_dir)
+    path = root / INDEX_FILE
+    if not is_within(root, path):
+        return None
     try:
-        document = _read_json(real(release_dir) / INDEX_FILE, INDEX_FILE, MAX_INDEX_BYTES)
+        document = _read_json(path, INDEX_FILE, MAX_INDEX_BYTES)
     except InstallError:
         return None
     return MappingProxyType(document) if isinstance(document, dict) else None

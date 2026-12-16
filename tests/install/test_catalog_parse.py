@@ -142,7 +142,21 @@ def test_catalog_a_bad_manifest_is_invalid(world: TempWorld, text: str) -> None:
 
 def test_catalog_always_on_is_the_exact_tier_in_catalog_order(world: TempWorld) -> None:
     root = new_release(world)
-    tiers = {"a": "always-on", "b": "standard", "c": "Always-On", "d": "always-on", "e": None}
+    tiers = {
+        "a": "always-on",
+        "b": "standard",
+        "c": "Always-On",
+        "d": "always-on",
+        "e": None,
+        # near misses: a substring, a prefix, a suffix or padding of the tier is not the tier
+        "f": "always-on-lite",
+        "g": "not-always-on",
+        "h": "always-on ",
+        "i": " always-on",
+        "j": "always-on-",
+        "k": "always-o",
+        "l": "alwayson",
+    }
     items: list[object] = []
     for name, tier in tiers.items():
         item = add_plugin(root, name, {f"{name}-skill": "x"})
@@ -151,6 +165,8 @@ def test_catalog_always_on_is_the_exact_tier_in_catalog_order(world: TempWorld) 
     catalog = load_catalog(root)
     assert [p.name for p in catalog.always_on()] == ["a", "d"]
     assert plugin_of(catalog, "c").tier == "Always-On"
+    for name, tier in tiers.items():
+        assert plugin_of(catalog, name).is_always_on is (tier == "always-on")
 
 
 def test_catalog_a_tier_key_on_the_entry_is_not_the_metadata_tier(world: TempWorld) -> None:
