@@ -74,7 +74,10 @@ from typing import Final
 
 GIT_TIMEOUT_S: Final = 60
 PLANNING_FOLDER: Final = "scratch-pad"
-NO_PLANNING: Final = f"no {PLANNING_FOLDER}/ with yakiire-wave-b1/RED-SET.md"
+PLANNING_SUBFOLDER: Final = "yakiire-wave-2"
+RED_SET_NAME: Final = "RED-SET.md"
+PLAN_NAME: Final = "PLAN-W2.json"
+NO_PLANNING: Final = f"no {PLANNING_FOLDER}/ with {PLANNING_SUBFOLDER}/{RED_SET_NAME}"
 # A line of the short summary of `pytest -rp`: the id of a test that passed, `PASSED path::name`.
 PASSED_LINE: Final = re.compile(r"^PASSED ([^\s:]+)::", re.MULTILINE)
 TAIL_CHARS: Final = 4000
@@ -484,11 +487,11 @@ def landing_problem(
 
 
 def planning_files(start: Path) -> tuple[Path, Path] | None:
-    """RED-SET.md and PLAN-B1.json of the first `scratch-pad/` above `start` that has both."""
+    """RED-SET.md and PLAN-W2.json of the first `scratch-pad/yakiire-wave-2/` above `start`."""
     for folder in start.parents:
         planning = folder / PLANNING_FOLDER
-        red_set = planning / "yakiire-wave-b1" / "RED-SET.md"
-        plan = planning / "yakiire-wave-b" / "PLAN-B1.json"
+        red_set = planning / PLANNING_SUBFOLDER / RED_SET_NAME
+        plan = planning / PLANNING_SUBFOLDER / PLAN_NAME
         if red_set.is_file() and plan.is_file():
             return red_set, plan
     return None
