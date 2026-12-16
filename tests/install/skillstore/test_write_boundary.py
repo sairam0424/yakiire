@@ -75,7 +75,7 @@ def test_a_full_install_run_only_writes_under_the_temp_tree(
     start = len(write_audit.writes())
     scope = make_scope(tmp_path)
     git = ["git", "-C", str(scope), "init", "-q"]
-    subprocess.run(git, check=True, capture_output=True)  # noqa: S603
+    subprocess.run(git, check=True, capture_output=True)
     jail = new_jail(scope, write_audit)
     lock = try_lock(jail)
     assert lock is not None
@@ -211,9 +211,7 @@ CHILD = textwrap.dedent(
 def test_two_processes_serialise_on_the_install_lock(tmp_path: Path) -> None:
     scope = make_scope(tmp_path)
     command = [sys.executable, "-c", CHILD, str(scope)]
-    child = subprocess.Popen(  # noqa: S603
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-    )
+    child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     assert child.stdin is not None and child.stdout is not None
     try:
         assert child.stdout.readline().strip() == "locked"

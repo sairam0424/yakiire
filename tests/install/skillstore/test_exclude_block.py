@@ -41,7 +41,7 @@ NAMES = ("slugify", "other")
 def git(cwd: Path, *args: str) -> None:
     command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
     command += ["-c", "protocol.file.allow=always", *args]
-    subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True)  # noqa: S603
+    subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True)
 
 
 def make_repo(path: Path) -> Path:

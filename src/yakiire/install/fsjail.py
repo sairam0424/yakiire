@@ -264,11 +264,18 @@ class FsJail:
             except OSError as exc:
                 raise self._leaf_error(exc, fd, parts) from exc
             try:
+                self._require_plain(leaf, parts)
                 action(leaf)
             finally:
                 os.close(leaf)
         finally:
             os.close(fd)
+
+    def _require_plain(self, leaf: int, parts: Parts) -> None:
+        """chmod and utime act on a file or a folder only; a FIFO, socket or device is refused."""
+        mode = os.fstat(leaf).st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            raise self._unsafe("not_regular_file", "/".join(parts), "is not a plain file or folder")
 
     def _parent(self, parts: Parts, *, create: bool) -> int:
         """Open the parent folder of a write, after the allow-list says it may be written."""

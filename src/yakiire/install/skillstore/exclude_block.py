@@ -10,9 +10,11 @@ scratch (no GIT_DIR, GIT_WORK_TREE or other ambient variable, global and system 
 GIT_OPTIONAL_LOCKS=0, 120 s), the file is `realpath(git rev-parse --git-common-dir)/info/exclude`,
 and that common dir is accepted only when it belongs to the scope root: it is the repository's own
 `.git` folder, or the `.git` file of a linked worktree or submodule links back to the scope root
-(`gitdir` and `commondir` agree, or `core.worktree` resolves to it). A `.git` file that points at
-another repository is refused. The file must be a regular file of ours; it is rewritten through a
-temporary file and one `os.replace` in the same folder. The only write outside the jail.
+(`gitdir` and `commondir` agree and the admin folder sits in `<common>/worktrees`, or
+`core.worktree` resolves to it). A `.git` file that points at another repository is refused.
+The file must be a regular file of ours and at most 1 MiB (a bigger one is refused, never cut);
+it is rewritten through a temporary file and one `os.replace` in the same folder. The only
+write outside the jail.
 """
 
 import os
@@ -37,6 +39,7 @@ GIT_TIMEOUT_S: Final = 120.0
 GIT_MAX_OUTPUT: Final = 1 << 20
 SMALL_FILE_BYTES: Final = 4096
 EXCLUDE_MAX_BYTES: Final = 1 << 20
+READ_CHUNK_BYTES: Final = 1 << 16
 FILE_MODE: Final = 0o644
 
 Runner = Callable[..., proc.RunResult]
@@ -153,7 +156,8 @@ def _verify_link_back(git: _Git, toplevel: Path, common: Path) -> None:
     if gitdir_file.is_file() and commondir_file.is_file():
         linked = _small_text(gitdir_file)
         shared = real(git_dir / _small_text(commondir_file))
-        if real(linked) == real(dot_git) and shared == common:
+        in_worktrees = git_dir.parent == real(common / "worktrees")
+        if real(linked) == real(dot_git) and shared == common and in_worktrees:
             return
     elif git_dir == common:
         worktree = git.out(toplevel, "config", "--file", str(git_dir / "config"), "core.worktree")
@@ -221,9 +225,21 @@ def _read_exclude(path: Path) -> bytes | None:
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open(path, flags)
     try:
-        return os.read(fd, EXCLUDE_MAX_BYTES)
+        return _read_capped(fd, path)
     finally:
         os.close(fd)
+
+
+def _read_capped(fd: int, path: Path) -> bytes:
+    """All bytes of the open file; a file over the cap is refused, never read in part."""
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := os.read(fd, READ_CHUNK_BYTES):
+        total += len(chunk)
+        if total > EXCLUDE_MAX_BYTES:
+            raise _refuse("exclude_too_large", f"{path} is larger than {EXCLUDE_MAX_BYTES} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _require_info_dir(info_dir: Path) -> None:

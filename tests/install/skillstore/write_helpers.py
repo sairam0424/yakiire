@@ -2,7 +2,9 @@
 
 import errno
 import os
-from collections.abc import Callable, Mapping
+import signal
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -96,3 +98,19 @@ def tmp_entries(scope: Path) -> list[str]:
     """Names left in `<scope>/.yakiire/tmp` (empty when the folder does not exist)."""
     tmp = scope / ".yakiire" / "tmp"
     return sorted(entry.name for entry in tmp.iterdir()) if tmp.exists() else []
+
+
+@contextmanager
+def deadline(seconds: int) -> Iterator[None]:
+    """Raise TimeoutError in the test when the body is still blocked after `seconds`."""
+
+    def fire(signum: int, frame: object) -> None:
+        raise TimeoutError("the call hung")
+
+    previous = signal.signal(signal.SIGALRM, fire)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
