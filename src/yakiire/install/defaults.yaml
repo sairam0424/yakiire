@@ -1,0 +1,5 @@
+# The built-in base of the company layer (spec 3.1 D-S03-4): it asks for nothing. The items every
+# user gets come from the marketplace catalog (tier "always-on"), and `config/company.yaml` of
+# the marketplace copy is read over this file.
+version: 1
+description: Built-in defaults, always-on items only

@@ -1,0 +1,386 @@
+"""The six config layers: read them, order them, fold them (spec 5.3 steps 1 to 4 and 6.4).
+
+Order of the sources: the company layer (built-in `defaults.yaml`, then `<mk>/config/company.yaml`),
+the persona files in listed order, the group file, the repo file, the dir files root-first, the
+user file, the local files (`<repo>/.yakiire.local.yaml`, then `<cwd>/.yakiire.local.yaml`). The
+group and the personas are read first from company, repo, dir, user, local and the two variables
+`YAKIIRE_GROUP` and `YAKIIRE_PERSONAS` (the pre-pass): the group is last-wins (the variable beats
+every file, then local, user, the deepest dir, repo), the personas are a union with the variable
+last. The environment is a mapping handed in by the caller; nothing here reads the process one.
+
+The fold only adds. A plugin or skill is seen first in one layer and later in others: each later
+layer is appended to its `declared_by`, its `agents` are unioned (no list means every agent, and
+that stays), and two pins must agree (`E_VERSION_CONFLICT` names both layers). Scalars are
+last-wins. A layer file is read through `core.safeio` (no symlink, no pipe, 256 KiB at most) and
+`core.strictyaml`. The catalog's always-on items are not folded here: they need the catalog, which
+is the next step.
+"""
+
+import os
+import re
+import stat
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+from typing import Final
+
+from yakiire.core.safeio import Reason, UnsafeFile, read_untrusted_text
+from yakiire.core.terminal import printable
+from yakiire.install import persona, repo_root
+from yakiire.install.errors import InstallError, install_error
+from yakiire.install.layer_schema import (
+    FileLayerKind,
+    LayerDoc,
+    fail,
+    parse_layer_text,
+    shown_key,
+)
+from yakiire.install.roots import real
+from yakiire.install.seam import AgentId, ItemKind, ItemRequest
+
+MAX_LAYER_BYTES: Final = 256 * 1024
+DEFAULT_SYNC_MINUTES: Final = 360
+YAKIIRE_DIR: Final = ".yakiire"
+LAYER_FILE: Final = "yakiire.yaml"
+LOCAL_FILE: Final = ".yakiire.local.yaml"
+USER_FILE: Final = "user.yaml"
+ENV_GROUP: Final = "YAKIIRE_GROUP"
+ENV_PERSONAS: Final = "YAKIIRE_PERSONAS"
+_ENV_SPLIT: Final = re.compile(r"[,\s]+")
+_UNREADABLE: Final[Mapping[Reason, str]] = MappingProxyType(
+    {
+        "symlink": "is a symbolic link, which is not followed",
+        "not_regular": "is not a regular file",
+        "too_large": "is larger than 256 KiB",
+        "unreadable": "cannot be read",
+        "changed": "changed while it was being read",
+        "not_text": "is not valid UTF-8 text",
+    }
+)
+
+
+def _no_env() -> Mapping[str, str]:
+    return MappingProxyType({})
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveContext:
+    """Where to look: the working folder, `$YAKIIRE_HOME`, the marketplace copy (`<mk>`, if any)
+    and the variables `YAKIIRE_GROUP` and `YAKIIRE_PERSONAS` (the only two that are read)."""
+
+    cwd: Path
+    yakiire_home: Path
+    marketplace_dir: Path | None = None
+    env: Mapping[str, str] = field(default_factory=_no_env)
+
+
+@dataclass(frozen=True, slots=True)
+class MarketplaceRef:
+    name: str | None = None
+    url: str | None = None
+    ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncConfig:
+    interval_minutes: int = DEFAULT_SYNC_MINUTES
+    auto_update: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class McpConfig:
+    gateway_url: str | None = None
+    token_env: str | None = None
+    token_file: str | None = None
+    allow_direct: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveConfig:
+    """The folded configuration (spec 4.4)."""
+
+    group: str | None
+    personas: tuple[str, ...]
+    agents: tuple[AgentId, ...]
+    plugins: tuple[ItemRequest, ...]
+    skills: tuple[ItemRequest, ...]
+    marketplace: MarketplaceRef
+    sync: SyncConfig
+    mcp: McpConfig
+
+
+# --- reading ------------------------------------------------------------------------------------
+
+
+def read_layer(
+    path: Path, kind: FileLayerKind, ref: str, scope_dir: Path | None = None
+) -> LayerDoc | None:
+    """The layer in the file at `path`, None when there is no such file; E_CONFIG_PARSE when the
+    file is a symlink, a pipe, too large, not UTF-8 text or not a valid layer."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise fail("E_CONFIG_PARSE", ref, "the file cannot be read", reason="unreadable") from exc
+    try:
+        text = read_untrusted_text(path, max_bytes=MAX_LAYER_BYTES)
+    except UnsafeFile as exc:
+        raise fail(
+            "E_CONFIG_PARSE", ref, f"the file {_UNREADABLE[exc.reason]}", reason=exc.reason
+        ) from exc
+    return parse_layer_text(text, kind, ref, scope_dir)
+
+
+def _project_layer(folder: Path, kind: FileLayerKind, ref: str) -> LayerDoc | None:
+    """`<folder>/.yakiire/yakiire.yaml`; the `.yakiire` folder itself may not be a symlink."""
+    marker = folder / YAKIIRE_DIR
+    try:
+        info = os.lstat(marker)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise fail("E_CONFIG_PARSE", ref, "the folder cannot be read", reason="unreadable") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise fail(
+            "E_CONFIG_PARSE",
+            ref,
+            "the .yakiire folder is a symbolic link, which is not followed",
+            reason="symlink",
+        )
+    return read_layer(marker / LAYER_FILE, kind, ref, folder)
+
+
+def _relative(root: Path, folder: Path) -> str:
+    return PurePosixPath(*folder.relative_to(root).parts).as_posix()
+
+
+def _company_docs(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
+    defaults = parse_layer_text(persona.defaults_text(), "persona", "company:defaults.yaml")
+    base = replace(defaults, kind="company")
+    path = persona.company_file(ctx.marketplace_dir)
+    file_doc = None if path is None else read_layer(path, "company", "company:config/company.yaml")
+    return (base,) if file_doc is None else (base, file_doc)
+
+
+def _repo_docs(root: Path | None, cwd: Path) -> tuple[LayerDoc, ...]:
+    if root is None:
+        return ()
+    found: list[LayerDoc | None] = [_project_layer(root, "repo", "repo:.yakiire/yakiire.yaml")]
+    for folder in repo_root.dir_chain(root, cwd)[1:]:
+        ref = f"dir:{printable(_relative(root, folder))}/{YAKIIRE_DIR}/{LAYER_FILE}"
+        found.append(_project_layer(folder, "dir", ref))
+    return tuple(doc for doc in found if doc is not None)
+
+
+def _user_docs(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
+    doc = read_layer(ctx.yakiire_home / USER_FILE, "user", f"user:{USER_FILE}")
+    return () if doc is None else (doc,)
+
+
+def _local_docs(root: Path | None, cwd: Path) -> tuple[LayerDoc, ...]:
+    folders = [cwd] if root is None else [root, *([cwd] if cwd != root else [])]
+    base = cwd if root is None else root
+    found: list[LayerDoc | None] = []
+    for folder in folders:
+        prefix = "" if folder == base else f"{printable(_relative(base, folder))}/"
+        found.append(
+            read_layer(folder / LOCAL_FILE, "local", f"local:{prefix}{LOCAL_FILE}", folder)
+        )
+    return tuple(doc for doc in found if doc is not None)
+
+
+def _env_docs(env: Mapping[str, str]) -> tuple[LayerDoc, ...]:
+    docs: list[LayerDoc] = []
+    group = env.get(ENV_GROUP, "").strip()
+    if group:
+        docs.append(LayerDoc(kind="env", ref=f"env:{ENV_GROUP}", group=group))
+    names = tuple(dict.fromkeys(n for n in _ENV_SPLIT.split(env.get(ENV_PERSONAS, "")) if n))
+    if names:
+        docs.append(LayerDoc(kind="env", ref=f"env:{ENV_PERSONAS}", personas=names))
+    return tuple(docs)
+
+
+def _named_layer(path: Path | None, kind: FileLayerKind, ref: str) -> LayerDoc | None:
+    return None if path is None else read_layer(path, kind, ref)
+
+
+def _persona_doc(ctx: ResolveContext, name: str) -> LayerDoc:
+    ref = f"persona:{printable(name)}"
+    found = _named_layer(persona.persona_file(ctx.marketplace_dir, name), "persona", ref)
+    if found is not None:
+        return found
+    shipped = persona.builtin_persona_text(name)
+    if shipped is not None:
+        return parse_layer_text(shipped, "persona", ref)
+    raise _unknown("E_UNKNOWN_PERSONA", "persona", name)
+
+
+def _group_doc(ctx: ResolveContext, name: str) -> LayerDoc:
+    ref = f"group:{printable(name)}"
+    found = _named_layer(persona.group_file(ctx.marketplace_dir, name), "group", ref)
+    if found is None:
+        raise _unknown("E_UNKNOWN_GROUP", "group", name)
+    return found
+
+
+def _unknown(code: str, what: str, name: str) -> InstallError:
+    shown = shown_key(name)
+    return install_error(
+        code, f"{what} {shown!r} has no file in the marketplace config", {what: shown}
+    )
+
+
+def load_layers(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
+    """Every layer that exists for `ctx`, in the order of spec 5.3 step 3 (the fold's order)."""
+    cwd = real(ctx.cwd)
+    root = repo_root.find_repo_root(cwd)
+    company = _company_docs(ctx)
+    project = _repo_docs(root, cwd)
+    user = _user_docs(ctx)
+    local = _local_docs(root, cwd)
+    env = _env_docs(ctx.env)
+    prepass = (*company, *project, *user, *local, *env)
+    group = next((d.group for d in reversed(prepass) if d.group is not None), None)
+    names = tuple(dict.fromkeys(n for d in prepass for n in d.personas))
+    personas = tuple(_persona_doc(ctx, name) for name in names)
+    groups = () if group is None else (_group_doc(ctx, group),)
+    return (*company, *personas, *groups, *project, *user, *local, *env)
+
+
+# --- folding ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Seen:
+    """One plugin or skill as far as the fold has seen it."""
+
+    item: ItemRequest
+    version_ref: str | None
+
+
+def _union[T](first: Sequence[T], second: Sequence[T]) -> tuple[T, ...]:
+    return tuple(dict.fromkeys((*first, *second)))
+
+
+def _union_agents(
+    first: tuple[AgentId, ...] | None, second: tuple[AgentId, ...] | None
+) -> tuple[AgentId, ...] | None:
+    return None if first is None or second is None else _union(first, second)
+
+
+def _conflict(item: ItemRequest, first: _Seen, ref: str, version: str) -> InstallError:
+    first_ref = first.version_ref or ""
+    return install_error(
+        "E_VERSION_CONFLICT",
+        f"{item.kind} {printable(item.name)!r} is pinned to {first.item.version} by "
+        f"{printable(first_ref)} and to {version} by {printable(ref)}",
+        {
+            "kind": item.kind,
+            "name": item.name,
+            "layers": (first_ref, ref),
+            "versions": (first.item.version, version),
+        },
+    )
+
+
+def _first_sight(item: ItemRequest, ref: str) -> _Seen:
+    pinned = ref if item.version is not None else None
+    return _Seen(replace(item, declared_by=(ref,)), pinned)
+
+
+def _later_sight(seen: _Seen, item: ItemRequest, ref: str) -> _Seen:
+    known = seen.item
+    version, version_ref = known.version, seen.version_ref
+    if item.version is not None:
+        if known.version is None:
+            version, version_ref = item.version, ref
+        elif known.version != item.version:
+            raise _conflict(item, seen, ref, item.version)
+    marketplace = known.marketplace
+    if item.marketplace is not None:
+        if marketplace is None:
+            marketplace = item.marketplace
+        elif marketplace != item.marketplace:
+            raise install_error(
+                "E_AMBIGUOUS_REF",
+                f"{item.kind} {printable(item.name)!r} names two marketplaces: "
+                f"{printable(marketplace)} and {printable(item.marketplace)}",
+                {"kind": item.kind, "name": item.name},
+            )
+    declared_by = known.declared_by if ref in known.declared_by else (*known.declared_by, ref)
+    merged = replace(
+        known,
+        marketplace=marketplace,
+        version=version,
+        agents=_union_agents(known.agents, item.agents),
+        declared_by=declared_by,
+    )
+    return _Seen(merged, version_ref)
+
+
+def _fold_items(docs: Sequence[LayerDoc], kind: ItemKind) -> tuple[ItemRequest, ...]:
+    table: dict[str, _Seen] = {}
+    for doc in docs:
+        for item in doc.plugins if kind == "plugin" else doc.skills:
+            seen = table.get(item.name)
+            table[item.name] = (
+                _first_sight(item, doc.ref) if seen is None else _later_sight(seen, item, doc.ref)
+            )
+    return tuple(seen.item for seen in table.values())
+
+
+def _patched(docs: Sequence[LayerDoc], block: str) -> Mapping[str, object]:
+    """The fields of `block` (`marketplace`, `sync` or `mcp`) as the layers set them, last wins."""
+    merged: dict[str, object] = {}
+    for doc in docs:
+        merged = {**merged, **getattr(doc, block)}
+    return merged
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _config_sync(fields: Mapping[str, object]) -> SyncConfig:
+    interval = fields.get("interval_minutes")
+    auto_update = fields.get("auto_update")
+    return SyncConfig(
+        interval if type(interval) is int else DEFAULT_SYNC_MINUTES,
+        auto_update if type(auto_update) is bool else True,
+    )
+
+
+def _config_mcp(fields: Mapping[str, object]) -> McpConfig:
+    allow_direct = fields.get("allow_direct")
+    return McpConfig(
+        _text(fields.get("gateway_url")),
+        _text(fields.get("token_env")),
+        _text(fields.get("token_file")),
+        allow_direct if type(allow_direct) is bool else False,
+    )
+
+
+def merge_layers(docs: Sequence[LayerDoc]) -> EffectiveConfig:
+    """Fold `docs` (in layer order) into one configuration. Pure: no file, no environment."""
+    group: str | None = None
+    personas: tuple[str, ...] = ()
+    agents: tuple[AgentId, ...] = ()
+    for doc in docs:
+        group = doc.group if doc.group is not None else group
+        personas = _union(personas, doc.personas)
+        agents = _union(agents, doc.agents)
+    market = _patched(docs, "marketplace")
+    return EffectiveConfig(
+        group=group,
+        personas=personas,
+        agents=agents,
+        plugins=_fold_items(docs, "plugin"),
+        skills=_fold_items(docs, "skill"),
+        marketplace=MarketplaceRef(
+            _text(market.get("name")), _text(market.get("url")), _text(market.get("ref"))
+        ),
+        sync=_config_sync(_patched(docs, "sync")),
+        mcp=_config_mcp(_patched(docs, "mcp")),
+    )

@@ -15,4 +15,5 @@ OWNED: Final[dict[str, int]] = {
     "30": 4,
     "31/parse": 4,
 }
-PENDING: Final = frozenset(OWNED)
+LANDED: Final = frozenset({"06", "07", "08"})  # step 2 (six config layers)
+PENDING: Final = frozenset(OWNED) - LANDED
