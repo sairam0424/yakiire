@@ -6,9 +6,10 @@ What is pinned:
   below it, none of the engine modules (policy, gate, ledger, lockfile, store, revocation,
   skillspector, verify) and no database library (`sqlite3`); the probe sees the import it is asked
   about;
-- reading a public name imports exactly the one module that holds it, and nothing else of the
-  package: `EXPORTS` is the oracle of that table, written here and not derived from the package
-  (a step that adds a public name adds its row, with the modules the new module itself imports);
+- reading a public name imports the one module that holds it and the modules of the package that
+  module itself imports, and nothing else of the package: `EXPORTS` and `IMPORTS` are the oracle of
+  that table, written here and not derived from the package (a step that adds a public name adds
+  its row, and the modules the new module itself imports);
 - the lazy lookup gives the very object of its module, caches it, lists it in `dir` (read in a
   fresh interpreter: in this process an earlier test has cached every name already, which would
   hide a `dir` that leaves the lazy names out), and raises `AttributeError` that names the package
@@ -50,6 +51,19 @@ EXPORTS: Final = {
     "RevocationView": "views",
     "StoreError": "errors",
     "SupplychainError": "errors",
+    "evaluate_install": "gate",
+    "InstallCandidate": "gate",
+    "GateDecision": "gate",
+    "provenance_level": "provenance",
+    "ProvenanceResult": "provenance",
+}
+# module -> the modules of the package it imports at its top level (step 4: the gate)
+IMPORTS: Final = {
+    "errors": (),
+    "views": (),
+    "policy": ("errors",),
+    "provenance": ("policy",),
+    "gate": ("errors", "policy", "provenance", "views"),
 }
 ENGINE_MODULES: Final = (
     "policy",
@@ -69,6 +83,18 @@ def _package() -> ModuleType:
 
 def _below(loaded: frozenset[str]) -> list[str]:
     return sorted(name for name in loaded if name.startswith(PACKAGE + "."))
+
+
+def _with_imports(module: str) -> list[str]:
+    """The module and, transitively, the modules of the package that `IMPORTS` says it imports."""
+    seen: set[str] = set()
+    pending = [module]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(IMPORTS[current])
+    return sorted(f"{PACKAGE}.{name}" for name in seen)
 
 
 def _dir_in_a_fresh_interpreter(cwd: Path) -> tuple[list[str], list[str]]:
@@ -109,12 +135,12 @@ def test_a_bare_import_loads_none_of_the_engine_modules_and_no_database_library(
 
 
 @pytest.mark.parametrize("name", sorted(EXPORTS))
-def test_reading_a_public_name_loads_only_the_module_that_holds_it(
+def test_reading_a_public_name_loads_only_the_module_that_holds_it_and_what_it_imports(
     tmp_path: Path, name: str
 ) -> None:
     statement = f"import {PACKAGE}\nvalue = getattr({PACKAGE}, {name!r})"
     loaded = loaded_modules(statement, cwd=tmp_path)
-    assert _below(loaded) == [f"{PACKAGE}.{EXPORTS[name]}"]
+    assert _below(loaded) == _with_imports(EXPORTS[name])
 
 
 def test_the_all_list_is_the_table_of_public_names() -> None:

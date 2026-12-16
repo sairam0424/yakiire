@@ -3,7 +3,8 @@
 A sibling of `yakiire.security`, which stays the pure scanner. This file imports nothing of the
 package and does no work at import (D-S12-3): importing `yakiire.supplychain` loads no module below
 it and no database library. The public names are exported lazily (PEP 562): reading one imports
-only the module that holds it and keeps the object in this namespace. Standard library only.
+only the module that holds it, and the modules of this package that module imports, and keeps the
+object in this namespace. Standard library only.
 """
 
 from importlib import import_module
@@ -19,6 +20,8 @@ if TYPE_CHECKING:  # the names the lazy lookup below gives, for the type checker
         StoreError,
         SupplychainError,
     )
+    from yakiire.supplychain.gate import GateDecision, InstallCandidate, evaluate_install
+    from yakiire.supplychain.provenance import ProvenanceResult, provenance_level
     from yakiire.supplychain.views import (
         REVOCATION_KINDS,
         ApprovalSource,
@@ -31,31 +34,41 @@ __all__ = [
     "REVOCATION_KINDS",
     "ApprovalRequiresTerminal",
     "ApprovalSource",
+    "GateDecision",
+    "InstallCandidate",
     "LedgerEventView",
     "LedgerTampered",
     "LockCorrupt",
     "LockVersionUnsupported",
     "PolicyError",
+    "ProvenanceResult",
     "RevocationHit",
     "RevocationView",
     "StoreError",
     "SupplychainError",
+    "evaluate_install",
+    "provenance_level",
 ]
 
 # public name -> the one module of this package that holds it
 _EXPORTS: Final = {
     "ApprovalRequiresTerminal": "errors",
     "ApprovalSource": "views",
+    "GateDecision": "gate",
+    "InstallCandidate": "gate",
     "LedgerEventView": "views",
     "LedgerTampered": "errors",
     "LockCorrupt": "errors",
     "LockVersionUnsupported": "errors",
     "PolicyError": "errors",
+    "ProvenanceResult": "provenance",
     "REVOCATION_KINDS": "views",
     "RevocationHit": "views",
     "RevocationView": "views",
     "StoreError": "errors",
     "SupplychainError": "errors",
+    "evaluate_install": "gate",
+    "provenance_level": "provenance",
 }
 
 
