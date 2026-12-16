@@ -145,6 +145,16 @@ def test_gate_outcome_copies_the_mappings_it_is_given() -> None:
     assert outcome.observed["k"] == 1
 
 
+def test_gate_outcome_copies_the_required_mapping_it_is_given() -> None:
+    """`required` carries {approval: override}: a caller's later edit must not widen or drop it."""
+    given: dict[str, int | str] = {"approval": "override"}
+    outcome = GateOutcome("ask", "why", required=given)
+    given["approval"] = "yes"
+    given["extra"] = 1
+    assert dict(outcome.required) == {"approval": "override"}
+    assert outcome.requires_override
+
+
 # --- the candidate --------------------------------------------------------------------------
 
 
