@@ -9,12 +9,16 @@ symbolic link; the heal refuses a torn tail with no missing row and a missing ro
 to the last mirrored one; an error never echoes an id that is no ULID nor a value of the stored row;
 a `BaseException` inside the transaction rolls it back.
 The limit that remains is pinned too: a forger who rewrites every later row and the mirror is
-revealed only by the external anchor.
+revealed only by the external anchor, and so is a forged head approval that has no mirror line yet.
+The second fix round adds: a store error on the read of the rows after the approving row is
+refused, the error of a broken link there never echoes the stored link, those rows are read in id
+order, and an approving row that rows follow must have its mirror line.
 """
 
 import errno
+import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -56,6 +60,15 @@ class ListClock:
 class InterruptedIds:
     def new(self) -> str:
         raise KeyboardInterrupt
+
+
+class SuffixReadFails(sqlite3.Connection):
+    """A connection on which only the read of the rows after the approving row fails."""
+
+    def execute(self, sql: str, /, *args: Any) -> sqlite3.Cursor:
+        if "WHERE id > ?" in sql:
+            raise sqlite3.OperationalError("disk I/O error")
+        return super().execute(sql, *args)
 
 
 def _approve(ledger: "Ledger", actor: str) -> "LedgerEvent":
@@ -305,3 +318,93 @@ def test_a_forger_who_rewrites_every_later_row_and_the_mirror_is_the_limit_the_a
     report = ledger.verify_chain(anchor=original[-1]["hash"])
     assert report.tampered
     assert report.reason == "anchor_mismatch"
+
+
+_LINK_TOKEN = ("gh" + "p_" + "Zz9Y" * 14)[:59]  # 59 characters: with the escape, 64 for the column
+_STORED_LINK = "\x1b[31m" + _LINK_TOKEN
+
+
+def test_a_store_error_on_the_read_of_the_rows_after_the_approving_row_is_refused(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.errors import StoreError
+
+    store, _ledger = _scan_approve_approve(tmp_path)
+    failing = sqlite3.connect(store.db_path, factory=SuffixReadFails)
+    try:
+        ledger = open_ledger(store, conn=failing)
+        assert ledger.verify_chain().ok  # only the read of the later rows fails
+        with pytest.raises(StoreError, match="cannot be read"):
+            ledger.approvals_for(BASIC, "external")
+    finally:
+        failing.close()
+
+
+def test_the_error_of_a_broken_link_after_the_approving_row_never_echoes_the_stored_link(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.errors import LedgerTampered
+
+    store = make_store(tmp_path)
+    ledger = open_ledger(store, ids=ScriptedIds(*(spaced_id(i) for i in range(1, 4))))
+    _scan(ledger)
+    _approve(ledger, "alice")
+    later = _scan(ledger, "later")
+    assert len(_STORED_LINK) == 64
+    edit_column(store.conn, later.id, "prev_hash", _STORED_LINK)
+    with pytest.raises(LedgerTampered) as caught:
+        ledger.approvals_for(BASIC, "external")
+    text = str(caught.value)
+    assert text.endswith(f"prev_hash_mismatch at {later.id}")
+    assert _LINK_TOKEN[:12] not in text
+    assert "31m" not in text
+
+
+def test_the_rows_after_the_approving_row_are_read_in_id_order_when_the_clock_stepped_back(
+    tmp_path: Path,
+) -> None:
+    store = make_store(tmp_path)
+    # the third row is stamped after the first and before the second
+    clock = ListClock(T0, T0 + 10 * MINUTE, T0 + MINUTE)
+    ledger = open_ledger(store, clock=clock, ids=ScriptedIds(*(spaced_id(i) for i in range(1, 4))))
+    _approve(ledger, "alice")
+    _scan(ledger, "later-1")
+    _scan(ledger, "later-2")
+    assert [e.actor for e in ledger.approvals_for(BASIC, "external")] == ["alice"]
+
+
+def test_approvals_for_refuses_an_approving_row_with_no_mirror_line_when_rows_follow_it(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.errors import LedgerTampered
+
+    store = make_store(tmp_path)
+    ledger = open_ledger(store, ids=ScriptedIds(*(spaced_id(i) for i in range(1, 4))))
+    _scan(ledger)
+    approved = _approve(ledger, "alice")
+    _scan(ledger, "later")
+    _write_mirror_lines(store, mirror_lines(store.mirror)[:1])  # no line for the approval or after
+    with pytest.raises(LedgerTampered, match="mirror_truncated") as caught:
+        ledger.approvals_for(BASIC, "external")
+    assert approved.id in str(caught.value)
+
+
+def test_a_forged_head_approval_with_no_mirror_line_is_the_limit_the_anchor_reveals(
+    tmp_path: Path,
+) -> None:
+    store = make_store(tmp_path)
+    ledger = open_ledger(store, ids=ScriptedIds(spaced_id(1), spaced_id(3)))
+    _scan(ledger)
+    anchor = stored_rows(store.conn)[-1]["hash"]
+    forged = approve_row(row_id=spaced_id(2), prev_hash=anchor)
+    insert_row(store.conn, forged)  # the database only: the mirror has no line for it
+    assert len(mirror_lines(store.mirror)) == 1
+    assert [e.actor for e in ledger.approvals_for(BASIC, "external")] == ["mallory"]
+    report = ledger.verify_chain()
+    assert report.ok
+    assert report.warnings == ("mirror_behind",)
+    revealed = ledger.verify_chain(anchor=anchor)
+    assert revealed.tampered
+    assert revealed.reason == "anchor_mismatch"
+    _scan(ledger, "next")  # the next append writes the line that the crash window needs
+    assert mirror_lines(store.mirror)[1] == expected_line(forged)

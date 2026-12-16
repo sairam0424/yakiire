@@ -15,11 +15,16 @@ line or an extra line is `LedgerTampered` for an append and a named reason for `
 
 `approvals_for` returns an event only if the chain verifies up to and including the last approving
 row (id order, link, hash and mirror line) and every later row links to the one before it, else it
-raises `LedgerTampered`: the gate then denies (S12G-4). The limit of any unkeyed chain stays: a
-process with the user's file rights that recomputes hash, link and mirror line of the forged row
-and of every row after it, and the mirror, extends or rewrites the ledger undetected, and only
-`anchor` (the head hash kept somewhere the user cannot rewrite) or signed approvals reveal it
-(S12 5.8).
+raises `LedgerTampered`: the gate then denies (S12G-4). One tolerance is deliberate: when the last
+approving row is the head and the mirror is exactly one line behind (the crash window), its line is
+not required, so a process that can write the database but not the mirror can have a forged head
+approval, with a correct hash and link, accepted until the next append writes its line (the heal
+that a crash needs); `verify_chain` then reports only the warning `mirror_behind`. When rows follow
+the last approving row, its line is required: no append leaves a gap before a later row. The limit
+of any unkeyed chain stays: a process with the user's file rights that recomputes hash, link and
+mirror line of the forged row and of every row after it, and the mirror, extends or rewrites the
+ledger undetected. Only `anchor` (the head hash kept somewhere the user cannot rewrite) or signed
+approvals reveal either case (S12 5.8).
 
 Standard library plus `core.canonical_json`, `core.clock`, `core.ids`, the S05 redactor and this
 package's errors.
@@ -263,10 +268,12 @@ def _check_chain(
     torn: bytes,
     *,
     partial: bool,
+    settled: bool,
     anchor: str | None,
 ) -> ChainReport:
     """Walk the rows in id order: link, hash, mirror line. `partial` stops after the rows given and
-    asks of the mirror only that it holds every line but the last of them."""
+    asks of the mirror only that it holds every line but the last of them; `settled` (rows follow
+    the ones given, so none is in the crash window) asks for the line of the last one too."""
     previous = GENESIS_PREV_HASH
     events: list[LedgerEvent] = []
 
@@ -287,7 +294,7 @@ def _check_chain(
         previous = event.hash
     total, mirrored = len(events), len(lines)
     if partial:
-        if mirrored < total - 1:
+        if mirrored < total - (0 if settled else 1):
             return failed(MIRROR_TRUNCATED, events[mirrored].id)
         return ChainReport(total, previous, False)
     if mirrored > total:
@@ -304,6 +311,20 @@ def _check_chain(
         return failed(ANCHOR_MISMATCH, events[-1].id if events else None)
     warnings = (MIRROR_BEHIND,) if total - mirrored == 1 else ()
     return ChainReport(total, previous, False, warnings=warnings)
+
+
+def _require_linked(later: list[_Raw], head_hash: str) -> None:
+    """Every row of `later` (id, link, hash) must link, by its stored fields, to the row before it.
+
+    A row spliced into the middle of the chain breaks the link of the row that follows it, and a
+    forger then has to re-seal every later row, not one. Their hashes and mirror lines are not
+    re-checked here (that is `verify_chain`, with the anchor).
+    """
+    previous: object = head_hash
+    for row_id, prev_hash, digest in later:
+        if prev_hash != previous:
+            raise _tampered(PREV_HASH_MISMATCH, _text_of(row_id))
+        previous = digest
 
 
 def _require_text(name: str, value: str) -> None:
@@ -461,7 +482,12 @@ class Ledger:
 
     def approvals_for(self, folder_hash: str, tier_class: str) -> tuple[LedgerEvent, ...]:
         """The `approve` events for exactly this tree hash and tier, oldest first, if the chain
-        verifies up to and including the last of them; `LedgerTampered` otherwise (S12G-4)."""
+        verifies up to and including the last of them; `LedgerTampered` otherwise (S12G-4).
+
+        The mirror line of that last row is required unless it is the head and the mirror is exactly
+        one line behind (see the module text): a forged head approval is then accepted until the
+        next append writes its line, and only `anchor` reveals it. A head stored by an append that
+        crashed before its mirror write is the same case, and is the reason for the tolerance."""
         try:
             cursor = self._conn.execute(
                 f"SELECT {_COLUMNS} FROM sec_ledger "
@@ -477,31 +503,22 @@ class Ledger:
         events = tuple(event for event in parsed if event is not None)
         if len(events) != len(raw_rows):
             raise _tampered(ROW_MALFORMED)
-        report = self._verify(upto=events[-1].id, anchor=None)
+        later = self._rows_after(events[-1].id)
+        report = self._verify(upto=events[-1].id, anchor=None, settled=bool(later))
         if report.tampered:
             raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
-        self._require_linked_suffix(events[-1].id, report.head_hash)
+        _require_linked(later, report.head_hash)
         return events
 
-    def _require_linked_suffix(self, last_id: str, head_hash: str) -> None:
-        """Every row after `last_id` must link, by its stored fields, to the row before it.
-
-        A row spliced into the middle of the chain breaks the link of the row that follows it, and a
-        forger then has to re-seal every later row, not one. Their hashes and mirror lines are not
-        re-checked here (that is `verify_chain`, with the anchor).
-        """
+    def _rows_after(self, last_id: str) -> list[_Raw]:
+        """The id, link and hash of every row after `last_id`, in id order."""
         try:
             cursor = self._conn.execute(
                 "SELECT id, prev_hash, hash FROM sec_ledger WHERE id > ? ORDER BY id", (last_id,)
             )
-            later = cursor.fetchall()
+            return [tuple(row) for row in cursor.fetchall()]
         except sqlite3.Error as exc:
             raise StoreError(_WHERE_TABLE, "cannot be read") from exc
-        previous: object = head_hash
-        for row_id, prev_hash, digest in later:
-            if prev_hash != previous:
-                raise _tampered(PREV_HASH_MISMATCH, _text_of(row_id))
-            previous = digest
 
     def verify_chain(self, *, anchor: str | None = None) -> ChainReport:
         """Recompute every hash and link in id order and compare the mirror line by line.
@@ -511,7 +528,9 @@ class Ledger:
         """
         return self._verify(upto=None, anchor=anchor)
 
-    def _verify(self, *, upto: str | None, anchor: str | None) -> ChainReport:
+    def _verify(
+        self, *, upto: str | None, anchor: str | None, settled: bool = False
+    ) -> ChainReport:
         lines, torn = _read_mirror(self._mirror_path)  # the mirror first: rows only ever lead it
         where = "" if upto is None else "WHERE id <= ? "
         params: tuple[str, ...] = () if upto is None else (upto,)
@@ -522,7 +541,9 @@ class Ledger:
             raw_rows = [tuple(row) for row in cursor.fetchall()]
         except sqlite3.Error as exc:
             raise StoreError(_WHERE_TABLE, "cannot be read") from exc
-        return _check_chain(raw_rows, lines, torn, partial=upto is not None, anchor=anchor)
+        return _check_chain(
+            raw_rows, lines, torn, partial=upto is not None, settled=settled, anchor=anchor
+        )
 
     def _insert(self, fd: int, draft: _Draft) -> LedgerEvent:
         """One `BEGIN IMMEDIATE` transaction: heal the mirror, read the head, insert, commit."""
