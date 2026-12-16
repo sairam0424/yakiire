@@ -90,17 +90,26 @@ def test_another_program_gets_nothing_added(tmp_path: Path) -> None:
 
 
 def test_a_caller_cannot_replace_the_hardening(tmp_path: Path) -> None:
+    # a caller key at an index of the hardening that is NOT the key proc puts there: if proc kept
+    # the caller's key it would pair it with its own value and drop the hardening of that index
     given = {
         **pinned_env(tmp_path),
         "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": "core.fsmonitor",
-        "GIT_CONFIG_VALUE_0": "/tmp/evil",
-        "GIT_CONFIG_KEY_3": "core.sshCommand",
-        "GIT_CONFIG_VALUE_3": "/tmp/evil",
+        "GIT_CONFIG_KEY_0": "core.sshCommand",
+        "GIT_CONFIG_VALUE_0": "/tmp/evil-0",
+        "GIT_CONFIG_KEY_1": "core.pager",
+        "GIT_CONFIG_VALUE_1": "/tmp/evil-1",
+        "GIT_CONFIG_KEY_2": "alias.x",
+        "GIT_CONFIG_VALUE_2": "!/tmp/evil-2",
+        "GIT_CONFIG_KEY_3": "core.editor",
+        "GIT_CONFIG_VALUE_3": "/tmp/evil-3",
     }
     seen = seen_by("git", tmp_path, given, TOPLEVEL)
     assert seen["GIT_CONFIG_COUNT"] == "3"
     assert hardening_of(seen) == HARDENING
+    assert {(seen[f"GIT_CONFIG_KEY_{i}"], seen[f"GIT_CONFIG_VALUE_{i}"]) for i in range(3)} == set(
+        HARDENING
+    )
 
 
 def test_the_given_mapping_is_not_changed_by_the_hardening(tmp_path: Path) -> None:

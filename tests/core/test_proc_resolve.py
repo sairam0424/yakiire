@@ -81,13 +81,20 @@ def test_a_program_given_by_a_relative_path_is_refused(
 
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_a_relative_path_is_refused_even_when_the_folder_is_trusted(
-    entry: Any, tmp_path: Path
+    entry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    marker = tmp_path / "marker"
+    # The probe of PROC-1: the caller stands in a trusted folder that holds a good git, the child
+    # is given an untrusted working folder that holds a planted git. `./git` names the good one
+    # for a check made in the caller's folder and the planted one for the child that starts it:
+    # only the rule that a path must be absolute tells them apart.
+    marker, trusted_marker = tmp_path / "marker", tmp_path / "trusted-marker"
+    marker_program(tmp_path / "trusted", "git", trusted_marker)
     marker_program(tmp_path / "evil", "git", marker)
+    monkeypatch.chdir(tmp_path / "trusted")
     with pytest.raises(ProcRefused, match="absolute"):
-        entry(["./git", *GIT_TAIL], pinned_env(tmp_path), tmp_path / "evil", [tmp_path / "evil"])
+        entry(["./git", *GIT_TAIL], pinned_env(tmp_path), tmp_path / "evil", [tmp_path / "trusted"])
     assert not marker.exists()
+    assert not trusted_marker.exists()
 
 
 def test_a_program_in_a_trusted_folder_is_started(tmp_path: Path) -> None:

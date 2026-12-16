@@ -39,7 +39,14 @@ The rules:
   only the options its row lists, a value that does not start with a hyphen, and every positional
   argument after `--` (git also takes `--end-of-options`), where it cannot be read as an option.
   Before the subcommand git accepts `--git-dir=<absolute path>` and nothing else (no -c, -C,
-  --exec-path, --work-tree, --namespace, --config-env), gh nothing.
+  --exec-path, --work-tree, --namespace, --config-env), gh nothing. The rows cover what the plans of
+  S02, S03 and S12 run: reads (show, ls-tree, diff, status, cat-file, rev-list, rev-parse), the
+  plumbing of a release tree (hash-object, read-tree, update-index, write-tree, commit-tree, tag),
+  a fast-forward push (a refspec that starts with + is a forced one and one that starts with : a
+  deletion, so both are refused), `gh api` and `gh pr create`. Left out on purpose: the commands
+  that write the owner's working tree (switch, mv, add, rm, commit), config, remote, log, merge-base
+  and update-ref, and every option that writes a file or starts a program (--output, --exec,
+  --receive-pack, --ext-diff, -S, --web, --body-file, --input, --hostname).
 * The program leads a session of its own. A timeout, or any exception while waiting, kills the whole
   process group, and the output is capped while it is read, not after. While `run` feeds standard
   input a closed pipe is an error, whatever SIGPIPE disposition the caller has; `exec_replace` hands
@@ -50,7 +57,10 @@ The rules:
 Known limits (the design review of wave 2): the environment names are not filtered (PROC-5: the
 caller lists them), a program that leaves its process group or starts a daemon is not followed
 (PROC-7), the folder of a detached log is trusted as it is (PROC-8), and cosign is not yet in
-PROGRAM_NAMES (PROC-10).
+PROGRAM_NAMES (PROC-10). GIT_ALLOW_PROTOCOL=https:ssh also stops git's `file` transport, so a
+clone, fetch or push from or to a local path or a file:// URL fails inside git ("transport 'file'
+not allowed"): a test that needs a local bare repository starts git in some other way until the
+owner decides how the pinned list may be widened.
 
 The module imports nothing but the standard library.
 """
@@ -105,10 +115,11 @@ class _Verb:
 
     switches: frozenset[str] = frozenset()
     valued: frozenset[str] = frozenset()
+    refused_prefixes: tuple[str, ...] = ()  # a positional argument that starts with one is refused
 
 
-def _verb(switches: str = "", valued: str = "") -> _Verb:
-    return _Verb(frozenset(switches.split()), frozenset(valued.split()))
+def _verb(switches: str = "", valued: str = "", refused: tuple[str, ...] = ()) -> _Verb:
+    return _Verb(frozenset(switches.split()), frozenset(valued.split()), refused)
 
 
 # The allow-list of git and gh arguments, one row per subcommand (PROC-2). A row is data: adding a
@@ -118,14 +129,39 @@ ARGUMENT_RULES: Final[Mapping[tuple[str, ...], _Verb]] = MappingProxyType(
         ("git", "clone"): _verb("--bare --quiet -q --no-tags --single-branch", "--depth --branch"),
         ("git", "fetch"): _verb("--quiet -q --no-tags", "--depth"),
         ("git", "ls-remote"): _verb("--heads --tags --quiet -q"),
-        ("git", "archive"): _verb(valued="--format"),
-        ("git", "rev-parse"): _verb("--show-toplevel --is-inside-work-tree --verify --git-dir"),
+        ("git", "archive"): _verb(valued="--format --prefix"),
+        ("git", "rev-parse"): _verb(
+            "--show-toplevel --is-inside-work-tree --verify --git-dir", "--git-path"
+        ),
         ("git", "init"): _verb("--bare --quiet -q"),
+        # reads (S02 GitRunner, CI changed-plugin detection and history walk; S03 exclude block)
+        ("git", "show"): _verb(),
+        ("git", "ls-tree"): _verb("-r -z -l --long --name-only --full-tree"),
+        ("git", "diff"): _verb(
+            "--name-only --name-status -z --no-ext-diff --no-textconv --no-renames --quiet"
+            " --exit-code",
+            "--diff-filter",
+        ),
+        ("git", "status"): _verb("--porcelain --short -s -z --branch -b --no-renames"),
+        ("git", "cat-file"): _verb("-s -t -e -p"),
+        ("git", "rev-list"): _verb("--first-parent --reverse --count", "--max-count"),
+        # the release tree of S02 R1: a temporary index, two generated blobs, two parents, a tag
+        ("git", "hash-object"): _verb("-w --stdin --no-filters"),
+        ("git", "read-tree"): _verb("--empty"),
+        ("git", "update-index"): _verb("--add --remove --index-info -z", "--cacheinfo"),
+        ("git", "write-tree"): _verb(),
+        ("git", "commit-tree"): _verb(valued="-p -m"),
+        ("git", "tag"): _verb("-a --list -l", "-m"),
+        # fast-forward only: no force option, and a refspec that forces (+) or deletes (:) is out
+        ("git", "push"): _verb(
+            "--porcelain --atomic --no-verify --dry-run -n --quiet -q", refused=("+", ":")
+        ),
         ("gh", "attestation", "verify"): _verb(
             "--deny-self-hosted-runners",
             "--repo --owner --signer-workflow --source-ref --format --predicate-type --bundle",
         ),
-        ("gh", "api"): _verb("--paginate --silent", "--jq --method"),
+        ("gh", "api"): _verb("--paginate --silent --slurp --include", "--jq --method"),
+        ("gh", "pr", "create"): _verb("--draft", "--title --body --base --head --repo"),
     }
 )
 
@@ -506,6 +542,8 @@ def _vet_options(program: str, argv: Sequence[str], verb: _Verb, start: int) -> 
                     _refuse_argument(
                         program, later, "starts with a hyphen after the end of options"
                     )
+                if positional.startswith(verb.refused_prefixes):
+                    _refuse_argument(program, later, "starts with a character this row refuses")
             return
         if not token.startswith("-"):
             _refuse_argument(program, index, "is a positional argument: put -- before it")
