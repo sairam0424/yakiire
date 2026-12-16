@@ -2,6 +2,8 @@
 keys. Every name and source is checked by pattern before any path or argv is built from it."""
 
 import json
+import os
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -22,7 +24,7 @@ from tests.install.support.pure_catalog import (
 from tests.install.support.pure_layers import expect_error
 from tests.install.support.skills import write_tree
 from tests.support.paths import SRC
-from yakiire.install.catalog import MAX_ENTRY_BYTES, MAX_PLUGINS, load_catalog
+from yakiire.install.catalog import MAX_ENTRY_BYTES, MAX_PLUGINS, load_catalog, validate_release
 from yakiire.install.errors import InstallError
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
@@ -248,6 +250,65 @@ def test_catalog_error_messages_never_echo_control_characters(world: TempWorld) 
     assert all("\x1b" not in str(value) for value in error.details.values())
     leaving = refused(release_with(world, {**entry("p"), "source": "./a\x1b[0m"}))
     assert "\x1b" not in str(leaving)
+
+
+HOSTILE_SEGMENTS: Final = [
+    ("ev\x1b[31mil", "ev\\x1b[31mil"),
+    ("bell\x07", "bell\\x07"),
+    ("two\nlines", "two\\nlines"),
+    ("flip\u202eevil", "flip\\u202eevil"),
+]  # (the name on disk, the name as the error may show it)
+
+
+def every_string(value: object) -> Iterator[str]:
+    """Each string in a nested error detail, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from every_string(key)
+            yield from every_string(item)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            yield from every_string(item)
+
+
+def assert_shown_escaped(error: InstallError, shown: str) -> None:
+    """No control character reaches the message or any detail, and the path is shown escaped."""
+    strings = [str(error), *every_string(error.details)]
+    assert all(char not in text for text in strings for char in "\x1b\x07\n\u202e")
+    assert shown in strings[0]
+    assert shown in strings[1:]
+
+
+@pytest.mark.parametrize(("raw", "shown"), HOSTILE_SEGMENTS)
+@pytest.mark.parametrize("kind", ["link", "pipe", "link-in-folder", "pipe-in-folder"])
+def test_catalog_a_hostile_path_in_a_skill_tree_is_shown_escaped(
+    world: TempWorld, kind: str, raw: str, shown: str
+) -> None:
+    root = release_with(world, entry("p"))
+    skill = root / "plugins" / "p" / "skills" / "s"
+    holder = skill / raw if kind.endswith("folder") else skill
+    holder.mkdir(exist_ok=True)
+    if kind.startswith("link"):
+        (holder / raw).symlink_to("SKILL.md")
+    else:
+        os.mkfifo(holder / raw)
+    error = expect_error(
+        "E_SYMLINK_IN_SKILL" if kind.startswith("link") else "E_SKILL_INVALID",
+        lambda: validate_release(root),
+    )
+    assert_shown_escaped(error, shown if holder == skill else f"{shown}/{shown}")
+
+
+@pytest.mark.parametrize(("raw", "shown"), HOSTILE_SEGMENTS)
+def test_catalog_a_hostile_path_of_an_mcp_file_is_shown_escaped(
+    world: TempWorld, raw: str, shown: str
+) -> None:
+    root = release_with(world, entry("p"))
+    write_tree(root / "plugins" / "p", {f"{raw}/.mcp.json": "{}"})
+    error = expect_error("E_MCP_IN_PLUGIN", lambda: validate_release(root))
+    assert_shown_escaped(error, f"{shown}/.mcp.json")
 
 
 def test_catalog_the_accept_command_flag_appears_nowhere(world: TempWorld) -> None:
