@@ -6,15 +6,19 @@ guards (IC-20, A2 to A4) accept a modified file only when it is on one of them. 
 
 - the lists are read-only mappings from a path to a reason that begins with a decision id; they name
   no workflow, no fixture, no support module, no helper of the judge, no protected source file and
-  nothing the A2 list already allows; the three judge files are the only OD7 rows of the two;
+  nothing the A2 list already allows; the five judge files (JUDGE_FILES, id OD9) are the only judge
+  rows of the two and every other row has the premise id (OD8). WAVE 2 (judge change J1): the B1
+  rows are replaced by the wave-2 rows, which the derivation below takes from RED-SET.md, the plan
+  and its `j1` key; the ids OD8 and OD9 are PROPOSALS until the owner issues the real numbers;
 - every listed path, a late row too, exists in the diff base (so a list cannot allow a new file) and
   in the wave-A commit (below);
-- the lists are the ones the owner approved (34 + 8 rows): the digest of each is pinned, so a hand
+- the lists are the ones the owner approved (rows and digests computed by the derivation and
+  pinned in PINS): the digest of each is pinned, so a hand
   edit fails everywhere. The pin is a change detector, not an authority (JUDGE-1): an edit of a list
   and of its pin in one diff gets through, and the owner's review of that diff is the gate;
 - the two lists are DERIVED, and the derivation is re-run here from the planning folder (a
-  `scratch-pad/` above the repository holds `yakiire-wave-b1/RED-SET.md` and
-  `yakiire-wave-b/PLAN-B1.json`; skipped, with the reason printed, where it is not there).
+  `scratch-pad/` above the repository holds `yakiire-wave-2/RED-SET.md` and
+  `yakiire-wave-2/PLAN-W2.json`; skipped, with the reason printed, where it is not there).
   TEST_EDITS is the union of: every test file in the `By file` table of RED-SET.md, in the heading
   of one of its per-test blocks (sections 1 and 2, not the notes of 3 to 5), or named bare or in
   braces in the `why:` line of such a block and found exactly once among the tests of the wave-A
@@ -40,7 +44,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, Final, cast
@@ -77,13 +81,40 @@ from tests.support.paths import REPO_ROOT
 
 type Plan = Mapping[str, Any]
 
+# The two ids are PROPOSALS (plan step 6): the owner issues the real numbers, and only these two
+# constants (and the pins below) change with them.
+PREMISE_ID: Final = "OD8"  # premise edits of existing tests and sources
+JUDGE_ID: Final = "OD9"  # the judge files
+OWNER_IDS: Final = (PREMISE_ID, JUDGE_ID)
+# The first two are the files that read the lists (LANDED_TESTS below relies on the order).
 JUDGE_FILES: Final = (
     "tests/contracts/test_ic_20_judge_not_weakened.py",
     "tests/contracts/test_static_guards.py",
     "tests/contracts/guards_b.py",
+    "tests/contracts/owner_approved_edits.py",
+    "tests/contracts/test_owner_approved_edits.py",
 )
-JUDGE_REASON: Final = "OD7: the judge change approved by the owner"
-LANE_ROOTS: Final = {"X-scanner": "src/yakiire/security/", "C-config-doctor": "src/yakiire/"}
+JUDGE_REASON: Final = f"{JUDGE_ID}: the judge change J1 approved by the owner"
+# The lanes of PLAN-W2.json (the first word of the key of a lane) and the root under which a
+# bare file name of their `ownedPaths` is looked for. The lane OWNER names the judge files: no row.
+LANE_ROOTS: Final = dict.fromkeys(
+    (
+        "W2-INT",
+        "P0-proc",
+        "S12P2-security-state",
+        "S05-telemetry",
+        "S02-market",
+        "S03-write",
+        "S03-pure",
+        "S03-adapters",
+        "S03-sync",
+    ),
+    "src/yakiire/",
+)
+INVENTED_LANE_ROOTS: Final = {
+    "X-scanner": "src/yakiire/security/",
+    "C-config-doctor": "src/yakiire/",
+}
 SECTION_START: Final = "\n## 1."
 SECTION_END: Final = "\n## 3."
 ONLY_IF: Final = "only if"
@@ -91,6 +122,9 @@ NOT_A_PREMISE_EDIT: Final = "NOT-A-PREMISE-EDIT"
 
 # Main as the owner merged wave A on 10 December 2026 (tag wave-a-2026-12-10), in full.
 WAVE_A_COMMIT: Final = "039920756723a411d5da3bb1117c42a599d51132"
+# Main as the owner merged wave B1 on 12 December 2026 (origin/main), in full: an existing file of
+# the wave-2 derivation is a file of this commit. B1 is on it, so a row may name a B1 file.
+DERIVATION_BASE_COMMIT: Final = "d3681afc749f33644c7707a18317eaba467a7920"
 FULL_COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}")
 WAVE_B1_FILES: Final = ("src/yakiire/core/cli_doctor.py", "src/yakiire/core/stats.py")
 # The tests that RED-SET.md classes NOT-A-PREMISE-EDIT: timing limits that flake under load.
@@ -98,6 +132,7 @@ LOAD_FLAKES: Final = (
     "tests/contracts/test_hostile_matrix.py",
     "tests/contracts/test_ic_16_hostile_matrix.py",
 )
+LOAD_FLAKES_ROWS: Final = 2
 LANDED_TESTS: Final = tuple(  # every test file that reads the lists: this one and the guards
     sorted(
         f"tests/contracts/{file.name}"
@@ -118,12 +153,17 @@ SOURCE_WORD: Final = re.compile(r"[\w/]*\{[\w.,]+\}[\w.]*|[\w/]+\.py")
 BRACES: Final = re.compile(r"([\w/]*)\{([\w.,]+)\}([\w.]*)")
 
 # The digests of the lists as the owner approved them (sha256 of `path TAB reason NEWLINE` for each
-# row, in path order) and their rows. JUDGE-4 took two rows off TEST_EDITS: BEFORE 36, AFTER 34.
-TEST_EDITS_DIGEST: Final = "203950a81c8253067eed9457ca819f4a4ee79edeaae1b67b1f385c50509a4d5a"
-SRC_EDITS_DIGEST: Final = "0c01d3ea02e270380de63036a781c2f7d9cc183e8d9eab0d7aeaef14284eabea"
-TEST_EDITS_ROWS: Final = 34
-TEST_EDITS_ROWS_BEFORE_JUDGE_4: Final = 36
-SRC_EDITS_ROWS: Final = 8
+# row, in path order) and their rows. COMPUTED by the derivation (test_the_pins_are_what_the_
+# derivation_computes recomputes them from the planning folder), never typed: GRANTED_CONDITIONS are
+# the held decisions the owner has answered in favour of their rows (none in J1; an optional hunk
+# of the patch grants one and moves the pins with it).
+# BEGIN PINS
+GRANTED_CONDITIONS: Final[frozenset[str]] = frozenset({"J1-D1 = option 1"})
+TEST_EDITS_DIGEST: Final = "8a0706c1c1e43a83897514eec2748cc2b400c1170ac773bbf377ca9e84c95904"
+SRC_EDITS_DIGEST: Final = "a1f9152aaee3015449f0555507262724e6641b207b0d1bf17153d2f89548ff90"
+TEST_EDITS_ROWS: Final = 27
+SRC_EDITS_ROWS: Final = 4
+# END PINS
 
 
 def digest(listed: Mapping[str, str]) -> str:
@@ -189,20 +229,69 @@ def plan_steps(plan: Plan) -> dict[str, frozenset[int]]:
     return {path: frozenset(numbers) for path, numbers in steps.items()}
 
 
-def reason_of_test_edit(in_red_set: bool, steps: frozenset[int]) -> str:
+def j1_section(plan: Plan, kind: str) -> Mapping[str, Mapping[str, Any]]:
+    """The rows of `plan["j1"][kind]` that have at least one source: a path to its sources and the
+    held decision it waits for (None when it waits for none). A row without a source, or whose only
+    sources are blank text, is no row. The owner reads what a source says (OWNER-LIST-J1.md)."""
+    rows = plan.get("j1", {}).get(kind, {})
+    return {
+        path: row
+        for path, row in rows.items()
+        if any(isinstance(source, str) and source.strip() for source in row.get("sources", ()))
+    }
+
+
+def j1_not_rows(plan: Plan) -> frozenset[str]:
+    """What RED-SET.md or the plan name and `plan["j1"]["notRows"]` says is no row."""
+    return frozenset(plan.get("j1", {}).get("notRows", {}))
+
+
+def held_rows(plan: Plan) -> dict[str, str]:
+    """For each row that waits for a held decision, that decision (`OD-W2-4 = A`)."""
+    return {
+        path: row["condition"]
+        for kind in ("tests", "src")
+        for path, row in j1_section(plan, kind).items()
+        if row.get("condition")
+    }
+
+
+def is_granted(path: str, held: Mapping[str, str], granted: frozenset[str]) -> bool:
+    """True for a row that waits for no decision, or for one that the owner has answered."""
+    return path not in held or held[path] in granted
+
+
+def lane_id(lane: Plan) -> str:
+    """`S12P2-security-state` for the lane whose key is `S12P2-security-state`; the first word of
+    a longer key (`W2-INT integration and docs queue (coordinator lane)` is `W2-INT`)."""
+    return str(lane["key"]).split(" ", 1)[0]
+
+
+def reason_of_test_edit(in_red_set: bool, steps: frozenset[int], in_plan_rows: bool = False) -> str:
     parts = ["RED-SET.md"] if in_red_set else []
     if steps:
         word = "step" if len(steps) == 1 else "steps"
         parts.append(f"plan {word} {', '.join(str(number) for number in sorted(steps))}")
-    return "OD1: " + "; ".join(parts)
+    if in_plan_rows:
+        parts.append("plan j1 rows")
+    return f"{PREMISE_ID}: " + "; ".join(parts)
 
 
-def derive_test_edits(red_set: str, plan: Plan, known_tests: Iterable[str]) -> dict[str, str]:
+def derive_test_edits(
+    red_set: str,
+    plan: Plan,
+    known_tests: Iterable[str],
+    granted: frozenset[str] = frozenset(),
+) -> dict[str, str]:
     in_red_set = red_set_tests(red_set, known_tests)
     steps = plan_steps(plan)
+    named = frozenset(j1_section(plan, "tests"))
+    held = held_rows(plan)
+    wanted = (in_red_set | steps.keys() | named) - j1_not_rows(plan)
     derived = {
-        path: reason_of_test_edit(path in in_red_set, steps.get(path, frozenset()))
-        for path in sorted(in_red_set | steps.keys())
+        path: reason_of_test_edit(path in in_red_set, steps.get(path, frozenset()), path in named)
+        for path in sorted(wanted)
+        if is_granted(path, held, granted)
     }
     return {**derived, **dict.fromkeys(JUDGE_FILES, JUDGE_REASON)}
 
@@ -229,19 +318,34 @@ def resolve_source(token: str, root: str, files: Iterable[str]) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
-def derive_src_edits(plan: Plan, files: Iterable[str], allowed: Iterable[str]) -> dict[str, str]:
+def derive_src_edits(
+    plan: Plan,
+    files: Iterable[str],
+    allowed: Iterable[str],
+    lane_roots: Mapping[str, str] = LANE_ROOTS,
+    granted: frozenset[str] = frozenset(),
+) -> dict[str, str]:
     known, skip = tuple(files), frozenset(allowed)
     derived: dict[str, str] = {}
     for lane in plan["lanes"]:
-        root = LANE_ROOTS.get(lane["key"])
+        root = lane_roots.get(lane_id(lane))
         if root is None:
             continue
-        reason = f"OD1: edited by lane {lane['key']} (plan ownedPaths)"
+        reason = f"{PREMISE_ID}: edited by lane {lane_id(lane)} (plan ownedPaths)"
         for token in lane_tokens(lane):
             path = resolve_source(token, root, known)
             if path is not None and path not in skip:
                 derived.setdefault(path, reason)
-    return dict(sorted(derived.items()))
+    for path in j1_section(plan, "src"):
+        if path in known and path not in skip:
+            derived.setdefault(path, f"{PREMISE_ID}: plan j1 rows")
+    held = held_rows(plan)
+    kept = {
+        path: reason
+        for path, reason in derived.items()
+        if path not in j1_not_rows(plan) and is_granted(path, held, granted)
+    }
+    return dict(sorted(kept.items()))
 
 
 def derivation_gaps(listed: Mapping[str, str], derived: Mapping[str, str]) -> list[str]:
@@ -254,6 +358,38 @@ def derivation_gaps(listed: Mapping[str, str], derived: Mapping[str, str]) -> li
         if listed[path] != derived[path]
     ]
     return gaps
+
+
+def list_problems(
+    listed: Mapping[str, str],
+    derived: Mapping[str, str] | None,
+    *,
+    base_paths: Collection[str],
+    digest_pin: str,
+    rows_pin: int,
+) -> list[str]:
+    """Everything wrong with a list; empty when it is the one the owner approved: a row with no
+    source or a source with no row (against `derived`; None where the planning folder is not at
+    hand), a path that is not in the base, a path that may never be allowed, a reason without an
+    owner id, a row count or a digest that is not its pin."""
+    problems = [] if derived is None else derivation_gaps(listed, derived)
+    problems += [f"not in the base: {path}" for path in sorted(set(listed) - set(base_paths))]
+    problems += [
+        f"may never be allowed: {path}"
+        for path in sorted(listed)
+        if path.startswith((*NEVER_ALLOWED_PREFIXES, *PROTECTED)) or path in NEVER_ALLOWED_FILES
+    ]
+    owner_prefixes = tuple(f"{owner_id}: " for owner_id in OWNER_IDS)
+    problems += [
+        f"reason without an owner id: {path}"
+        for path, reason in sorted(listed.items())
+        if DECISION_ID.search(reason) is None or not reason.startswith(owner_prefixes)
+    ]
+    if len(listed) != rows_pin:
+        problems.append(f"{len(listed)} rows, not {rows_pin}")
+    if digest(listed) != digest_pin:
+        problems.append("the digest is not the pin")
+    return problems
 
 
 # --- the derivation, on invented inputs -----------------------------------------------------------
@@ -452,25 +588,32 @@ def test_an_entry_that_does_not_begin_with_a_path_names_no_test() -> None:
 
 
 def test_a_reason_names_the_decision_and_where_the_test_is_named() -> None:
-    assert reason_of_test_edit(True, frozenset()) == "OD1: RED-SET.md"
-    assert reason_of_test_edit(False, frozenset({15})) == "OD1: plan step 15"
-    assert reason_of_test_edit(True, frozenset({17, 12})) == "OD1: RED-SET.md; plan steps 12, 17"
-    assert reason_of_test_edit(False, frozenset({9, 10})) == "OD1: plan steps 9, 10"
+    assert reason_of_test_edit(True, frozenset()) == f"{PREMISE_ID}: RED-SET.md"
+    assert reason_of_test_edit(False, frozenset({15})) == f"{PREMISE_ID}: plan step 15"
+    assert (
+        reason_of_test_edit(True, frozenset({17, 12}))
+        == f"{PREMISE_ID}: RED-SET.md; plan steps 12, 17"
+    )
+    assert reason_of_test_edit(False, frozenset({9, 10})) == f"{PREMISE_ID}: plan steps 9, 10"
+    assert (
+        reason_of_test_edit(False, frozenset({9}), True)
+        == f"{PREMISE_ID}: plan step 9; plan j1 rows"
+    )
 
 
 def test_the_test_edits_are_the_union_of_the_red_set_the_plan_and_the_judge_files() -> None:
     derived = derive_test_edits(RED_SET_TEXT, PLAN, KNOWN_TESTS)
-    assert derived["tests/security/test_a.py"] == "OD1: RED-SET.md; plan steps 14, 15"
-    assert derived["tests/contracts/test_b.py"] == "OD1: RED-SET.md"
-    assert derived["tests/contracts/test_docs_claims.py"] == "OD1: plan step 12"
-    assert derived["tests/contracts/test_ledger_one.py"] == "OD1: RED-SET.md"
+    assert derived["tests/security/test_a.py"] == f"{PREMISE_ID}: RED-SET.md; plan steps 14, 15"
+    assert derived["tests/contracts/test_b.py"] == f"{PREMISE_ID}: RED-SET.md"
+    assert derived["tests/contracts/test_docs_claims.py"] == f"{PREMISE_ID}: plan step 12"
+    assert derived["tests/contracts/test_ledger_one.py"] == f"{PREMISE_ID}: RED-SET.md"
     assert {path: derived[path] for path in JUDGE_FILES} == dict.fromkeys(JUDGE_FILES, JUDGE_REASON)
     assert len(derived) == 6 + 2 + len(JUDGE_FILES)
 
 
 def test_the_source_edits_are_the_existing_files_the_lanes_own_apart_from_the_a2_paths() -> None:
-    derived = derive_src_edits(PLAN, SOURCE_FILES, ["src/yakiire/cli.py"])
-    reason = "OD1: edited by lane X-scanner (plan ownedPaths)"
+    derived = derive_src_edits(PLAN, SOURCE_FILES, ["src/yakiire/cli.py"], INVENTED_LANE_ROOTS)
+    reason = f"{PREMISE_ID}: edited by lane X-scanner (plan ownedPaths)"
     assert derived == {
         "src/yakiire/security/catalog.py": reason,
         "src/yakiire/security/filescan.py": reason,
@@ -481,18 +624,19 @@ def test_the_source_edits_are_the_existing_files_the_lanes_own_apart_from_the_a2
 
 
 def test_a_source_file_of_another_lane_or_of_a_clause_that_says_only_if_is_not_taken() -> None:
-    derived = derive_src_edits(PLAN, SOURCE_FILES, ())
+    derived = derive_src_edits(PLAN, SOURCE_FILES, (), INVENTED_LANE_ROOTS)
     assert "src/yakiire/security/text.py" not in derived, "lane I owns no edit"
     assert "src/yakiire/security/models.py" not in derived, "a clause that says only if"
     assert "src/yakiire/core/lint/catalog.py" not in derived, "outside the root of lane X"
     assert (
-        derived["src/yakiire/cli.py"] == "OD1: edited by lane C-config-doctor (plan ownedPaths)"
+        derived["src/yakiire/cli.py"]
+        == f"{PREMISE_ID}: edited by lane C-config-doctor (plan ownedPaths)"
     ), "a file that two lanes name keeps the reason of the first"
     assert "src/yakiire/security/data.txt" not in derived, "only python files are edits"
 
 
 def test_a_new_file_that_a_lane_owns_is_not_an_edit() -> None:
-    derived = derive_src_edits(PLAN, SOURCE_FILES, ())
+    derived = derive_src_edits(PLAN, SOURCE_FILES, (), INVENTED_LANE_ROOTS)
     assert not [path for path in derived if path.endswith(("new.py", "fresh.py", "strict.py"))]
 
 
@@ -523,13 +667,12 @@ def test_the_planning_folder_is_the_first_scratch_pad_above_the_repository_with_
     deep.mkdir(parents=True)
     assert planning_files(deep) is None
     empty = tmp_path / "a" / PLANNING_FOLDER
-    (empty / "yakiire-wave-b1").mkdir(parents=True)
-    (empty / "yakiire-wave-b1" / "RED-SET.md").write_text("x", encoding="utf-8")
+    (empty / "yakiire-wave-2").mkdir(parents=True)
+    (empty / "yakiire-wave-2" / "RED-SET.md").write_text("x", encoding="utf-8")
     assert planning_files(deep) is None, "a folder with only one of the two files is passed over"
-    (tmp_path / PLANNING_FOLDER / "yakiire-wave-b1").mkdir(parents=True)
-    (tmp_path / PLANNING_FOLDER / "yakiire-wave-b").mkdir()
-    red_set = tmp_path / PLANNING_FOLDER / "yakiire-wave-b1" / "RED-SET.md"
-    plan = tmp_path / PLANNING_FOLDER / "yakiire-wave-b" / "PLAN-B1.json"
+    (tmp_path / PLANNING_FOLDER / "yakiire-wave-2").mkdir(parents=True)
+    red_set = tmp_path / PLANNING_FOLDER / "yakiire-wave-2" / "RED-SET.md"
+    plan = tmp_path / PLANNING_FOLDER / "yakiire-wave-2" / "PLAN-W2.json"
     red_set.write_text("x", encoding="utf-8")
     plan.write_text("{}", encoding="utf-8")
     assert planning_files(deep) == (red_set, plan)
@@ -625,6 +768,145 @@ def test_a_digest_changes_with_a_path_a_reason_or_a_row() -> None:
     assert digest({"a": "OD1: x", "b": "OD1: z"}) != digest(base)
 
 
+SOUND: Final = {
+    "tests/a.py": f"{PREMISE_ID}: RED-SET.md",
+    "tests/b.py": f"{PREMISE_ID}: plan step 3",
+}
+SOUND_BASE: Final = ("tests/a.py", "tests/b.py")
+HELD_PLAN: Final[Plan] = {
+    **PLAN,
+    "j1": {
+        "tests": {
+            "tests/contracts/test_held.py": {"condition": "OD-W2-4 = A", "sources": ["a source"]},
+            "tests/contracts/test_free.py": {"condition": None, "sources": ["a source"]},
+            "tests/contracts/test_nosource.py": {"condition": None, "sources": []},
+        },
+        "src": {
+            "src/yakiire/security/models.py": {"condition": "OD-W2-22 = B", "sources": ["a source"]}
+        },
+        "notRows": {"tests/security/test_a.py": "why", "src/yakiire/security/catalog.py": "why"},
+    },
+}
+HELD_KNOWN: Final = (*KNOWN_TESTS, "tests/contracts/test_held.py", "tests/contracts/test_free.py")
+
+
+def sound_problems(
+    listed: Mapping[str, str],
+    *,
+    derived: Mapping[str, str] = SOUND,
+    base: Collection[str] = SOUND_BASE,
+    digest_pin: str | None = None,
+) -> list[str]:
+    pin = digest(SOUND) if digest_pin is None else digest_pin
+    return list_problems(listed, derived, base_paths=base, digest_pin=pin, rows_pin=len(SOUND))
+
+
+def test_a_list_that_is_what_it_derives_from_and_pins_has_no_problem() -> None:
+    assert sound_problems(SOUND) == []
+
+
+def test_a_row_without_a_source_is_a_problem() -> None:
+    listed = {**SOUND, "tests/c.py": f"{PREMISE_ID}: RED-SET.md"}
+    problems = sound_problems(listed, base=(*SOUND_BASE, "tests/c.py"))
+    assert "listed without a source: tests/c.py" in problems
+
+
+def test_a_source_without_a_row_is_a_problem() -> None:
+    problems = sound_problems({"tests/a.py": SOUND["tests/a.py"]})
+    assert "derived and not listed: tests/b.py" in problems
+
+
+def test_a_flipped_digest_is_a_problem_and_nothing_else_is() -> None:
+    real = digest(SOUND)
+    flipped = real[:-1] + ("0" if real[-1] != "0" else "1")
+    assert flipped != real
+    assert sound_problems(SOUND, digest_pin=flipped) == ["the digest is not the pin"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/ci.yml",
+        "tests/support/paths.py",
+        "tests/fixtures/a.py",
+        "tests/contracts/ratio_b.py",
+        "tests/contracts/diff_base.py",
+        "tests/contracts/need_base.py",
+        "tests/contracts/diff_base_repos.py",
+        "src/yakiire/core/redact.py",
+    ],
+)
+def test_a_path_that_may_never_be_allowed_is_a_problem(path: str) -> None:
+    listed = {**SOUND, path: f"{PREMISE_ID}: x"}
+    problems = list_problems(
+        listed, listed, base_paths=(*SOUND_BASE, path), digest_pin=digest(listed), rows_pin=3
+    )
+    assert problems == [f"may never be allowed: {path}"]
+
+
+def test_a_path_that_is_not_in_the_base_is_a_problem() -> None:
+    listed = {**SOUND, "tests/new.py": f"{PREMISE_ID}: x"}
+    problems = list_problems(
+        listed, listed, base_paths=SOUND_BASE, digest_pin=digest(listed), rows_pin=3
+    )
+    assert problems == ["not in the base: tests/new.py"]
+
+
+@pytest.mark.parametrize("reason", ["OD1: an id that is not the owner's", "no id at all", "OD8:x"])
+def test_a_reason_without_an_owner_id_is_a_problem(reason: str) -> None:
+    listed = {"tests/a.py": reason}
+    problems = list_problems(
+        listed, listed, base_paths=SOUND_BASE, digest_pin=digest(listed), rows_pin=1
+    )
+    assert problems == ["reason without an owner id: tests/a.py"]
+
+
+def test_a_row_that_waits_for_a_held_decision_is_derived_only_once_it_is_granted() -> None:
+    free = derive_test_edits(RED_SET_TEXT, HELD_PLAN, HELD_KNOWN)
+    assert free["tests/contracts/test_free.py"] == f"{PREMISE_ID}: plan j1 rows"
+    assert "tests/contracts/test_held.py" not in free
+    granted = derive_test_edits(RED_SET_TEXT, HELD_PLAN, HELD_KNOWN, frozenset({"OD-W2-4 = A"}))
+    assert granted["tests/contracts/test_held.py"] == f"{PREMISE_ID}: plan j1 rows"
+    other = derive_test_edits(RED_SET_TEXT, HELD_PLAN, HELD_KNOWN, frozenset({"OD-W2-22 = B"}))
+    assert "tests/contracts/test_held.py" not in other, (
+        "an answer to another decision grants nothing"
+    )
+    sources = derive_src_edits(HELD_PLAN, SOURCE_FILES, (), INVENTED_LANE_ROOTS)
+    assert "src/yakiire/security/models.py" not in sources
+    sources = derive_src_edits(
+        HELD_PLAN, SOURCE_FILES, (), INVENTED_LANE_ROOTS, frozenset({"OD-W2-22 = B"})
+    )
+    assert sources["src/yakiire/security/models.py"] == f"{PREMISE_ID}: plan j1 rows"
+
+
+def test_a_row_of_the_plan_without_a_source_and_a_path_it_says_is_no_row_are_not_derived() -> None:
+    derived = derive_test_edits(RED_SET_TEXT, HELD_PLAN, HELD_KNOWN)
+    assert "tests/contracts/test_nosource.py" not in derived
+    assert "tests/security/test_a.py" not in derived, "named by the red set and refused by the plan"
+    sources = derive_src_edits(HELD_PLAN, SOURCE_FILES, (), INVENTED_LANE_ROOTS)
+    assert "src/yakiire/security/catalog.py" not in sources
+
+
+def test_a_row_whose_only_sources_are_blank_text_is_no_row() -> None:
+    blank_plan: Plan = {
+        **HELD_PLAN,
+        "j1": {
+            "tests": {
+                "tests/contracts/test_free.py": {"condition": None, "sources": ["", "  "]},
+                "tests/contracts/test_held.py": {"condition": None, "sources": ["", "a source"]},
+            }
+        },
+    }
+    derived = derive_test_edits(RED_SET_TEXT, blank_plan, HELD_KNOWN)
+    assert "tests/contracts/test_free.py" not in derived
+    assert "tests/contracts/test_held.py" in derived
+
+
+def test_a_lane_is_known_by_the_first_word_of_its_key() -> None:
+    assert lane_id({"key": "W2-INT integration and docs queue (coordinator lane)"}) == "W2-INT"
+    assert lane_id({"key": "S12P2-security-state"}) == "S12P2-security-state"
+
+
 # --- the lists ------------------------------------------------------------------------------------
 
 
@@ -662,12 +944,20 @@ def test_the_decision_id_pattern_wants_a_number_a_colon_and_a_word() -> None:
     assert not DECISION_ID.search("the OD1: x")
 
 
-def test_the_test_edits_use_od1_for_premise_edits_and_od7_for_the_three_judge_files() -> None:
-    od7 = {path for path, reason in TEST_EDITS.items() if reason.startswith("OD7: ")}
-    assert od7 == set(JUDGE_FILES)
-    assert {TEST_EDITS[path] for path in od7} == {JUDGE_REASON}
-    assert all(reason.startswith("OD1: ") for path, reason in TEST_EDITS.items() if path not in od7)
-    assert all(reason.startswith("OD1: ") for reason in SRC_EDITS.values())
+def test_the_test_edits_use_the_judge_id_for_the_judge_files_and_the_premise_id_for_the_rest() -> (
+    None
+):
+    judge = {path for path, reason in TEST_EDITS.items() if reason.startswith(f"{JUDGE_ID}: ")}
+    assert judge == set(JUDGE_FILES)
+    assert len(JUDGE_FILES) == len(set(JUDGE_FILES)) == 5
+    assert {TEST_EDITS[path] for path in judge} == {JUDGE_REASON}
+    premise = f"{PREMISE_ID}: "
+    assert all(
+        reason.startswith(premise) for path, reason in TEST_EDITS.items() if path not in judge
+    )
+    assert all(reason.startswith(premise) for reason in SRC_EDITS.values())
+    assert OWNER_IDS == (PREMISE_ID, JUDGE_ID) and len(set(OWNER_IDS)) == 2
+    assert all(DECISION_ID.search(f"{owner_id}: x") for owner_id in OWNER_IDS)
 
 
 def test_a_path_is_a_clean_repository_relative_python_file_of_the_right_folder() -> None:
@@ -709,8 +999,8 @@ def test_what_may_never_be_allowed_is_what_the_owner_named_and_it_exists() -> No
 
 def test_the_lists_are_the_ones_the_owner_approved() -> None:
     assert (len(TEST_EDITS), len(SRC_EDITS)) == (TEST_EDITS_ROWS, SRC_EDITS_ROWS)
+    assert len(LOAD_FLAKES) == LOAD_FLAKES_ROWS
     assert set(LOAD_FLAKES).isdisjoint(TEST_EDITS), "a flake is re-run on a quiet machine"
-    assert TEST_EDITS_ROWS + len(LOAD_FLAKES) == TEST_EDITS_ROWS_BEFORE_JUDGE_4
     assert digest(TEST_EDITS) == TEST_EDITS_DIGEST
     assert digest(SRC_EDITS) == SRC_EDITS_DIGEST
 
@@ -737,12 +1027,16 @@ def wave_a() -> str:
 
 
 @pytest.fixture
+def derivation_base() -> str:
+    return need_commit(REPO_ROOT, DERIVATION_BASE_COMMIT)
+
+
+@pytest.fixture
 def planning() -> tuple[str, Plan]:
     found = planning_files(REPO_ROOT)
     if found is None:
         pytest.skip(
-            f"{NO_PLANNING} and yakiire-wave-b/PLAN-B1.json above {REPO_ROOT}: "
-            "the derivation is not re-run"
+            f"{NO_PLANNING} and PLAN-W2.json above {REPO_ROOT}: the derivation is not re-run"
         )
     red_set, plan = found
     return red_set.read_text(encoding="utf-8"), json.loads(plan.read_text(encoding="utf-8"))
@@ -756,29 +1050,86 @@ def test_the_red_set_names_the_same_tests_in_its_table_and_in_its_blocks(
     assert len(set(BY_FILE_ROW.findall(region))) > 1
 
 
+def derived_lists(
+    planning: tuple[str, Plan], base: str, granted: frozenset[str] = GRANTED_CONDITIONS
+) -> tuple[dict[str, str], dict[str, str]]:
+    """(TEST_EDITS, SRC_EDITS) as RED-SET.md, the plan and the files of `base` derive them."""
+    paths = tracked_paths(REPO_ROOT, base)
+    tests = derive_test_edits(
+        planning[0], planning[1], [p for p in paths if p.startswith("tests/")], granted
+    )
+    sources = derive_src_edits(
+        planning[1],
+        [p for p in paths if p.startswith("src/")],
+        A2_ALLOWED_VS_MAIN,
+        LANE_ROOTS,
+        granted,
+    )
+    return tests, sources
+
+
+def test_the_planning_folder_holds_the_j1_key_of_the_plan(planning: tuple[str, Plan]) -> None:
+    j1 = planning[1].get("j1", {})
+    assert j1.get("tests") and j1.get("src"), (
+        "PLAN-W2.json has no `j1` rows: merge the key `j1` of J1-PLAN-KEYS.json into it first; "
+        "without it every row that only that key names is listed without a source"
+    )
+
+
 def test_the_test_edits_are_what_the_red_set_and_the_plan_derive(
-    planning: tuple[str, Plan], wave_a: str
+    planning: tuple[str, Plan], derivation_base: str
 ) -> None:
-    known = tuple(path for path in tracked_paths(REPO_ROOT, wave_a) if path.startswith("tests/"))
-    derived = derive_test_edits(planning[0], planning[1], known)
+    derived, _sources = derived_lists(planning, derivation_base)
     assert derivation_gaps(TEST_EDITS, derived) == []
 
 
 def test_the_source_edits_are_what_the_plan_derives(
-    planning: tuple[str, Plan], wave_a: str
+    planning: tuple[str, Plan], derivation_base: str
 ) -> None:
-    known = tuple(path for path in tracked_paths(REPO_ROOT, wave_a) if path.startswith("src/"))
-    derived = derive_src_edits(planning[1], known, A2_ALLOWED_VS_MAIN)
+    _tests, derived = derived_lists(planning, derivation_base)
     assert derivation_gaps(SRC_EDITS, derived) == []
 
 
-def test_the_pinned_commit_is_wave_a_and_every_listed_path_is_in_it(wave_a: str) -> None:
+def test_the_pins_are_what_the_derivation_computes(
+    planning: tuple[str, Plan], derivation_base: str
+) -> None:
+    tests, sources = derived_lists(planning, derivation_base)
+    assert (len(tests), digest(tests)) == (TEST_EDITS_ROWS, TEST_EDITS_DIGEST)
+    assert (len(sources), digest(sources)) == (SRC_EDITS_ROWS, SRC_EDITS_DIGEST)
+
+
+def test_the_real_lists_have_no_problem(planning: tuple[str, Plan], derivation_base: str) -> None:
+    tests, sources = derived_lists(planning, derivation_base)
+    base_paths = tracked_paths(REPO_ROOT, need_main_base(REPO_ROOT).sha)
+    for listed, derived, pin, rows in (
+        (TEST_EDITS, tests, TEST_EDITS_DIGEST, TEST_EDITS_ROWS),
+        (SRC_EDITS, sources, SRC_EDITS_DIGEST, SRC_EDITS_ROWS),
+    ):
+        assert (
+            list_problems(listed, derived, base_paths=base_paths, digest_pin=pin, rows_pin=rows)
+            == []
+        )
+
+
+def test_the_pinned_commit_is_wave_a_and_it_precedes_wave_b1(wave_a: str) -> None:
     assert FULL_COMMIT_ID.fullmatch(wave_a)
     git(REPO_ROOT, "merge-base", "--is-ancestor", wave_a, "HEAD")  # a failure: not behind HEAD
     assert not [p for p in WAVE_B1_FILES if exists_at(REPO_ROOT, wave_a, p)], "wave B1 adds them"
-    paths = (*APPROVED_TEST_EDITS, *SRC_EDITS, *LOAD_FLAKES)
+    paths = (*LATE_TEST_EDITS, *LOAD_FLAKES)
     missing = sorted(p for p in paths if not exists_at(REPO_ROOT, wave_a, p))
     assert missing == [], f"not in {wave_a}: a list cannot allow a file that is new"
+
+
+def test_the_derivation_base_is_the_b1_merge_and_every_listed_path_is_in_it(
+    derivation_base: str,
+) -> None:
+    assert FULL_COMMIT_ID.fullmatch(derivation_base)
+    git(REPO_ROOT, "merge-base", "--is-ancestor", derivation_base, "HEAD")
+    git(REPO_ROOT, "merge-base", "--is-ancestor", WAVE_A_COMMIT, derivation_base)
+    assert all(exists_at(REPO_ROOT, derivation_base, p) for p in WAVE_B1_FILES), "B1 is in it"
+    paths = (*APPROVED_TEST_EDITS, *SRC_EDITS, *LOAD_FLAKES)
+    missing = sorted(p for p in paths if not exists_at(REPO_ROOT, derivation_base, p))
+    assert missing == [], f"not in {derivation_base}: a list cannot allow a file that is new"
 
 
 @pytest.mark.usefixtures("wave_a")

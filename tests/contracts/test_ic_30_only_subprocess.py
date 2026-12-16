@@ -10,12 +10,19 @@ Reading. Two parts, both derived from that sentence and from S01 7 ("Subprocess.
 plugin validate <abs-path> --json` (argv list, `shell=False`, 30 s timeout, temp
 `CLAUDE_CONFIG_DIR`, no `--strict`)").
 
-The static part reads the source of the package (everything except the `telemetry` package, which
-predates wave A and starts the user's own hook once to test it): no module starts a process,
-whatever name it gives the module or the function (the scan, `starters_b.py`, is tested on its own
-in test_ic_30_starter_scan.py), except one call site, `subprocess.Popen` in `_execute` of
-`core/lint/claude_validate.py`. The allow-list below names that site and what belongs to it, and
-that call must be an argument list with `shell=False` and an explicit environment and folder.
+The static part reads the source of the package (everything except the named files of the
+`telemetry` package that predate wave A and, in `hook.py`, start the user's own hook once to test
+it; a later file of that package is scanned): no module starts a process, whatever name it gives
+the module or the function (the scan, `starters_b.py`, is tested on its own in
+test_ic_30_starter_scan.py), except two call sites, `subprocess.Popen` in `_execute` of
+`core/lint/claude_validate.py` and `subprocess.Popen` in `_popen` of `core/proc.py` (wave 2: the one
+place that starts programs for `run` and `spawn_detached`), and `os.execvpe` in `exec_replace` of
+that module, which replaces the process and starts none. The allow-list below names those sites and
+what belongs to them. Each call must be an argument list with `shell=False` and an explicit
+environment and folder, and every property that is asserted of `_execute` is asserted of the
+matching site of `core/proc.py`: `run` (argument list, no shell, environment, folder, no inherited
+input, a timeout), `spawn_detached` (the same without a wait) and `exec_replace` (argument list and
+explicit environment).
 
 The dynamic part starts the real command line against a stand-in for `claude` that records how it
 was started, and checks each property of the sentence on what the stand-in saw. The 30 s is
@@ -64,9 +71,32 @@ from tests.contracts.starters_b import Starters, Use, collect
 from yakiire.core.lint.claude_validate import VALIDATE_TIMEOUT_S, run_validate
 from yakiire.core.skillfmt.errors import UsageError
 
-LEGACY_PACKAGE: Final = "telemetry/"
+# The files of the `telemetry` package that predate wave A: the only files that are left out. A
+# file of that package that is not named here (a wave-2 module) is scanned like any other.
+LEGACY_FILES: Final = frozenset(
+    f"telemetry/{name}"
+    for name in (
+        "__init__.py",
+        "cli.py",
+        "derive.py",
+        "fileio.py",
+        "hook.py",
+        "inventory.py",
+        "inventory_report.py",
+        "options.py",
+        "privacy.py",
+        "spool.py",
+        "top_filter.py",
+        "transcripts.py",
+        "usage_read.py",
+    )
+)
 ADAPTER: Final = "core/lint/claude_validate.py"
 CALL_SITE_FUNCTION: Final = "_execute"
+PROC: Final = "core/proc.py"
+PROC_CALL_SITE_FUNCTION: Final = "_popen"
+PROC_STARTERS: Final = ("run", "spawn_detached")
+PROC_REPLACE: Final = "exec_replace"
 
 ALLOWED_USES: Final[frozenset[Use]] = frozenset(
     {
@@ -75,9 +105,19 @@ ALLOWED_USES: Final[frozenset[Use]] = frozenset(
         (ADAPTER, CALL_SITE_FUNCTION, "subprocess.Popen"),
         # the type of the process that call started, in the signature of the function that ends it
         (ADAPTER, "_end_group", "subprocess.Popen"),
+        # core.proc (wave 2): the module that starts programs for `run` and `spawn_detached`
+        (PROC, "<module>", "import subprocess"),
+        # the type of the process, in the alias `_Process`
+        (PROC, "<module>", "subprocess.Popen"),
+        # the one call site of the module, reached by `run` and `spawn_detached`
+        (PROC, PROC_CALL_SITE_FUNCTION, "subprocess.Popen"),
+        # `exec_replace` starts nothing: it replaces this process, through a function it is given
+        (PROC, PROC_REPLACE, "os.execvpe"),
     }
 )
 CALL_SITE: Final[Use] = (ADAPTER, CALL_SITE_FUNCTION, "subprocess.Popen")
+PROC_CALL_SITE: Final[Use] = (PROC, PROC_CALL_SITE_FUNCTION, "subprocess.Popen")
+CALL_SITES: Final[tuple[Use, ...]] = tuple(sorted((CALL_SITE, PROC_CALL_SITE)))
 
 ALLOWED_ENV: Final = frozenset({"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CLAUDE_CONFIG_DIR"})
 # added to a process by the runtime that starts it, not by the caller: the macOS locale variable
@@ -95,8 +135,12 @@ STAND_IN_TIMEOUT_S: Final = 10.0
 # --- the source ---------------------------------------------------------------------------------
 
 
+def is_left_out(relative: str) -> bool:
+    return relative in LEGACY_FILES
+
+
 def wave_a_files() -> Iterator[Path]:
-    return (path for path in source_files() if not relative_source(path).startswith(LEGACY_PACKAGE))
+    return (path for path in source_files() if not is_left_out(relative_source(path)))
 
 
 def starters_of(path: Path) -> Starters:
@@ -107,19 +151,32 @@ def all_uses() -> list[Use]:
     return [use for path in wave_a_files() for use in starters_of(path).uses]
 
 
-def test_the_package_that_is_left_out_is_the_one_that_predates_wave_a() -> None:
-    legacy = [path for path in source_files() if relative_source(path).startswith(LEGACY_PACKAGE)]
-    assert legacy, "nothing is left out any more: drop LEGACY_PACKAGE"
-    assert {relative_source(path).split("/")[0] for path in source_files()} >= {"core", "security"}
+def test_the_files_that_are_left_out_are_the_ones_that_predate_wave_a() -> None:
+    present = {relative_source(path) for path in source_files()}
+    legacy = present & LEGACY_FILES
+    assert legacy, "nothing is left out any more: drop LEGACY_FILES"
+    assert legacy == LEGACY_FILES, f"a named file is gone: {sorted(LEGACY_FILES - present)}"
+    assert {name.split("/")[0] for name in present} >= {"core", "security"}
+
+
+def test_a_file_of_the_telemetry_package_that_is_not_named_is_scanned() -> None:
+    assert is_left_out("telemetry/hook.py")
+    assert not is_left_out("telemetry/receiver.py")
+    assert not is_left_out("telemetry/hook_new.py")
+    assert not is_left_out("core/proc.py")
+    scanned = {relative_source(path) for path in wave_a_files()}
+    present = {relative_source(path) for path in source_files()}
+    assert scanned.isdisjoint(LEGACY_FILES)
+    assert {name for name in present if name.startswith("telemetry/")} - LEGACY_FILES <= scanned
 
 
 def test_nothing_starts_a_process_except_the_listed_places() -> None:
     assert sorted(set(all_uses())) == sorted(ALLOWED_USES)
 
 
-def test_the_listed_call_site_is_the_only_call() -> None:
+def test_the_listed_call_sites_are_the_only_calls() -> None:
     calls = [call for path in wave_a_files() for call in starters_of(path).calls]
-    assert calls == [CALL_SITE]
+    assert sorted(calls) == list(CALL_SITES)
 
 
 def adapter_tree() -> ast.Module:
@@ -185,6 +242,134 @@ def test_the_wait_for_the_program_has_a_timeout() -> None:
 def test_the_default_timeout_of_the_validation_is_thirty_seconds() -> None:
     default = inspect.signature(run_validate).parameters["timeout_s"].default
     assert default == EXPECTED_TIMEOUT_S == VALIDATE_TIMEOUT_S
+
+
+# --- core.proc: the same properties at the matching sites ----------------------------------------
+# Mapping of the properties asserted of `_execute` above to the sites of `core/proc.py`:
+#   argument list, no shell ... test_the_proc_call_takes_an_argument_list_and_runs_no_shell
+#   environment, folder ... test_the_proc_call_gives_an_environment_a_folder_and_no_inherited_input
+#   no inherited input ... the same test (the call) and
+#       test_each_starter_of_proc_gives_the_call_input_that_is_never_inherited
+#   a timeout on the wait ... test_every_wait_of_proc_has_a_timeout_and_the_detached_start_has_none
+#   one call site ... test_the_one_call_of_proc_is_reached_by_the_two_starters_and_nothing_else
+#   `exec_replace` ... test_exec_replace_takes_an_argument_list_and_an_explicit_environment
+
+
+def proc_tree() -> ast.Module:
+    (path,) = (path for path in source_files() if relative_source(path) == PROC)
+    return parse_source(path)
+
+
+def proc_function(name: str) -> ast.FunctionDef:
+    (function,) = (
+        node
+        for node in ast.walk(proc_tree())
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    )
+    return function
+
+
+def calls_in(node: ast.AST) -> list[ast.Call]:
+    return [call for call in ast.walk(node) if isinstance(call, ast.Call)]
+
+
+def proc_popen_call() -> ast.Call:
+    (call,) = (
+        call
+        for call in calls_in(proc_function(PROC_CALL_SITE_FUNCTION))
+        if ast.unparse(call.func) == "subprocess.Popen"
+    )
+    return call
+
+
+def starter_call(name: str) -> ast.Call:
+    """The one call to the call site of `core/proc.py` that function `name` makes."""
+    (call,) = (
+        call
+        for call in calls_in(proc_function(name))
+        if ast.unparse(call.func) == PROC_CALL_SITE_FUNCTION
+    )
+    return call
+
+
+def test_the_one_call_of_proc_is_reached_by_the_two_starters_and_nothing_else() -> None:
+    callers = {
+        function.name
+        for function in ast.walk(proc_tree())
+        if isinstance(function, ast.FunctionDef)
+        and any(ast.unparse(call.func) == PROC_CALL_SITE_FUNCTION for call in calls_in(function))
+    }
+    assert callers == set(PROC_STARTERS)
+    assert [starter_call(name) for name in PROC_STARTERS]
+
+
+def test_the_proc_call_takes_an_argument_list_and_runs_no_shell() -> None:
+    call = proc_popen_call()
+    shell = keywords_of(call)["shell"]
+    assert isinstance(shell, ast.Constant)
+    assert shell.value is False
+    (first, *_) = call.args
+    assert ast.unparse(first) == "list(argv)"
+    (argument,) = (
+        arg for arg in proc_function(PROC_CALL_SITE_FUNCTION).args.args if arg.arg == "argv"
+    )
+    assert argument.annotation is not None
+    assert ast.unparse(argument.annotation) == "Sequence[str]"
+
+
+def test_the_proc_call_gives_an_environment_a_folder_and_no_inherited_input() -> None:
+    keywords = keywords_of(proc_popen_call())
+    assert {"env", "cwd", "stdin", "stdout", "stderr"} <= set(keywords)
+    assert "os.environ" not in ast.unparse(keywords["env"])
+    assert ast.unparse(keywords["env"]) == "dict(env)"
+    assert ast.unparse(keywords["stdin"]) == "stdin"
+    assert ast.unparse(keywords["stdout"]) == "stdout"
+    assert ast.unparse(keywords["stderr"]) == "stderr"
+
+
+def test_each_starter_of_proc_gives_the_call_input_that_is_never_inherited() -> None:
+    run_stdin = ast.unparse(keywords_of(starter_call("run"))["stdin"])
+    assert run_stdin == "subprocess.DEVNULL if stdin is None else subprocess.PIPE"
+    detached = keywords_of(starter_call("spawn_detached"))
+    assert ast.unparse(detached["stdin"]) == "subprocess.DEVNULL"
+    assert "os.environ" not in ast.unparse(starter_call("run")) + ast.unparse(
+        starter_call("spawn_detached")
+    )
+
+
+def test_every_wait_of_proc_has_a_timeout_and_the_detached_start_has_none() -> None:
+    waits = [
+        call
+        for call in calls_in(proc_tree())
+        if isinstance(call.func, ast.Attribute) and call.func.attr in {"wait", "communicate"}
+    ]
+    assert waits, "nothing waits for the program any more"
+    assert all("timeout" in keywords_of(call) for call in waits)
+    run = proc_function("run")
+    (limit,) = (arg for arg in run.args.kwonlyargs if arg.arg == "timeout_s")
+    assert run.args.kw_defaults[run.args.kwonlyargs.index(limit)] is None, (
+        "the timeout has no default"
+    )
+    detached = [
+        call
+        for call in calls_in(proc_function("spawn_detached"))
+        if isinstance(call.func, ast.Attribute)
+        and call.func.attr in {"wait", "communicate", "poll"}
+    ]
+    assert detached == [], "a detached start is never waited for"
+
+
+def test_exec_replace_takes_an_argument_list_and_an_explicit_environment() -> None:
+    function = proc_function(PROC_REPLACE)
+    (replace,) = (call for call in calls_in(function) if ast.unparse(call.func) == "execvpe")
+    assert [ast.unparse(arg) for arg in replace.args] == ["argv[0]", "list(argv)", "dict(env)"]
+    assert not replace.keywords
+    (parameter,) = (arg for arg in function.args.kwonlyargs if arg.arg == "execvpe")
+    default = function.args.kw_defaults[function.args.kwonlyargs.index(parameter)]
+    assert default is not None and ast.unparse(default) == "os.execvpe"
+    annotation = function.args.args[0].annotation
+    assert annotation is not None
+    assert ast.unparse(annotation) == "Sequence[str]"
 
 
 # --- the program as it is started -------------------------------------------------------------
