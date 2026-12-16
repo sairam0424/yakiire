@@ -1,0 +1,585 @@
+"""The ledger of S12 (4.2, 5.8): a hash chain in `sec_ledger` and a 0600 JSONL mirror that heals.
+
+One event is one row and one mirror line. `hash = sha256(canonical(event without hash))` with
+`prev_hash` the hash of the previous event (64 zeros for the first); the canonical form is that of
+`core.canonical_json` (sorted keys, no spaces, UTF-8 text). The chain is walked in `id` order, never
+by `ts`: the clock may step back, and an id that would sort before the head is replaced by the
+successor of the head inside the transaction (`ulid_next.next_after`).
+
+An append holds an exclusive lock on the mirror file, runs `BEGIN IMMEDIATE` (read the head, insert,
+commit) and appends the mirror line AFTER the commit, with fsync. The window between the two leaves
+the mirror exactly one line behind: `verify_chain` reports the warning `mirror_behind` (never
+tamper) and the NEXT append first writes the missing line, after it re-hashed that row. Nothing else
+is healed and nothing is repaired on request (defect S-15): a mirror two lines behind, an edited
+line or an extra line is `LedgerTampered` for an append and a named reason for `verify_chain`.
+
+`approvals_for` returns an event only if the chain verifies up to and including the last approving
+row (id order, link, hash and mirror line), else it raises `LedgerTampered`: the gate then denies
+(S12G-4). The limit of any unkeyed chain stays: a process with the user's file rights that
+recomputes hash, link and mirror line extends or rewrites the ledger undetected, and only `anchor`
+(the head hash kept somewhere the user cannot rewrite) or signed approvals reveal it (S12 5.8).
+
+Standard library plus `core.canonical_json`, `core.clock`, `core.ids`, the S05 redactor and this
+package's errors.
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from types import MappingProxyType
+from typing import Final, Protocol
+
+from yakiire.core.canonical_json import canonical_json
+from yakiire.core.clock import Clock, format_utc_seconds
+from yakiire.core.ids import is_ulid
+from yakiire.security.redact import redact_text
+from yakiire.supplychain.errors import LedgerTampered, StoreError
+from yakiire.supplychain.ulid_next import next_after
+
+__all__ = [
+    "EVENTS",
+    "GENESIS_PREV_HASH",
+    "ChainReport",
+    "IdSource",
+    "Ledger",
+    "LedgerEvent",
+    "resolve_actor",
+]
+
+GENESIS_PREV_HASH: Final = "0" * 64
+# The CHECK list of `sec_ledger.event` (S12 4.3), in the order of the table.
+EVENTS: Final = (
+    "install",
+    "update",
+    "remove",
+    "verify",
+    "scan",
+    "approve",
+    "baseline",
+    "revoke",
+    "drift",
+    "fail",
+    "override",
+    "integrity_violation",
+)
+
+ROW_MALFORMED: Final = "row_malformed"
+PREV_HASH_MISMATCH: Final = "prev_hash_mismatch"
+HASH_MISMATCH: Final = "hash_mismatch"
+MIRROR_LINE_MISMATCH: Final = "mirror_line_mismatch"
+MIRROR_TRUNCATED: Final = "mirror_truncated"
+MIRROR_EXTRA: Final = "mirror_extra"
+MIRROR_BEHIND: Final = "mirror_behind"
+ANCHOR_MISMATCH: Final = "anchor_mismatch"
+
+_FREE_TEXT_KEYS: Final = ("note", "reason")
+_COLUMNS: Final = (
+    "id, ts, event, subject_key, folder_hash, tier, actor, detail_json, prev_hash, hash"
+)
+_INSERT: Final = f"INSERT INTO sec_ledger ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+_MIRROR_MODE: Final = 0o600
+_MIRROR_FOLDER_MODE: Final = 0o700
+_LOCK_TIMEOUT_SECONDS: Final = 5.0
+_LOCK_POLL_SECONDS: Final = 0.01
+_LINE_END: Final = b"\n"
+_WHERE_TABLE: Final = "sec_ledger"
+_WHERE_MIRROR: Final = "ledger mirror"
+_DEFAULT_ACTOR: Final = "local"
+
+type _Raw = tuple[object, ...]
+
+
+class IdSource(Protocol):
+    """What the ledger needs to make an id: `core.ids.UlidGenerator` fits."""
+
+    def new(self) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEvent:
+    """One ledger line (S12 4.2). `detail` is read-only; every text field is untrusted when the
+    event was read back from a store that may have been edited."""
+
+    id: str
+    ts: str
+    event: str
+    subject_key: str
+    folder_hash: str | None
+    tier: str | None
+    actor: str
+    detail: Mapping[str, object]
+    prev_hash: str
+    hash: str
+
+    def body(self) -> dict[str, object]:
+        """The hashed form: every field but `hash`."""
+        return {
+            "id": self.id,
+            "ts": self.ts,
+            "event": self.event,
+            "subject_key": self.subject_key,
+            "folder_hash": self.folder_hash,
+            "tier": self.tier,
+            "actor": self.actor,
+            "detail": dict(self.detail),
+            "prev_hash": self.prev_hash,
+        }
+
+    def digest(self) -> str:
+        """What `hash` must be: the sha256 of the canonical body."""
+        return hashlib.sha256(canonical_json(self.body())).hexdigest()
+
+    def mirror_line(self) -> bytes:
+        """The line of the mirror, without its line end."""
+        return canonical_json({**self.body(), "hash": self.hash})
+
+
+@dataclass(frozen=True, slots=True)
+class ChainReport:
+    """The answer of `verify_chain`. `tampered` is the only failure; `warnings` never fail.
+
+    `bad_id` is the first bad row in id order, or the id a stray mirror line carries: it comes from
+    the store, so print it through `core.terminal.printable`.
+    """
+
+    rows: int
+    head_hash: str
+    tampered: bool
+    reason: str | None = None
+    bad_id: str | None = None
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.tampered
+
+
+@dataclass(frozen=True, slots=True)
+class _Draft:
+    event: str
+    subject_key: str
+    folder_hash: str | None
+    tier: str | None
+    actor: str
+    ts: str
+    detail_text: str
+    detail: dict[str, object]
+
+
+def resolve_actor(as_name: str | None, environ: Mapping[str, str]) -> str:
+    """`--as`, else `$YAKIIRE_ACTOR`, else `local`: never the name of the OS account (D-S12-16)."""
+    for candidate in (as_name, environ.get("YAKIIRE_ACTOR")):
+        if candidate is not None and candidate.strip():
+            return candidate.strip()
+    return _DEFAULT_ACTOR
+
+
+def _tampered(reason: str, bad_id: str | None = None) -> LedgerTampered:
+    """A reason of ours, and the id only when it is a well-formed ULID: never row content."""
+    named = f"{reason} at {bad_id}" if bad_id is not None and is_ulid(bad_id) else reason
+    return LedgerTampered(_WHERE_TABLE, named)
+
+
+def _text_of(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _parse(raw: _Raw) -> LedgerEvent | None:
+    """A row as an event, or None when it cannot be one (wrong type, id that is no ULID, detail that
+    is not a JSON object)."""
+    if len(raw) != 10:
+        return None
+    id_, ts, event, subject_key, folder_hash, tier, actor, detail_json, prev_hash, digest = raw
+    texts = (id_, ts, event, subject_key, actor, detail_json, prev_hash, digest)
+    if not all(isinstance(value, str) for value in texts):
+        return None
+    if not all(value is None or isinstance(value, str) for value in (folder_hash, tier)):
+        return None
+    if not is_ulid(str(id_)):
+        return None
+    try:
+        detail = json.loads(str(detail_json))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(detail, dict):
+        return None
+    return LedgerEvent(
+        id=str(id_),
+        ts=str(ts),
+        event=str(event),
+        subject_key=str(subject_key),
+        folder_hash=None if folder_hash is None else str(folder_hash),
+        tier=None if tier is None else str(tier),
+        actor=str(actor),
+        detail=MappingProxyType(detail),
+        prev_hash=str(prev_hash),
+        hash=str(digest),
+    )
+
+
+def _sealed(event: LedgerEvent) -> bool:
+    """True when the stored hash is the hash of the other fields."""
+    try:
+        return event.digest() == event.hash
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
+def _checked(raw: _Raw) -> LedgerEvent:
+    event = _parse(raw)
+    if event is None:
+        raise _tampered(ROW_MALFORMED, _text_of(raw[0]))
+    if not _sealed(event):
+        raise _tampered(HASH_MISMATCH, event.id)
+    return event
+
+
+def _id_in_line(line: bytes) -> str | None:
+    try:
+        value = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    found = value.get("id") if isinstance(value, dict) else None
+    return found if isinstance(found, str) else None
+
+
+def _split_lines(data: bytes) -> tuple[list[bytes], bytes]:
+    """The complete lines of the mirror and the text after the last line end (a torn last line)."""
+    parts = data.split(_LINE_END)
+    return parts[:-1], parts[-1]
+
+
+def _check_chain(
+    raw_rows: list[_Raw],
+    lines: list[bytes],
+    torn: bytes,
+    *,
+    partial: bool,
+    anchor: str | None,
+) -> ChainReport:
+    """Walk the rows in id order: link, hash, mirror line. `partial` stops after the rows given and
+    asks of the mirror only that it holds every line but the last of them."""
+    previous = GENESIS_PREV_HASH
+    events: list[LedgerEvent] = []
+
+    def failed(reason: str, bad_id: str | None) -> ChainReport:
+        return ChainReport(len(raw_rows), previous, True, reason, bad_id)
+
+    for index, raw in enumerate(raw_rows):
+        event = _parse(raw)
+        if event is None:
+            return failed(ROW_MALFORMED, _text_of(raw[0]))
+        if event.prev_hash != previous:
+            return failed(PREV_HASH_MISMATCH, event.id)
+        if not _sealed(event):
+            return failed(HASH_MISMATCH, event.id)
+        if index < len(lines) and lines[index] != event.mirror_line():
+            return failed(MIRROR_LINE_MISMATCH, event.id)
+        events.append(event)
+        previous = event.hash
+    total, mirrored = len(events), len(lines)
+    if partial:
+        if mirrored < total - 1:
+            return failed(MIRROR_TRUNCATED, events[mirrored].id)
+        return ChainReport(total, previous, False)
+    if mirrored > total:
+        return failed(MIRROR_EXTRA, _id_in_line(lines[total]))
+    if total - mirrored > 1:
+        return failed(MIRROR_TRUNCATED, events[mirrored].id)
+    if torn:
+        if mirrored == total:
+            return failed(MIRROR_EXTRA, None)
+        expected = events[mirrored].mirror_line() + _LINE_END
+        if len(torn) >= len(expected) or not expected.startswith(torn):
+            return failed(MIRROR_LINE_MISMATCH, events[mirrored].id)
+    if anchor is not None and previous != anchor.strip().lower():
+        return failed(ANCHOR_MISMATCH, events[-1].id if events else None)
+    warnings = (MIRROR_BEHIND,) if total - mirrored == 1 else ()
+    return ChainReport(total, previous, False, warnings=warnings)
+
+
+def _require_text(name: str, value: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty text")
+
+
+def _normalised(detail: Mapping[str, object]) -> tuple[str, dict[str, object]]:
+    """The detail as canonical JSON text and as the value that text parses to, with the free-text
+    fields redacted first. The caller's mapping is not changed."""
+    cleaned = dict(detail)
+    for key in _FREE_TEXT_KEYS:
+        text = cleaned.get(key)
+        if isinstance(text, str):
+            cleaned[key] = redact_text(text)
+    try:
+        canonical = canonical_json(cleaned).decode("utf-8")
+        parsed: dict[str, object] = json.loads(canonical)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("a ledger detail must be a JSON object of plain values") from exc
+    return canonical, parsed
+
+
+def _open_mirror(path: Path) -> int:
+    """The mirror, created 0600 (its folder 0700), never through a symbolic link."""
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    try:
+        path.parent.mkdir(mode=_MIRROR_FOLDER_MODE, parents=True, exist_ok=True)
+        fd = os.open(path, flags, _MIRROR_MODE)
+    except OSError as exc:
+        raise StoreError(_WHERE_MIRROR, "cannot be opened") from exc
+    try:
+        os.fchmod(fd, _MIRROR_MODE)
+    except OSError as exc:
+        os.close(fd)
+        raise StoreError(_WHERE_MIRROR, "cannot be given mode 0600") from exc
+    return fd
+
+
+def _lock(fd: int) -> None:
+    """An exclusive lock on the mirror, for at most five seconds; closing the file releases it."""
+    deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise StoreError(_WHERE_MIRROR, "is locked by another process") from None
+            time.sleep(_LOCK_POLL_SECONDS)
+        except OSError as exc:
+            raise StoreError(_WHERE_MIRROR, "cannot be locked") from exc
+
+
+def _read_all(fd: int) -> bytes:
+    size = os.fstat(fd).st_size
+    chunks: list[bytes] = []
+    offset = 0
+    while offset < size:
+        chunk = os.pread(fd, size - offset, offset)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        offset += len(chunk)
+    return b"".join(chunks)
+
+
+def _read_mirror(path: Path) -> tuple[list[bytes], bytes]:
+    """The lines of the mirror and its torn tail; a missing file is an empty mirror."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return [], b""
+    except OSError as exc:
+        raise StoreError(_WHERE_MIRROR, "cannot be read") from exc
+    try:
+        return _split_lines(_read_all(fd))
+    except OSError as exc:
+        raise StoreError(_WHERE_MIRROR, "cannot be read") from exc
+    finally:
+        os.close(fd)
+
+
+def _write_mirror(fd: int, data: bytes) -> None:
+    """Append `data` to the mirror and fsync it (a module-level seam for the crash tests)."""
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+    os.fsync(fd)
+
+
+class Ledger:
+    """The ledger over one connection and one mirror file (S12 4.4). The head is the only state."""
+
+    def __init__(
+        self, conn: sqlite3.Connection, mirror_path: Path, clock: Clock, ids: IdSource
+    ) -> None:
+        self._conn = conn
+        self._mirror_path = mirror_path
+        self._clock = clock
+        self._ids = ids
+
+    def append(
+        self,
+        event: str,
+        subject_key: str,
+        *,
+        folder_hash: str | None,
+        tier: str | None,
+        actor: str,
+        detail: Mapping[str, object],
+    ) -> LedgerEvent:
+        """Add one event and return it. `note` and `reason` in `detail` are redacted first.
+
+        Raises ValueError for a name outside `EVENTS`, an empty subject or actor, a detail that is
+        not plain JSON or an id source that gives no ULID; `StoreError` for a connection with an
+        open transaction, a store or mirror that cannot be written (a mirror write that fails after
+        the commit leaves the row stored: the next append writes its line); `LedgerTampered` for a
+        head or mirror that does not verify.
+        """
+        if event not in EVENTS:
+            raise ValueError(f"unknown ledger event {event!r}")
+        _require_text("subject_key", subject_key)
+        _require_text("actor", actor)
+        detail_text, detail_value = _normalised(detail)
+        draft = _Draft(
+            event=event,
+            subject_key=subject_key,
+            folder_hash=folder_hash,
+            tier=tier,
+            actor=actor,
+            ts=format_utc_seconds(self._clock.now_ms()),
+            detail_text=detail_text,
+            detail=detail_value,
+        )
+        if self._conn.in_transaction:
+            raise StoreError(_WHERE_TABLE, "an append needs a connection with no open transaction")
+        fd = _open_mirror(self._mirror_path)
+        try:
+            _lock(fd)
+            try:
+                stored = self._insert(fd, draft)
+            except (sqlite3.Error, OSError) as exc:
+                raise StoreError(_WHERE_TABLE, "cannot be written") from exc
+            try:
+                _write_mirror(fd, stored.mirror_line() + _LINE_END)
+            except OSError as exc:
+                raise StoreError(
+                    _WHERE_MIRROR,
+                    "the row is stored and its line is not: the next append writes it",
+                ) from exc
+            return stored
+        finally:
+            os.close(fd)
+
+    def approvals_for(self, folder_hash: str, tier_class: str) -> tuple[LedgerEvent, ...]:
+        """The `approve` events for exactly this tree hash and tier, oldest first, if the chain
+        verifies up to and including the last of them; `LedgerTampered` otherwise (S12G-4)."""
+        try:
+            cursor = self._conn.execute(
+                f"SELECT {_COLUMNS} FROM sec_ledger "
+                "WHERE event = 'approve' AND folder_hash = ? AND tier = ? ORDER BY id",
+                (folder_hash, tier_class),
+            )
+            raw_rows = [tuple(row) for row in cursor.fetchall()]
+        except sqlite3.Error as exc:
+            raise StoreError(_WHERE_TABLE, "cannot be read") from exc
+        if not raw_rows:
+            return ()
+        parsed = [_parse(raw) for raw in raw_rows]
+        events = tuple(event for event in parsed if event is not None)
+        if len(events) != len(raw_rows):
+            raise _tampered(ROW_MALFORMED)
+        report = self._verify(upto=events[-1].id, anchor=None)
+        if report.tampered:
+            raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
+        return events
+
+    def verify_chain(self, *, anchor: str | None = None) -> ChainReport:
+        """Recompute every hash and link in id order and compare the mirror line by line.
+
+        With `anchor` (64 hex characters) the head hash must equal it. A mirror exactly one line
+        behind is the warning `mirror_behind`, not tamper.
+        """
+        return self._verify(upto=None, anchor=anchor)
+
+    def _verify(self, *, upto: str | None, anchor: str | None) -> ChainReport:
+        lines, torn = _read_mirror(self._mirror_path)  # the mirror first: rows only ever lead it
+        where = "" if upto is None else "WHERE id <= ? "
+        params: tuple[str, ...] = () if upto is None else (upto,)
+        try:
+            cursor = self._conn.execute(
+                f"SELECT {_COLUMNS} FROM sec_ledger {where}ORDER BY id", params
+            )
+            raw_rows = [tuple(row) for row in cursor.fetchall()]
+        except sqlite3.Error as exc:
+            raise StoreError(_WHERE_TABLE, "cannot be read") from exc
+        return _check_chain(raw_rows, lines, torn, partial=upto is not None, anchor=anchor)
+
+    def _insert(self, fd: int, draft: _Draft) -> LedgerEvent:
+        """One `BEGIN IMMEDIATE` transaction: heal the mirror, read the head, insert, commit."""
+        conn = self._conn
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            head = self._heal(fd)
+            event_id = self._ids.new()
+            if not is_ulid(event_id):
+                raise ValueError("the id source gave something that is not a ULID")
+            if head is not None:
+                event_id = max(event_id, next_after(head.id))
+            unsealed = LedgerEvent(
+                id=event_id,
+                ts=draft.ts,
+                event=draft.event,
+                subject_key=draft.subject_key,
+                folder_hash=draft.folder_hash,
+                tier=draft.tier,
+                actor=draft.actor,
+                detail=MappingProxyType(draft.detail),
+                prev_hash=GENESIS_PREV_HASH if head is None else head.hash,
+                hash="",
+            )
+            stored = replace(unsealed, hash=unsealed.digest())
+            conn.execute(
+                _INSERT,
+                (
+                    stored.id,
+                    stored.ts,
+                    stored.event,
+                    stored.subject_key,
+                    stored.folder_hash,
+                    stored.tier,
+                    stored.actor,
+                    draft.detail_text,
+                    stored.prev_hash,
+                    stored.hash,
+                ),
+            )
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        return stored
+
+    def _heal(self, fd: int) -> LedgerEvent | None:
+        """Write the one missing mirror line, if any, and return the head (None when empty).
+
+        Called inside the transaction and under the lock. The head and the row after the last
+        mirrored line are re-hashed first; a mirror that is not exactly the rows, or one line
+        behind them, raises `LedgerTampered` and is left as it is.
+        """
+        lines, torn = _split_lines(_read_all(fd))
+        mirrored = len(lines)
+        total = int(self._conn.execute("SELECT COUNT(*) FROM sec_ledger").fetchone()[0])
+        if mirrored > total:
+            raise _tampered(MIRROR_EXTRA)
+        if total - mirrored > 1:
+            raise _tampered(MIRROR_TRUNCATED)
+        cursor = self._conn.execute(
+            f"SELECT {_COLUMNS} FROM sec_ledger ORDER BY id LIMIT 2 OFFSET ?",
+            (max(mirrored - 1, 0),),
+        )
+        window = [_checked(tuple(row)) for row in cursor.fetchall()]
+        last = window[0] if mirrored else None
+        pending = window[1 if mirrored else 0] if len(window) > (1 if mirrored else 0) else None
+        if last is not None and last.mirror_line() != lines[-1]:
+            raise _tampered(MIRROR_LINE_MISMATCH, last.id)
+        if pending is None:
+            if torn:
+                raise _tampered(MIRROR_EXTRA)
+            return last
+        link = GENESIS_PREV_HASH if last is None else last.hash
+        if pending.prev_hash != link:
+            raise _tampered(PREV_HASH_MISMATCH, pending.id)
+        line = pending.mirror_line() + _LINE_END
+        if torn:
+            if len(torn) >= len(line) or not line.startswith(torn):
+                raise _tampered(MIRROR_LINE_MISMATCH, pending.id)
+            os.ftruncate(fd, os.fstat(fd).st_size - len(torn))
+        _write_mirror(fd, line)
+        return pending
