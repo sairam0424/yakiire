@@ -2,7 +2,9 @@
 
 What is pinned for every error: it is a `SecurityError` and a `YakiireError`; it carries the stable
 `reason` string and the exit code the spec gives (2, the universal usage or configuration error,
-except `ApprovalRequiresTerminal`, which is the `lock` group's refusal, 3); its message is the place
+for every error, `ApprovalRequiresTerminal` included: S12 5.8 says the approve commands exit 2 with
+reason `approval_requires_terminal`; the exit 3 `security_refusal` is the unanswered `ask` of the
+gate, not an error class); its message is the place
 (a field path, a line number) and a short problem, and never the offending content: a value handed
 as `offending` is withheld (only its length shows) and appears nowhere in `str`, `repr`, `args`,
 the attributes or a formatted traceback; terminal escape sequences in the place are made printable.
@@ -26,7 +28,7 @@ ERRORS: Final = {
     "LockCorrupt": ("lock_corrupt", 2),
     "LockVersionUnsupported": ("lock_version_unsupported", 2),
     "LedgerTampered": ("ledger_tampered", 2),
-    "ApprovalRequiresTerminal": ("approval_requires_terminal", 3),
+    "ApprovalRequiresTerminal": ("approval_requires_terminal", 2),
     "StoreError": ("store_error", 2),
 }
 NAMES: Final = tuple(ERRORS)

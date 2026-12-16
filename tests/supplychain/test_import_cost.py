@@ -9,8 +9,10 @@ What is pinned:
 - reading a public name imports exactly the one module that holds it, and nothing else of the
   package: `EXPORTS` is the oracle of that table, written here and not derived from the package
   (a step that adds a public name adds its row, with the modules the new module itself imports);
-- the lazy lookup gives the very object of its module, caches it, lists it in `dir`, and raises
-  `AttributeError` that names the package for any other name;
+- the lazy lookup gives the very object of its module, caches it, lists it in `dir` (read in a
+  fresh interpreter: in this process an earlier test has cached every name already, which would
+  hide a `dir` that leaves the lazy names out), and raises `AttributeError` that names the package
+  for any other name;
 - the file of the package imports only the standard library at the top level (the type checker
   names go under `TYPE_CHECKING`) and runs no call at import.
 
@@ -20,6 +22,8 @@ absent.
 
 import ast
 import importlib
+import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -29,6 +33,7 @@ import pytest
 
 from tests.contracts.helpers_a_ast import matching_import
 from tests.contracts.helpers_a_probe import loaded_modules
+from tests.support.adversarial import CLI_TIMEOUT_S, cli_environment
 
 PACKAGE: Final = "yakiire.supplychain"
 # public name -> the one module of the package that holds it
@@ -64,6 +69,29 @@ def _package() -> ModuleType:
 
 def _below(loaded: frozenset[str]) -> list[str]:
     return sorted(name for name in loaded if name.startswith(PACKAGE + "."))
+
+
+def _dir_in_a_fresh_interpreter(cwd: Path) -> tuple[list[str], list[str]]:
+    """`dir(yakiire.supplychain)` of a fresh interpreter (`-I`, nothing read yet, so no lazy name is
+    cached in the namespace) and the modules below the package that the call left loaded."""
+    code = (
+        "import json, sys\n"
+        f"import {PACKAGE} as package\n"
+        "names = dir(package)\n"
+        f"below = sorted(n for n in sys.modules if n.startswith({PACKAGE + '.'!r}))\n"
+        "print(json.dumps([names, below]))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        cwd=cwd,
+        env=cli_environment(None, home=cwd),
+        capture_output=True,
+        timeout=CLI_TIMEOUT_S,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    names, below = json.loads(done.stdout.splitlines()[-1])
+    return names, below
 
 
 def test_a_bare_import_loads_no_module_of_the_package_below_it(tmp_path: Path) -> None:
@@ -106,8 +134,10 @@ def test_a_lazy_read_is_cached_in_the_namespace_of_the_package() -> None:
     assert vars(package)["PolicyError"] is value
 
 
-def test_dir_lists_every_public_name() -> None:
-    assert set(EXPORTS) <= set(dir(_package()))
+def test_dir_lists_every_public_name(tmp_path: Path) -> None:
+    names, below = _dir_in_a_fresh_interpreter(tmp_path)
+    assert set(EXPORTS) <= set(names)
+    assert below == []
 
 
 def test_a_star_import_resolves_every_public_name() -> None:

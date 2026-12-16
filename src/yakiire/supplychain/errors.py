@@ -76,13 +76,14 @@ class LedgerTampered(SupplychainError):
 class ApprovalRequiresTerminal(SupplychainError):
     """An approval was asked for outside an interactive terminal (S12 5.8).
 
-    Exit code 3, the `lock` group's `security_refusal`. The terminal rule is accident prevention,
-    not a security boundary: any pseudo-terminal satisfies it, so a program that can open one can
-    approve (design review S12G-1; owner answer of 16 Dec 2026). It stops a script or an agent
-    that runs without a terminal from approving by mistake, and nothing more.
+    Exit code 2, inherited from `SecurityError`: `lock add --approve`, `lock approve` and `scan
+    baseline add` exit 2 with this reason (S12 5.8). The exit 3 `security_refusal` of the `lock`
+    group is the unanswered `ask` of the gate, which is not an error class. The terminal rule is
+    accident prevention, not a security boundary: any pseudo-terminal satisfies it, so a program
+    that can open one can approve (design review S12G-1; owner answer of 16 Dec 2026). It stops a
+    script or an agent that runs without a terminal from approving by mistake, and nothing more.
     """
 
-    exit_code: ClassVar[int] = 3
     reason: ClassVar[str] = "approval_requires_terminal"
     summary: ClassVar[str] = "approval needs an interactive terminal"
 
