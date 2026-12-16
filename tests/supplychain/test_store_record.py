@@ -238,3 +238,105 @@ def test_a_locked_database_is_a_typed_store_error(tmp_path: Path) -> None:
     assert table(conn, "sec_scan_run") == []
     record(conn, [make_result()])
     assert len(table(conn, "sec_scan_run")) == 1
+
+
+@pytest.mark.parametrize("complete_first", [True, False])
+def test_one_incomplete_result_among_complete_ones_makes_the_run_partial(
+    tmp_path: Path, complete_first: bool
+) -> None:
+    conn = open_home(tmp_path)
+    done = make_result(name="done", path="/work/done", complete=True)
+    cut = make_result(name="cut", path="/work/cut", complete=False)
+
+    record(conn, [done, cut] if complete_first else [cut, done])
+
+    assert table(conn, "sec_scan_run")[0]["status"] == "partial"
+    assert sorted(row["is_complete"] for row in table(conn, "sec_scan_result")) == [0, 1]
+
+
+def test_a_run_of_complete_results_is_complete(tmp_path: Path) -> None:
+    conn = open_home(tmp_path)
+
+    record(
+        conn,
+        [make_result(name="a", path="/work/a"), make_result(name="b", path="/work/b")],
+    )
+
+    assert table(conn, "sec_scan_run")[0]["status"] == "complete"
+
+
+def test_the_first_result_of_a_repeated_realpath_is_the_one_recorded(tmp_path: Path) -> None:
+    conn = open_home(tmp_path)
+    first = make_result(
+        name="first",
+        path="/work/demo",
+        folder_hash=hash_of("one"),
+        verdict="SAFE",
+        findings=(make_finding(),),
+    )
+    second = make_result(
+        name="second",
+        path="/work/demo",
+        folder_hash=hash_of("two"),
+        verdict="DO_NOT_INSTALL",
+        score=90,
+    )
+
+    record(conn, [first, second])
+
+    stored = table(conn, "sec_scan_result")
+    assert [(row["target_name"], row["skill_sha256"], row["scan_status"]) for row in stored] == [
+        ("first", hash_of("one"), "pass")
+    ]
+    assert len(table(conn, "sec_finding")) == 1
+
+
+def test_a_sibling_folder_that_shares_the_prefix_of_the_home_is_not_under_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "me"
+    monkeypatch.setenv("HOME", str(home))
+    conn = open_home(tmp_path)
+    sibling = make_result(name="sibling", path=f"{home}2/skills/s", folder_hash=hash_of("s"))
+    inside = make_result(name="inside", path=f"{home}/u", folder_hash=hash_of("u"))
+    itself = make_result(name="itself", path=str(home), folder_hash=hash_of("h"))
+
+    record(conn, [sibling, inside, itself])
+
+    labels = {
+        row["target_name"]: row["target_path_label"] for row in table(conn, "sec_scan_result")
+    }
+    assert labels == {"sibling": f"{home}2/skills/s", "inside": "~/u", "itself": "~"}
+
+
+def test_a_home_that_is_a_file_cannot_be_opened_and_the_error_names_no_folder(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.errors import StoreError
+    from yakiire.supplychain.store import open_store
+
+    home = tmp_path / "a-file-not-a-folder"
+    home.write_text("x", encoding="utf-8")
+
+    with pytest.raises(StoreError) as caught:
+        open_store(home)
+
+    assert caught.value.reason == "store_error"
+    assert str(caught.value) == "security store: the store cannot be opened"
+    assert str(home) not in str(caught.value)
+
+
+def test_a_database_that_is_a_folder_cannot_be_opened_and_the_error_names_no_folder(
+    tmp_path: Path,
+) -> None:
+    from yakiire.supplychain.errors import StoreError
+    from yakiire.supplychain.store import open_store
+
+    home = tmp_path / "home"
+    db_file(tmp_path).mkdir(parents=True)
+
+    with pytest.raises(StoreError) as caught:
+        open_store(home)
+
+    assert str(caught.value) == "security store: the store cannot be opened"
+    assert str(home) not in str(caught.value)

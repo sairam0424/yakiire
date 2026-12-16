@@ -113,3 +113,55 @@ def test_the_check_constraints_are_real_and_the_store_never_trips_them(tmp_path:
         conn.rollback()
         assert label
     assert len(table(conn, "sec_finding")) == 1
+
+
+def test_a_token_in_the_path_of_an_artifact_file_reaches_no_column_and_no_file(
+    tmp_path: Path,
+) -> None:
+    from yakiire.core.folderhash import tree_manifest
+
+    conn = open_home(tmp_path)
+    tree = make_tree(
+        tmp_path / "tree",
+        {"SKILL.md": SKILL_MD, f"scripts/{TOKEN}.sh": "echo hello\n", f"{TOKEN}/inner.txt": "x\n"},
+    )
+    manifest = tree_manifest(tree.path)
+    assert sum(TOKEN in each.rel for each in manifest.files) == 2
+
+    record(conn, [make_result(folder_hash=tree.sha256)], manifests={tree.sha256: manifest})
+
+    _assert_clean(conn, tmp_path)
+    rels = [str(row["rel"]) for row in table(conn, "sec_artifact_file")]
+    assert len(rels) == len(manifest.files)
+    assert sum("<redacted>" in rel for rel in rels) == 2
+
+
+def test_a_token_in_a_revocation_reason_or_reference_reaches_no_column_and_no_file(
+    tmp_path: Path,
+) -> None:
+    from tests.supplychain.store_support import T0, apply_feed, feed_text, skill_entry
+    from yakiire.supplychain.revocation import add_local_revocation
+
+    conn = open_home(tmp_path)
+    url = f"https://advisories.example/skills/1?key={TOKEN}"
+    entry = {
+        **skill_entry(summary=f"sent {TOKEN} to a server"),
+        "references": [url, f"second {TOKEN}"],
+    }
+    apply_feed(conn, feed_text(entries=[entry]))
+    add_local_revocation(
+        conn,
+        kind="publisher",
+        value="evil-market",
+        asset_kind=None,
+        reason=f"seen with {TOKEN}",
+        reference=url,
+        now_ms=T0,
+    )
+
+    _assert_clean(conn, tmp_path)
+    rows = table(conn, "sec_revocation")
+    assert {row["source"] for row in rows} == {"marketplace", "local"}
+    for row in rows:
+        assert "<redacted>" in str(row["reason"]), row["source"]
+        assert "<redacted>" in str(row["reference"]), row["source"]

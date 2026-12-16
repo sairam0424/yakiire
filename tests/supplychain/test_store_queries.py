@@ -113,3 +113,28 @@ def test_a_store_that_cannot_be_read_raises_and_never_answers_unknown(tmp_path: 
     conn.close()
     with pytest.raises(StoreError):
         scan_status_for(conn, hash_of("a"))
+
+
+def test_an_unknown_stored_status_raises_and_never_defaults_to_pass(tmp_path: Path) -> None:
+    import sqlite3
+
+    from yakiire.supplychain.errors import StoreError
+    from yakiire.supplychain.store import scan_status_for
+
+    conn = open_home(tmp_path)
+    sha = hash_of("a")
+    record(conn, [make_result(folder_hash=sha)])
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        conn.execute("UPDATE sec_scan_result SET scan_status = 'bogus'")
+    conn.rollback()
+    conn.execute("PRAGMA ignore_check_constraints = ON")
+    conn.execute("UPDATE sec_scan_result SET scan_status = 'bogus'")
+    conn.commit()
+    conn.execute("PRAGMA ignore_check_constraints = OFF")
+
+    with pytest.raises(StoreError) as caught:
+        scan_status_for(conn, sha)
+
+    assert caught.value.reason == "store_error"
+    assert "unknown status" in str(caught.value)
+    assert "bogus" not in str(caught.value)

@@ -219,3 +219,78 @@ def test_no_revocation_argument_has_a_default() -> None:
         ]
         for name in required:
             assert inspect.signature(function).parameters[name].default is inspect.Parameter.empty
+
+
+def _sorted_hashes(count: int, prefix: str) -> list[str]:
+    return sorted(hash_of(f"{prefix} {index}") for index in range(count))
+
+
+@pytest.mark.parametrize("index", [0, 1, 498, 499, 500, 501, 998, 999, 1000])
+def test_a_revoked_file_hash_is_found_wherever_it_sits_in_a_long_probe_list(
+    tmp_path: Path, index: int
+) -> None:
+    hashes = _sorted_hashes(1001, "file")
+    conn = open_home(tmp_path)
+    revoked = entry_dict("file_sha256", {"sha256": hashes[index]}, id="file-x")
+    apply_feed(conn, feed_text(entries=[revoked]))
+
+    hit = probe(conn, files=list(reversed(hashes)))
+
+    assert hit is not None
+    assert (hit.kind, hit.value) == ("file_sha256", hashes[index])
+
+
+@pytest.mark.parametrize(
+    ("count", "index"),
+    [(500, 0), (500, 499), (501, 500), (1001, 499), (1001, 500), (1001, 999), (1001, 1000)],
+)
+def test_a_revoked_skill_hash_is_found_wherever_it_sits_in_a_long_probe_list(
+    tmp_path: Path, count: int, index: int
+) -> None:
+    hashes = _sorted_hashes(count, "skill")
+    conn = open_home(tmp_path)
+    apply_feed(conn, feed_text(entries=[skill_entry(hashes[index])]))
+
+    hit = probe(conn, skill=set(hashes))
+
+    assert hit is not None
+    assert (hit.kind, hit.value) == ("skill_sha256", hashes[index])
+
+
+@pytest.mark.parametrize(
+    ("order", "winner"),
+    [
+        (("import", "marketplace"), "marketplace"),
+        (("import", "local"), "local"),
+        (("marketplace", "local"), "local"),
+        (("import", "marketplace", "local"), "local"),
+        (("local", "marketplace", "import"), "local"),
+    ],
+)
+def test_local_outranks_marketplace_and_marketplace_outranks_import_in_any_insert_order(
+    tmp_path: Path, order: tuple[str, ...], winner: str
+) -> None:
+    from yakiire.supplychain.revocation import add_local_revocation
+    from yakiire.supplychain.views import RevocationSource
+
+    feeds: dict[str, RevocationSource] = {"import": "import", "marketplace": "marketplace"}
+    conn = open_home(tmp_path)
+    for source in order:
+        if source == "local":
+            add_local_revocation(
+                conn,
+                kind="skill_sha256",
+                value=BASIC,
+                asset_kind=None,
+                reason="local",
+                reference=None,
+                now_ms=T0,
+            )
+        else:
+            text = feed_text(serial=1, entries=[skill_entry(summary=source)])
+            apply_feed(conn, text, source=feeds[source])
+
+    hit = probe(conn, skill=BASIC)
+
+    assert hit is not None
+    assert (hit.source, hit.reason) == (winner, winner)

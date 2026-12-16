@@ -65,6 +65,8 @@ def _bad_feeds() -> list[tuple[str, str]]:
         ("upper-case hex", changed(lambda c: entry(c).update(target={"sha256": "A" * 64}))),
         ("extra target key", changed(lambda c: entry(c).update(target={"sha256": BASIC, "x": 1}))),
         ("duplicate entry", changed(lambda c: c["entries"].append(copy.deepcopy(entry(c))))),
+        ("deeply nested array", "[" * 100_000),
+        ("deeply nested object", '{"a":' * 100_000),
         (
             "name without asset_kind",
             changed(lambda c: entry(c).update(kind="name", target={"name": "free-money"})),
@@ -341,3 +343,138 @@ def test_the_managed_settings_text_lists_the_active_plugin_names() -> None:
     text = emit_managed_settings(parse_feed(feed_text(entries=entries)).entries)
 
     assert text == ('{\n  "enabledPlugins": {\n    "bad@evil": false,\n    "x@y": false\n  }\n}\n')
+
+
+_MAX_SERIAL = 2**63 - 1
+
+
+def test_the_largest_serial_is_the_one_of_the_spec() -> None:
+    from yakiire.supplychain import revocation
+
+    assert revocation.MAX_SERIAL == _MAX_SERIAL
+
+
+@pytest.mark.parametrize("serial", [0, 1, _MAX_SERIAL])
+def test_a_serial_in_range_is_accepted(serial: int) -> None:
+    from yakiire.supplychain.revocation import parse_feed
+
+    assert parse_feed(feed_text(serial=serial)).serial == serial
+
+
+@pytest.mark.parametrize("serial", [-1, _MAX_SERIAL + 1])
+def test_a_serial_out_of_range_is_refused(serial: int) -> None:
+    from yakiire.supplychain.revocation import FeedError, parse_feed
+
+    with pytest.raises(FeedError) as caught:
+        parse_feed(feed_text(serial=serial))
+
+    assert "serial" in str(caught.value)
+
+
+def test_serial_zero_and_the_largest_serial_are_imported_and_ordered(tmp_path: Path) -> None:
+    conn = open_home(tmp_path)
+
+    first = apply_feed(conn, feed_text(serial=0))
+    again = apply_feed(conn, feed_text(serial=0))
+    last = apply_feed(conn, feed_text(serial=_MAX_SERIAL, entries=[skill_entry(summary="last")]))
+    older = apply_feed(conn, feed_text(serial=_MAX_SERIAL - 1))
+
+    assert (first.status, again.status, last.status) == ("applied", "noop", "applied")
+    assert (older.status, older.reason) == ("rejected", "feed_serial_rollback")
+    assert table(conn, "sec_feed_state")[0]["serial"] == _MAX_SERIAL
+
+
+@pytest.mark.parametrize("text", ["[" * 100_000, '{"a":' * 100_000])
+def test_a_deeply_nested_feed_is_a_typed_error_that_quotes_nothing(text: str) -> None:
+    from yakiire.supplychain.revocation import FeedError, parse_feed
+
+    with pytest.raises(FeedError) as caught:
+        parse_feed(text)
+
+    assert caught.value.reason == "revocation_feed_invalid"
+    assert "[[" not in str(caught.value)
+    assert '{"a"' not in str(caught.value)
+
+
+def test_a_token_in_a_summary_or_a_reference_is_redacted_in_the_stored_row(tmp_path: Path) -> None:
+    from tests.supplychain.store_support import TOKEN
+
+    conn = open_home(tmp_path)
+    url = f"https://advisories.example/skills/1?key={TOKEN}"
+    entry = {**skill_entry(summary=f"sent {TOKEN} out"), "references": [url]}
+
+    apply_feed(conn, feed_text(entries=[entry]))
+
+    row = table(conn, "sec_revocation")[0]
+    assert TOKEN not in str(row["reason"])
+    assert "<redacted>" in str(row["reason"])
+    assert TOKEN not in str(row["reference"])
+    assert "<redacted>" in str(row["reference"])
+    hit = probe(conn, skill=BASIC)
+    assert hit is not None
+    assert TOKEN not in repr(hit)
+
+
+def test_a_long_summary_is_stored_cut_to_500_characters(tmp_path: Path) -> None:
+    conn = open_home(tmp_path)
+
+    apply_feed(conn, feed_text(entries=[skill_entry(summary="s" * 1000)]))
+
+    assert 0 < len(str(table(conn, "sec_revocation")[0]["reason"])) <= 500
+
+
+def test_the_first_reference_of_a_feed_entry_is_stored_and_no_reference_is_none(
+    tmp_path: Path,
+) -> None:
+    conn = open_home(tmp_path)
+    first = "https://advisories.example/skills/1"
+    entries = [
+        {
+            **skill_entry(id="with-refs"),
+            "references": [first, "https://advisories.example/skills/2"],
+        },
+        skill_entry(hash_of("other"), id="no-refs"),
+    ]
+
+    apply_feed(conn, feed_text(entries=entries))
+
+    stored = {row["feed_entry_id"]: row["reference"] for row in table(conn, "sec_revocation")}
+    assert stored == {"with-refs": first, "no-refs": None}
+    hit = probe(conn, skill=BASIC)
+    assert hit is not None
+    assert hit.reference == first
+
+
+@pytest.mark.parametrize(
+    ("ahead_ms", "expected"),
+    [(-3_600_000, 1.0), (0, 0.0), (299_999, 0.0), (300_000, 0.0), (300_001, math.inf)],
+)
+def test_a_stored_time_is_stale_only_beyond_the_five_minutes_of_skew(
+    tmp_path: Path, ahead_ms: int, expected: float
+) -> None:
+    from yakiire.core.clock import parse_utc
+    from yakiire.supplychain.revocation import feed_age_hours
+
+    conn = open_home(tmp_path)
+    apply_feed(conn, feed_text())
+    stored = "2026-12-16T10:05:00Z"
+    conn.execute("UPDATE sec_feed_state SET generated_at = ?", (stored,))
+    conn.commit()
+
+    age = feed_age_hours(conn, now_ms=parse_utc(stored) - ahead_ms)
+
+    assert age == expected
+
+
+def test_a_plugin_name_without_a_marketplace_is_left_out_of_the_managed_settings() -> None:
+    from yakiire.supplychain.revocation import emit_managed_settings, parse_feed
+
+    plugin = {"asset_kind": "plugin"}
+    bare = entry_dict("name", {**plugin, "name": "bare"}, id="p-bare")
+    full = entry_dict("name", {**plugin, "name": "x@y"}, id="p-full")
+
+    only_bare = emit_managed_settings(parse_feed(feed_text(entries=[bare])).entries)
+    both = emit_managed_settings(parse_feed(feed_text(entries=[bare, full])).entries)
+
+    assert json.loads(only_bare) == {"enabledPlugins": {}}
+    assert json.loads(both) == {"enabledPlugins": {"x@y": False}}

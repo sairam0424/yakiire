@@ -280,3 +280,103 @@ def test_the_producer_table_is_the_one_of_the_plan() -> None:
     commands = {command for rows in events.PRODUCERS.values() for command, _ in rows}
     assert "lock revoke" not in commands
     assert not any("gate" in command for command in commands)
+
+
+_BASE_CALLS: Final[dict[str, dict[str, object]]] = {
+    "scan_finished": {
+        "scan_result_id": RESULT_ID,
+        "skill_sha256": BASIC,
+        "recommendation": "SAFE",
+        "scan_status": "pass",
+        "score": 0,
+        "is_complete": True,
+        "risk_class": "R0",
+    },
+    "provenance_verified": {
+        "subject_name": "data-analyst",
+        "subject_sha256": BASIC,
+        "level": 2,
+        "backend": "cosign",
+        "verified": True,
+        "reason": "verified",
+    },
+    "integrity_drift": {
+        "key": "skill:basic@local",
+        "expected_hash": BASIC,
+        "observed_hash": hash_of("edited"),
+    },
+    "revocation_hit": {"kind": "skill_sha256", "value": BASIC, "subject_key": "skill:basic@local"},
+    "lock_changed": {
+        "key": "skill:basic@local",
+        "action": "approve",
+        "folder_hash": BASIC,
+        "tier": "external",
+    },
+    "discovery_finished": {
+        "snapshot_id": RESULT_ID,
+        "asset_count": 12,
+        "risky_count": 3,
+        "is_complete": False,
+    },
+}
+_HOSTILE: Final[dict[str, str]] = {
+    "path": "/home/u/secret/skills",
+    "path-with-token": f"/Users/u/{TOKEN}",
+    "token": f"leak {TOKEN} end",
+    "long": "v" * 300,
+}
+_TEXT_FIELDS: Final[list[tuple[str, str]]] = [
+    (builder, field)
+    for builder, kwargs in _BASE_CALLS.items()
+    for field, value in kwargs.items()
+    if isinstance(value, str)
+]
+
+
+def _build(builder: str, **changes: object) -> dict[str, object]:
+    from yakiire.supplychain import events
+
+    result: dict[str, object] = getattr(events, builder)(**{**_BASE_CALLS[builder], **changes})
+    return result
+
+
+def test_every_builder_of_the_table_is_a_builder_of_the_module_and_the_other_way_round() -> None:
+    from yakiire.supplychain import events
+
+    built = {name: _build(name) for name in _BASE_CALLS}
+
+    assert [tuple(payload) for payload in built.values()] == list(events.PAYLOAD_KEYS.values())
+    assert len(_TEXT_FIELDS) == 20
+
+
+@pytest.mark.parametrize("kind", list(_HOSTILE))
+@pytest.mark.parametrize(
+    ("builder", "field"), _TEXT_FIELDS, ids=[f"{each[0]}.{each[1]}" for each in _TEXT_FIELDS]
+)
+def test_a_hostile_value_in_any_text_field_of_any_builder_is_cleaned(
+    builder: str, field: str, kind: str
+) -> None:
+    payload = _build(builder, **{field: _HOSTILE[kind]})
+
+    value = str(payload[field])
+    assert TOKEN not in repr(payload)
+    assert len(value) <= 200
+    if kind.startswith("path"):
+        assert value == "<path>"
+    elif kind == "token":
+        assert "<redacted>" in value
+    else:
+        assert value == "v" * 200
+    untouched = _build(builder)
+    assert {key: each for key, each in payload.items() if key != field} == {
+        key: each for key, each in untouched.items() if key != field
+    }
+
+
+def test_a_missing_optional_text_stays_none_in_every_builder() -> None:
+    from yakiire.supplychain import events
+
+    lock = events.lock_changed(key="k", action="remove", folder_hash=None, tier=None)
+    scan = _build("scan_finished", skill_sha256=None)
+
+    assert (lock["folder_hash"], lock["tier"], scan["skill_sha256"]) == (None, None, None)
