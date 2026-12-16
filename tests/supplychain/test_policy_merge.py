@@ -28,6 +28,7 @@ from yakiire.supplychain.policy import (
     PublisherIndicator,
     SkillSha256Indicator,
     TrustedSigner,
+    dump_policy,
     merge_project,
     parse_policy,
 )
@@ -88,6 +89,30 @@ def test_raising_a_tier_applies_without_a_warning() -> None:
     assert [merged.required_provenance(tier) for tier in TIERS] == [3, 2, 3, 2]
     assert merged.min_provenance == (("domain", 3), ("external", 2))
     assert warnings == ()
+
+
+@pytest.mark.parametrize(
+    ("user", "project", "expected"),
+    [
+        (
+            Policy(min_provenance=(("domain", 2),)),
+            Policy(min_provenance=(("core", 3),)),
+            (("core", 3), ("domain", 2)),
+        ),
+        (
+            Policy(min_provenance=(("external", 1),)),
+            Policy(min_provenance=(("domain", 2), ("core", 3))),
+            (("core", 3), ("domain", 2), ("external", 1)),
+        ),
+    ],
+)
+def test_a_merged_policy_keeps_min_provenance_in_tier_order_and_round_trips(
+    user: Policy, project: Policy, expected: tuple[tuple[str, int], ...]
+) -> None:
+    merged, warnings = merge_project(user, project)
+    assert merged.min_provenance == expected
+    assert warnings == ()
+    assert parse_policy(dump_policy(merged), source="merged policy") == merged
 
 
 def test_the_same_value_and_a_tier_the_project_does_not_set_are_no_statement() -> None:
