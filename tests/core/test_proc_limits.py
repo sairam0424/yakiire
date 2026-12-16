@@ -3,8 +3,10 @@
 * gh api: `--method` may only be GET. Any other value (POST, DELETE, a lower-case get, an empty
   value, a second `--method`) is refused by every entry point and starts nothing.
 * git clone of an `ext::<program>` URL, started through `proc.run` with the full pins, is refused by
-  git itself ("transport 'ext' not allowed") and the program named in the URL never runs. The
-  mutation that takes the pins out of `_hardened` lets the program run and turns this red.
+  git itself ("transport 'ext' not allowed") and the program named in the URL never runs. What this
+  test catches is a widening of the pinned GIT_ALLOW_PROTOCOL list so that it includes ext. It does
+  not catch the removal of the pins: git refuses ext by default, so with no pins at all the clone
+  is still refused. The pins themselves are held by tests/core/test_proc_git_env.py.
 * proc never sets GIT_CEILING_DIRECTORIES itself (a forced ceiling would break
   `git rev-parse --show-toplevel` from a project subfolder): the decision is pinned here, and
   recorded in the module docstring as a known limit of PROC-3.
