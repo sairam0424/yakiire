@@ -7,6 +7,7 @@ here and in test_overlay; the ids are in the docstrings only because the invento
 `test_at_s03_NN_` names to the parts that are not pending.
 """
 
+import errno
 import os
 import stat
 import sys
@@ -276,6 +277,68 @@ def test_stage_a_device_opened_through_the_engine_is_not_regular(tmp_path: Path)
         os.close(dev_fd)
         os.close(dst_fd)
     assert caught.value.details["reason"] == "special_file"
+
+
+LOCKED_MODE = 0o000
+READABLE_MODE = 0o644
+
+
+def _lock_after_validation(src: Path, rel: str) -> Callable[[str], None]:
+    """A `before_open` hook that takes every permission off `rel` once validation is over."""
+
+    def hook(seen: str) -> None:
+        if seen == rel:
+            (src / rel).chmod(LOCKED_MODE)
+
+    return hook
+
+
+def _skip_unless_modes_are_enforced(probe: Path) -> None:
+    """Skip when a file at mode 000 can be read (root, or a file system that ignores modes)."""
+    probe.write_text("probe\n", encoding="utf-8")
+    probe.chmod(LOCKED_MODE)
+    try:
+        probe.read_bytes()
+    except PermissionError:
+        return
+    finally:
+        probe.chmod(READABLE_MODE)
+    pytest.skip("a file at mode 000 can be read here, so a read refusal cannot be provoked")
+
+
+def _copy_only(src: Path, dest: Path, hook: Callable[[str], None]) -> None:
+    copy_skill(src, dest, before_open=hook)
+
+
+def _whole_step(src: Path, dest: Path, hook: Callable[[str], None]) -> None:
+    stage_skill(src, dest, before_open=hook)
+
+
+@pytest.mark.parametrize("run", [_copy_only, _whole_step], ids=["copy_skill", "stage_skill"])
+@pytest.mark.parametrize("rel", ["notes.txt", "refs/a.md"])
+def test_stage_a_member_that_loses_its_read_bit_after_validation_is_refused_with_the_reason_only(
+    run: Callable[[Path, Path, Callable[[str], None]], None], rel: str, tmp_path: Path
+) -> None:
+    """The refusal prints the OS reason (`strerror`) and the relative path, never the raw OS error.
+
+    `str(OSError)` carries `[Errno N]` and the file name the call was given, and an error whose
+    text echoes a path the engine did not choose is an error-text echo. The text is pinned whole.
+    """
+    _skip_unless_modes_are_enforced(tmp_path / "probe")
+    src = helpers.build_good(tmp_path / "work", "locked", {"notes.txt": "n\n", "refs/a.md": "a\n"})
+    parent = _stage_parent(tmp_path)
+    try:
+        with pytest.raises(InstallError) as caught:
+            run(src, parent / "out", _lock_after_validation(src, rel))
+    finally:
+        (src / rel).chmod(READABLE_MODE)
+    error = caught.value
+    assert error.code == "E_SKILL_INVALID"
+    assert dict(error.details) == {"reason": "unreadable_member", "paths": [rel]}
+    assert error.message == f"{rel} cannot be read: {os.strerror(errno.EACCES)}"
+    assert "Errno" not in error.message
+    assert str(tmp_path) not in str(error)
+    assert list(parent.iterdir()) == []
 
 
 def _healme_stage(tmp_path: Path) -> tuple[Path, Path]:
