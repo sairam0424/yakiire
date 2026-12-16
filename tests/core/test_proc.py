@@ -95,9 +95,10 @@ else:
 REPLACED = f"import os; print(os.getpid(), {CANARY!r} in os.environ)"
 EXEC_PROBE = f"""
 import os, sys
+sys.path.insert(0, {str(SRC)!r})
 from yakiire.core import proc
 print(os.getpid(), end=" ")
-proc.exec_replace([sys.executable, "-c", {REPLACED!r}], {{"PATH": "/usr/bin:/bin"}})
+proc.exec_replace([sys.executable, "-I", "-c", {REPLACED!r}], {{"PATH": "/usr/bin:/bin"}})
 """
 
 
@@ -152,7 +153,7 @@ def run_py(
     stdin: bytes | None = None,
 ) -> RunResult:
     return proc.run(
-        [PYTHON, "-c", code, *args],
+        [PYTHON, "-I", "-c", code, *args],
         cwd=home,
         env=base_env(home) if env is None else env,
         timeout_s=timeout_s,
@@ -194,16 +195,36 @@ def never_exec(file: str, args: list[str], env: dict[str, str]) -> NoReturn:
     raise AssertionError("the program was about to be started")
 
 
+def own_folder(argv: Any) -> list[str]:
+    """The folder of a program given by absolute path. The tests that plant a program here trust
+    its folder; the rule that a folder must be trusted is tested in test_proc_resolve.py."""
+    first = argv[0] if isinstance(argv, list | tuple) and argv else None
+    return [os.path.dirname(first)] if isinstance(first, str) and os.path.isabs(first) else []
+
+
 def call_run(argv: Any, env: Any, home: Path) -> object:
-    return proc.run(argv, cwd=home, env=env, timeout_s=5.0, max_output_bytes=CAP)
+    return proc.run(
+        argv,
+        cwd=home,
+        env=env,
+        timeout_s=5.0,
+        max_output_bytes=CAP,
+        trusted_dirs=own_folder(argv),
+    )
 
 
 def call_spawn(argv: Any, env: Any, home: Path) -> object:
-    return proc.spawn_detached(argv, cwd=home, env=env, log_path=home / "detached.log")
+    return proc.spawn_detached(
+        argv,
+        cwd=home,
+        env=env,
+        log_path=home / "detached.log",
+        trusted_dirs=own_folder(argv),
+    )
 
 
 def call_exec(argv: Any, env: Any, home: Path) -> object:
-    return proc.exec_replace(argv, env, execvpe=never_exec)
+    return proc.exec_replace(argv, env, execvpe=never_exec, trusted_dirs=own_folder(argv))
 
 
 ENTRY_POINTS = [
@@ -272,7 +293,7 @@ BAD_ARGV = [
     pytest.param(b"git", id="bytes"),
     pytest.param(None, id="none"),
     pytest.param([PYTHON, 7], id="non-string-item"),
-    pytest.param([PYTHON, "-c", "a\0b"], id="nul-in-an-argument"),
+    pytest.param([PYTHON, "-I", "-c", "a\0b"], id="nul-in-an-argument"),
     pytest.param([""], id="empty-program"),
     pytest.param(["-git"], id="dash-before-an-allowed-name"),
     pytest.param(["--version"], id="double-dash"),
@@ -317,7 +338,7 @@ def test_a_path_that_starts_with_a_dash_is_never_started(entry: Entry, tmp_path:
 
 def test_a_tuple_is_an_argument_list_too(tmp_path: Path) -> None:
     result = proc.run(
-        (PYTHON, "-c", "print('t')"),
+        (PYTHON, "-I", "-c", "print('t')"),
         cwd=tmp_path,
         env=base_env(tmp_path),
         timeout_s=TIMEOUT_S,
@@ -389,7 +410,7 @@ def test_an_environment_that_is_not_a_mapping_of_strings_is_refused(
     entry: Entry, env: Any, tmp_path: Path
 ) -> None:
     with pytest.raises(ProcRefused):
-        entry([PYTHON, "-c", "pass"], env, tmp_path)
+        entry([PYTHON, "-I", "-c", "pass"], env, tmp_path)
 
 
 def test_the_child_gets_exactly_the_given_environment(
@@ -449,11 +470,12 @@ def test_git_with_all_four_variables_pinned_is_started(tmp_path: Path) -> None:
     marker = tmp_path / "marker"
     git = marker_program(tmp_path / "bin", "git", marker)
     result = proc.run(
-        [git, "status"],
+        [git, "rev-parse", "--show-toplevel"],
         cwd=tmp_path,
         env=pinned_env(tmp_path),
         timeout_s=TIMEOUT_S,
         max_output_bytes=CAP,
+        trusted_dirs=[tmp_path / "bin"],
     )
     assert result.stdout == b"ran\n"
     assert marker.exists()
@@ -476,9 +498,18 @@ def test_gh_with_everything_pinned_is_started_and_git_needs_no_gh_directory(
 ) -> None:
     gh = marker_program(tmp_path / "bin", "gh", tmp_path / "gh-marker")
     git = marker_program(tmp_path / "bin", "git", tmp_path / "git-marker")
-    for program, env in ((gh, gh_env(tmp_path)), (git, pinned_env(tmp_path))):
+    started = (
+        ([gh, "api", "--", "user"], gh_env(tmp_path)),
+        ([git, "rev-parse", "--show-toplevel"], pinned_env(tmp_path)),
+    )
+    for argv, env in started:
         result = proc.run(
-            [program], cwd=tmp_path, env=env, timeout_s=TIMEOUT_S, max_output_bytes=CAP
+            argv,
+            cwd=tmp_path,
+            env=env,
+            timeout_s=TIMEOUT_S,
+            max_output_bytes=CAP,
+            trusted_dirs=[tmp_path / "bin"],
         )
         assert result.returncode == 0
     assert (tmp_path / "gh-marker").exists()
@@ -513,7 +544,7 @@ def test_the_child_runs_in_the_folder_it_was_given(tmp_path: Path) -> None:
     folder = tmp_path / "work"
     folder.mkdir()
     result = proc.run(
-        [PYTHON, "-c", "import os; print(os.getcwd())"],
+        [PYTHON, "-I", "-c", "import os; print(os.getcwd())"],
         cwd=folder,
         env=base_env(tmp_path),
         timeout_s=TIMEOUT_S,
@@ -525,7 +556,7 @@ def test_the_child_runs_in_the_folder_it_was_given(tmp_path: Path) -> None:
 @pytest.mark.parametrize("entry", ENTRY_POINTS[:2])
 def test_a_folder_that_does_not_exist_is_refused(entry: Entry, tmp_path: Path) -> None:
     with pytest.raises(ProcRefused, match="cwd"):
-        entry([PYTHON, "-c", "pass"], base_env(tmp_path), tmp_path / "nowhere")
+        entry([PYTHON, "-I", "-c", "pass"], base_env(tmp_path), tmp_path / "nowhere")
 
 
 def test_the_child_leads_a_session_and_a_group_of_its_own(tmp_path: Path) -> None:
@@ -719,7 +750,7 @@ def fail_spawn_not_found(home: Path, env: dict[str, str]) -> object:
 
 def fail_spawn_log(home: Path, env: dict[str, str]) -> object:
     return proc.spawn_detached(
-        [PYTHON, "-c", "pass"], cwd=home, env=env, log_path=home / "no-folder" / "log"
+        [PYTHON, "-I", "-c", "pass"], cwd=home, env=env, log_path=home / "no-folder" / "log"
     )
 
 
@@ -767,7 +798,7 @@ def test_a_value_passed_by_variable_name_never_appears_in_an_exception(
 
 def spawn_hold(home: Path, log: Path, release: Path, env: Mapping[str, str] | None = None) -> int:
     return proc.spawn_detached(
-        [PYTHON, "-c", HOLD, str(release)],
+        [PYTHON, "-I", "-c", HOLD, str(release)],
         cwd=home,
         env=base_env(home) if env is None else env,
         log_path=log,
@@ -839,7 +870,13 @@ def test_a_log_that_is_a_symbolic_link_is_refused_and_nothing_is_started(tmp_pat
     marker = tmp_path / "marker"
     gemini = marker_program(tmp_path / "bin", "gemini", marker)
     with pytest.raises(LogUnavailable):
-        proc.spawn_detached([gemini], cwd=tmp_path, env=base_env(tmp_path), log_path=link)
+        proc.spawn_detached(
+            [gemini],
+            cwd=tmp_path,
+            env=base_env(tmp_path),
+            log_path=link,
+            trusted_dirs=[tmp_path / "bin"],
+        )
     assert target.read_text(encoding="utf-8") == "untouched"
     assert not marker.exists()
 
@@ -847,7 +884,7 @@ def test_a_log_that_is_a_symbolic_link_is_refused_and_nothing_is_started(tmp_pat
 def test_a_log_in_a_folder_that_does_not_exist_is_refused(tmp_path: Path) -> None:
     with pytest.raises(LogUnavailable, match="cannot be opened"):
         proc.spawn_detached(
-            [PYTHON, "-c", "pass"],
+            [PYTHON, "-I", "-c", "pass"],
             cwd=tmp_path,
             env=base_env(tmp_path),
             log_path=tmp_path / "nowhere" / "log",
@@ -874,7 +911,7 @@ def test_a_descriptor_of_the_caller_is_not_inherited_by_the_detached_program(
     os.set_inheritable(descriptor, True)
     try:
         pid = proc.spawn_detached(
-            [PYTHON, "-c", FD_PROBE, str(descriptor)],
+            [PYTHON, "-I", "-c", FD_PROBE, str(descriptor)],
             cwd=tmp_path,
             env=base_env(tmp_path),
             log_path=log,
@@ -908,9 +945,9 @@ def test_exec_replace_hands_the_program_and_a_copy_of_the_environment_to_the_exe
     monkeypatch.setenv(CANARY, "from-the-parent")
     given = base_env(tmp_path)
     with pytest.raises(Replaced) as caught:
-        proc.exec_replace((PYTHON, "-c", "pass"), given, execvpe=replacing)
+        proc.exec_replace((PYTHON, "-I", "-c", "pass"), given, execvpe=replacing)
     assert caught.value.file == PYTHON
-    assert caught.value.argv == [PYTHON, "-c", "pass"]
+    assert caught.value.argv == [PYTHON, "-I", "-c", "pass"]
     assert caught.value.env == given
     assert caught.value.env is not given
     assert CANARY not in caught.value.env
