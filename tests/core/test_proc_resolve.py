@@ -159,11 +159,14 @@ def test_a_trusted_folder_is_compared_after_its_symbolic_links_are_resolved(
         )
 
 
-@pytest.mark.parametrize("trusted", [["relative/bin"], [""], "/usr/bin", Path("/usr/bin"), [3]])
+@pytest.mark.parametrize(
+    "trusted", [["relative/bin"], [""], ["../bin"], "/usr/bin", Path("/usr/bin"), [3]]
+)
 def test_a_trusted_folder_list_that_is_not_absolute_folders_is_refused(
-    trusted: Any, tmp_path: Path
+    trusted: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     git = marker_program(tmp_path / "bin", "git", tmp_path / "marker")
+    monkeypatch.chdir(tmp_path / "bin")  # so that "" and "../bin" name the folder of the program
     with pytest.raises(ProcRefused):
         start_run([git, *GIT_TAIL], pinned_env(tmp_path), tmp_path, trusted)
     assert not (tmp_path / "marker").exists()

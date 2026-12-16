@@ -256,8 +256,9 @@ def test_every_option_of_a_row_is_accepted_in_every_spelling(
     for switch in sorted(verb.switches):
         assert accepted(program, [*words, switch], tmp_path), switch
     for flag in sorted(verb.valued):
-        assert accepted(program, [*words, flag, "v"], tmp_path), flag
-        assert accepted(program, [*words, f"{flag}=v"], tmp_path), flag
+        value = dict(verb.only_values).get(flag, ("v",))[0]  # an option with a fixed list takes it
+        assert accepted(program, [*words, flag, value], tmp_path), flag
+        assert accepted(program, [*words, f"{flag}={value}"], tmp_path), flag
 
 
 @pytest.mark.parametrize(("key", "verb"), ROWS, ids=ROW_IDS)

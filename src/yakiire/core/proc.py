@@ -34,7 +34,13 @@ The rules:
   protocol.ext.allow=never), which beat the `.git/config` of the working folder, and
   GIT_ALLOW_PROTOCOL=https:ssh (no file, ext or git transport). The working folder of git or gh must
   still never be an untrusted tree: for one, name a repository yakiire created itself with
-  `--git-dir=<absolute path>`.
+  `--git-dir=<absolute path>`. This is accident prevention, not a sandbox: only core.fsmonitor,
+  core.hooksPath and protocol.ext.allow are neutralised. A `.git/config` in the working folder
+  can still set core.sshCommand, core.pager, diff.external, credential.helper, filter.*,
+  alias.* and similar keys that name a program, so the control is the rule above (the working
+  folder is never an untrusted tree), not the pins. GIT_CEILING_DIRECTORIES is checked when the
+  caller supplies it and never set by proc: a forced ceiling would make
+  `git rev-parse --show-toplevel` fail from a project subfolder (a known limit of PROC-3).
 * The arguments of git and gh are vetted against ARGUMENT_RULES (PROC-2): an allowed subcommand,
   only the options its row lists, a value that does not start with a hyphen, and every positional
   argument after `--` (git also takes `--end-of-options`), where it cannot be read as an option.
@@ -43,24 +49,31 @@ The rules:
   S02, S03 and S12 run: reads (show, ls-tree, diff, status, cat-file, rev-list, rev-parse), the
   plumbing of a release tree (hash-object, read-tree, update-index, write-tree, commit-tree, tag),
   a fast-forward push (a refspec that starts with + is a forced one and one that starts with : a
-  deletion, so both are refused), `gh api` and `gh pr create`. Left out on purpose: the commands
+  deletion, so both are refused), `gh api` (a read: --method may only be GET) and `gh pr create`.
+  Left out on purpose: the commands
   that write the owner's working tree (switch, mv, add, rm, commit), config, remote, log, merge-base
   and update-ref, and every option that writes a file or starts a program (--output, --exec,
   --receive-pack, --ext-diff, -S, --web, --body-file, --input, --hostname).
 * The program leads a session of its own. A timeout, or any exception while waiting, kills the whole
   process group, and the output is capped while it is read, not after. While `run` feeds standard
-  input a closed pipe is an error, whatever SIGPIPE disposition the caller has; `exec_replace` hands
-  over the default SIGPIPE.
+  input on the main thread, a program that closes its input early cannot end the caller with a
+  SIGPIPE, whatever disposition the caller has (the rest of the input is dropped); `exec_replace`
+  hands over the default SIGPIPE and SIGXFSZ, which Python starts with ignored.
 * An error names the program and the limit, never an argument and never the value of a variable: a
   token handed over by the name of its variable cannot reach an exception text.
 
 Known limits (the design review of wave 2): the environment names are not filtered (PROC-5: the
 caller lists them), a program that leaves its process group or starts a daemon is not followed
 (PROC-7), the folder of a detached log is trusted as it is (PROC-8), and cosign is not yet in
-PROGRAM_NAMES (PROC-10). GIT_ALLOW_PROTOCOL=https:ssh also stops git's `file` transport, so a
-clone, fetch or push from or to a local path or a file:// URL fails inside git ("transport 'file'
-not allowed"): a test that needs a local bare repository starts git in some other way until the
-owner decides how the pinned list may be widened.
+PROGRAM_NAMES (PROC-10). Off the main thread Python cannot change a signal disposition, so a
+caller whose SIGPIPE is the default (the CLI sets it) and that calls `run` with `stdin` from a
+worker thread is ended by the signal when the program closes its input before reading all of it
+(the SIGPIPE finding of the verifier, pinned in tests/core/test_proc_signals.py): a process with
+such threads keeps SIGPIPE ignored, which is the state Python starts with.
+GIT_ALLOW_PROTOCOL=https:ssh also stops git's `file` transport, so a clone, fetch or push from or
+to a local path or a file:// URL fails inside git ("transport 'file' not allowed"): a test that
+needs a local bare repository starts git in some other way until the owner decides how the pinned
+list may be widened.
 
 The module imports nothing but the standard library.
 """
@@ -116,10 +129,16 @@ class _Verb:
     switches: frozenset[str] = frozenset()
     valued: frozenset[str] = frozenset()
     refused_prefixes: tuple[str, ...] = ()  # a positional argument that starts with one is refused
+    only_values: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (option, the values it may have)
 
 
-def _verb(switches: str = "", valued: str = "", refused: tuple[str, ...] = ()) -> _Verb:
-    return _Verb(frozenset(switches.split()), frozenset(valued.split()), refused)
+def _verb(
+    switches: str = "",
+    valued: str = "",
+    refused: tuple[str, ...] = (),
+    only: tuple[tuple[str, tuple[str, ...]], ...] = (),
+) -> _Verb:
+    return _Verb(frozenset(switches.split()), frozenset(valued.split()), refused, only)
 
 
 # The allow-list of git and gh arguments, one row per subcommand (PROC-2). A row is data: adding a
@@ -160,7 +179,9 @@ ARGUMENT_RULES: Final[Mapping[tuple[str, ...], _Verb]] = MappingProxyType(
             "--deny-self-hosted-runners",
             "--repo --owner --signer-workflow --source-ref --format --predicate-type --bundle",
         ),
-        ("gh", "api"): _verb("--paginate --silent --slurp --include", "--jq --method"),
+        ("gh", "api"): _verb(
+            "--paginate --silent --slurp --include", "--jq --method", only=(("--method", ("GET",)),)
+        ),
         ("gh", "pr", "create"): _verb("--draft", "--title --body --base --head --repo"),
     }
 )
@@ -562,6 +583,9 @@ def _vet_option(
         index, value = next(tokens, (index, ""))
     if not value or value.startswith("-"):
         _refuse_argument(program, index, "needs a plain value that does not start with a hyphen")
+    allowed = dict(verb.only_values).get(name)
+    if allowed is not None and value not in allowed:
+        _refuse_argument(program, index, f"may only be one of {', '.join(allowed)} here")
 
 
 def _require_limits(timeout_s: float, max_output_bytes: int) -> None:
