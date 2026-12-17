@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.install.support import canary
-from tests.install.support.ambient import guard_ambient
+from tests.install.skillstore import home_canary as canary
+from tests.install.skillstore.ambient_guard import guard_ambient
 from tests.install.support.audit import WriteAudit
 from tests.install.support.env import TempWorld, apply_world, build_world, verify_world
 

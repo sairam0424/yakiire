@@ -14,14 +14,14 @@ from typing import Final
 
 import pytest
 
-from tests.install.support import fixtures
-from tests.install.support.ambient import (
+from tests.install.skillstore.ambient_guard import (
     ORIGINALS,
     AmbientAccessError,
     ambient_allowed,
     guard_ambient,
 )
-from tests.install.support.canary import assert_unchanged, snapshot
+from tests.install.skillstore.home_canary import assert_unchanged, snapshot
+from tests.install.support import fixtures
 from tests.install.support.env import TempWorld, apply_world, assert_inside, verify_world
 from tests.install.support.runner import FakeRunner, RunCall, RunResult
 from yakiire.core import config as config_module
@@ -32,7 +32,7 @@ world = fixtures.world
 write_audit = fixtures.write_audit
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
-ROOT: Final = Path(__file__).resolve().parents[2]
+ROOT: Final = Path(__file__).resolve().parents[3]
 SECRET: Final = "s3cret-value-never-printed"
 AMBIENT: Final = (
     "GIT_DIR",

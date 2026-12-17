@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.install.skillstore.ambient_guard import ambient_allowed
 from tests.install.support import fixtures
-from tests.install.support.ambient import ambient_allowed
 from tests.install.support.env import TempWorld
 from yakiire.core.errors import ConfigError
 from yakiire.install.roots import Roots, default_roots, is_within, real, scope_key
