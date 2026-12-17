@@ -144,6 +144,20 @@ def test_catalog_a_skill_tree_over_the_entry_cap_is_too_large(
     assert error.exit_code == 1
 
 
+def test_catalog_a_skill_tree_of_exactly_the_entry_cap_is_accepted_and_one_more_is_too_large(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = build(world, {"p": {"s": "x"}})
+    write_tree(skill_dir(root), {"docs/a.txt": "x", "docs/b.txt": "x", "c.txt": "x"})
+    entries = sum(len(folders) + len(files) for _, folders, files in os.walk(skill_dir(root)))
+    assert entries == 5  # SKILL.md, c.txt, the docs folder and its two files
+    monkeypatch.setattr("yakiire.install.catalog.MAX_SKILL_ENTRIES", entries)
+    validate_release(root)
+    write_tree(skill_dir(root), {"docs/d.txt": "x"})
+    error = expect_error("E_SKILL_TOO_LARGE", lambda: validate_release(root))
+    assert error.exit_code == 1
+
+
 @pytest.mark.parametrize("name", list(MCP_FILES))
 def test_catalog_validate_refuses_an_mcp_surface_in_a_plugin(world: TempWorld, name: str) -> None:
     root = build(world, {"p": {"s": "x"}})
