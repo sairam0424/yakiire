@@ -26,6 +26,7 @@ write_audit = fixtures.write_audit
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 TESTS_ROOT: Final = Path(__file__).resolve().parent
+ARMS_TESTS_ROOT: Final = TESTS_ROOT.parent / "core"
 AT_NUMBERS: Final = tuple(range(1, 35))
 STEPS: Final = tuple(range(1, 22))
 PART_RE: Final = re.compile(r"^(\d{2})(?:/([A-Za-z0-9-]+))?$")
@@ -96,8 +97,11 @@ def scan_source(source: str) -> tuple[FoundTest, ...]:
 
 
 def scan_tests(root: Path = TESTS_ROOT) -> tuple[FoundTest, ...]:
+    paths = sorted(root.rglob("test_*.py"))
+    if root == TESTS_ROOT:  # the AT-S03-30 and 31/parse tests sit beside core.arms (step 4)
+        paths += sorted(ARMS_TESTS_ROOT.glob("test_arms*.py"))
     found: list[FoundTest] = []
-    for path in sorted(root.rglob("test_*.py")):
+    for path in paths:
         found.extend(scan_source(path.read_text()))
     return tuple(found)
 
