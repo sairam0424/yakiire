@@ -29,7 +29,13 @@ from yakiire.core.folderhash import HashRefused, folder_hash
 from yakiire.core.mcpsurfaces import McpScanLimit, error_surfaces, find_mcp_surfaces
 from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes
 from yakiire.core.terminal import printable
-from yakiire.install.catalog_model import Catalog, CatalogPlugin, CatalogSkill, SkillHasher
+from yakiire.install.catalog_model import (
+    Catalog,
+    CatalogPlugin,
+    CatalogSkill,
+    PluginDependency,
+    SkillHasher,
+)
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.layer_schema import VERSION_RE, shown_key
 from yakiire.install.roots import is_within, real
@@ -49,6 +55,7 @@ MAX_SKILL_ENTRIES: Final = 10_000  # the ADR file cap, bounding the walk of one 
 MAX_NAME_CHARS: Final = 64
 MAX_TEXT_CHARS: Final = 128
 MAX_OWNERS: Final = 64
+MAX_DEPENDENCIES: Final = 64  # proposal
 NAME_RE: Final = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -254,6 +261,29 @@ def _skills(root: Path, plugin_dir: Path, plugin: str) -> tuple[CatalogSkill, ..
     return tuple(skill for skill in found if skill is not None)
 
 
+def _dependency(item: object, plugin: str) -> PluginDependency:
+    where = f"plugin {plugin!r} dependency"
+    if isinstance(item, str):
+        name, at, market = item.partition("@")
+        return PluginDependency(_kebab(name, where), _kebab(market, where) if at else None)
+    if isinstance(item, dict):
+        named_market = item.get("marketplace")
+        return PluginDependency(
+            _kebab(item.get("name"), where),
+            None if named_market is None else _kebab(named_market, where),
+            _optional_text(item.get("version"), f"{where} version", MAX_TEXT_CHARS),
+        )
+    raise _invalid(f"{where} is neither a name nor an object", plugin=plugin)
+
+
+def _dependencies(value: object, plugin: str) -> tuple[PluginDependency, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > MAX_DEPENDENCIES:
+        raise _invalid(f"plugin {plugin!r} dependencies is not a short list", plugin=plugin)
+    return tuple(_dependency(item, plugin) for item in value)
+
+
 def _plugin(entry: object, root: Path) -> CatalogPlugin:
     if not isinstance(entry, dict):
         raise _invalid("a plugin entry is not an object")
@@ -280,6 +310,7 @@ def _plugin(entry: object, root: Path) -> CatalogPlugin:
         area=area,
         owners=owners,
         skills=_skills(root, folder, name),
+        dependencies=_dependencies(entry.get("dependencies"), name),
     )
 
 

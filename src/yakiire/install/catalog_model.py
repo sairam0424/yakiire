@@ -33,6 +33,16 @@ class CatalogSkill:
 
 
 @dataclass(frozen=True, slots=True)
+class PluginDependency:
+    """One entry of a plugin's `dependencies`: a name, the marketplace it names (None = the same
+    one) and the version range text when one was given (never evaluated, spec 5.4)."""
+
+    name: str
+    marketplace: str | None = None
+    version_range: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogPlugin:
     """One plugin entry: `path` is the real folder its relative `source` points at."""
 
@@ -45,6 +55,7 @@ class CatalogPlugin:
     area: str | None = None
     owners: tuple[str, ...] = ()
     skills: tuple[CatalogSkill, ...] = ()
+    dependencies: tuple[PluginDependency, ...] = ()
 
     @property
     def is_always_on(self) -> bool:
