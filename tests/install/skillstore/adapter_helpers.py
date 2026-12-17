@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 
+from yakiire.install.errors import InstallError
 from yakiire.install.seam import OpResult, PlannedOp
 
 
@@ -44,3 +45,22 @@ def files_containing(root: Path, needle: bytes) -> list[Path]:
         for path in sorted(root.rglob("*"))
         if path.is_file() and not path.is_symlink() and needle in path.read_bytes()
     ]
+
+
+def assert_never_echoed(error: InstallError, *values: str) -> None:
+    """A refusal never repeats a rejected value on any channel a later error envelope can print:
+    the message, `str`, `repr`, the args and the `details` mapping (an empty value is skipped,
+    because every text holds it)."""
+    channels = {
+        "message": error.message,
+        "str": str(error),
+        "repr": repr(error),
+        "args": repr(error.args),
+        "details": repr(dict(error.details)),
+        "details values": " ".join(str(item) for item in error.details.values()),
+    }
+    for value in values:
+        if not value:
+            continue
+        leaked = [name for name, text in channels.items() if value in text]
+        assert leaked == [], f"{value!r} is echoed in the {leaked} of {error!r}"

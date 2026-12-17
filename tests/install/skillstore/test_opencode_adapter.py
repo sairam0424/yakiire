@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.install.skillstore.adapter_helpers import FakeApplier, files_containing, tree_snapshot
+from tests.install.skillstore.adapter_helpers import (
+    FakeApplier,
+    assert_never_echoed,
+    files_containing,
+    tree_snapshot,
+)
 from tests.install.skillstore.agent_helpers import catalog_plugin, catalog_skill, write_stub
 from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
@@ -240,23 +245,42 @@ def test_the_credential_value_is_in_no_snippet_or_file(
 
 
 @pytest.mark.parametrize(
-    ("record", "code"),
+    ("record", "code", "never_echoed"),
     [
-        (McpServerRecord("yakiire", "ftp://host/x"), "E_URL_SCHEME"),
-        (McpServerRecord("yakiire", "http://u:pw@host/x"), "E_URL_SCHEME"),
-        (McpServerRecord("yakiire", "http://host/x?a=b"), "E_URL_SCHEME"),
-        (McpServerRecord("yakiire", GATEWAY, "not-a-variable-name"), "E_GATEWAY_BAD_ARGS"),
-        (McpServerRecord("yakiire", GATEWAY, ""), "E_GATEWAY_BAD_ARGS"),
-        (McpServerRecord("--bad", GATEWAY), "E_UNKNOWN_PLUGIN"),
+        (McpServerRecord("yakiire", "ftp://host/x"), "E_URL_SCHEME", ("ftp://host/x",)),
+        (
+            McpServerRecord("yakiire", "http://u:pw@host/x"),
+            "E_URL_SCHEME",
+            ("http://u:pw@host/x", "u:pw", "pw@"),
+        ),
+        (McpServerRecord("yakiire", "http://host/x?a=b"), "E_URL_SCHEME", ("http://host/x?a=b",)),
+        (
+            McpServerRecord("yakiire", GATEWAY, "not-a-variable-name"),
+            "E_GATEWAY_BAD_ARGS",
+            ("not-a-variable-name",),
+        ),
+        (McpServerRecord("yakiire", GATEWAY, ""), "E_GATEWAY_BAD_ARGS", ()),
+        (McpServerRecord("--bad", GATEWAY), "E_UNKNOWN_PLUGIN", ()),
     ],
 )
 def test_a_record_that_could_carry_a_secret_or_an_option_is_refused(
-    world: TempWorld, record: McpServerRecord, code: str
+    world: TempWorld, record: McpServerRecord, code: str, never_echoed: tuple[str, ...]
 ) -> None:
     with pytest.raises(InstallError) as caught:
         opencode().mcp_entry(record, scope_of(world, "user"), roots_of(world))
     assert caught.value.code == code
     assert "pw" not in caught.value.message.split()
+    assert_never_echoed(caught.value, *never_echoed)
+
+
+@pytest.mark.parametrize("bad", ["--url", "-x", "a b", "", "x" * 101, "a/b", "a;b"])
+def test_the_exported_snippet_builder_refuses_a_name_that_could_be_an_option_or_a_path(
+    bad: str,
+) -> None:
+    """`mcp_snippet` is public: it vets the server name itself, not only through `mcp_entry`."""
+    with pytest.raises(InstallError) as caught:
+        mcp_snippet(McpServerRecord(bad, GATEWAY))
+    assert caught.value.code == "E_UNKNOWN_PLUGIN"
 
 
 def test_no_config_file_is_edited_not_even_a_jsonc_one(world: TempWorld) -> None:

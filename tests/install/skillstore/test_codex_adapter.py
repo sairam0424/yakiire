@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.install.skillstore.adapter_helpers import FakeApplier, files_containing, tree_snapshot
+from tests.install.skillstore.adapter_helpers import (
+    FakeApplier,
+    assert_never_echoed,
+    files_containing,
+    tree_snapshot,
+)
 from tests.install.skillstore.agent_helpers import catalog_plugin, catalog_skill, write_stub
 from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
@@ -43,6 +48,7 @@ write_audit = fixtures.write_audit
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 GATEWAY = "http://127.0.0.1:8765/mcp"
+URL_LIMIT = 2048  # a literal on purpose: the test must not follow a changed MAX_GATEWAY_URL_CHARS
 CANARY = "-".join(("tok", "9f8e7d6c5b4a", "VALUE", "0123456789"))
 SERVER = McpServerRecord("yakiire", GATEWAY)
 ARGV = (
@@ -107,6 +113,8 @@ def test_the_capabilities_are_the_codex_row_of_the_table() -> None:
         ("codex-cli 0.172.0-alpha.1", "0.172.0-alpha.1", None),
         ("0.167.1", None, "version-unparsed"),
         ("codex 0.167.1", None, "version-unparsed"),
+        ("wrapper codex-cli 0.167.1", None, "version-unparsed"),
+        ("not-codex-cli 0.167.1", None, "version-unparsed"),
     ],
 )
 def test_detect_reads_the_codex_cli_line(
@@ -201,6 +209,35 @@ def test_an_op_aimed_at_the_admin_folder_is_refused_before_the_applier(
         folder = link
     with pytest.raises(InstallError) as caught:
         codex(applier=applier).apply(replace(op, targets=(folder / "slugify",)))
+    assert caught.value.code == "E_PATH_ESCAPE"
+    assert applier.ops == []
+
+
+@pytest.mark.parametrize("via", ["direct", "link"])
+def test_an_op_whose_scope_root_is_the_admin_folder_is_refused_before_the_applier(
+    world: TempWorld, via: str
+) -> None:
+    """Only the scope root reaches /etc/codex here: the targets are empty, so the refusal rests
+    on the scope root alone."""
+    applier = FakeApplier()
+    (op,) = plan(world, catalog_skill())
+    root = ADMIN_ROOT
+    if via == "link":
+        root = world.home / "admin-root-link"
+        root.symlink_to(ADMIN_ROOT)
+    with pytest.raises(InstallError) as caught:
+        codex(applier=applier).apply(replace(op, scope_root=root, targets=()))
+    assert caught.value.code == "E_PATH_ESCAPE"
+    assert applier.ops == []
+
+
+def test_an_op_whose_scope_root_is_inside_the_admin_folder_is_refused_before_the_applier(
+    world: TempWorld,
+) -> None:
+    applier = FakeApplier()
+    (op,) = plan(world, catalog_skill())
+    with pytest.raises(InstallError) as caught:
+        codex(applier=applier).apply(replace(op, scope_root=ADMIN_ROOT / "skills", targets=()))
     assert caught.value.code == "E_PATH_ESCAPE"
     assert applier.ops == []
 
@@ -327,6 +364,7 @@ def test_a_value_that_is_not_a_variable_name_is_refused_and_never_echoed(
         )
     assert caught.value.code == "E_GATEWAY_BAD_ARGS"
     assert not bad or bad not in caught.value.message
+    assert_never_echoed(caught.value, bad)
     assert runner.calls == ()
 
 
@@ -350,6 +388,9 @@ def test_the_default_and_a_plain_variable_name_are_accepted() -> None:
         "",
         "javascript:alert(1)",
         "http://host/" + "a" * 2100,
+        pytest.param(
+            "http://host/" + "a" * (URL_LIMIT + 1 - len("http://host/")), id="limit-plus-1"
+        ),
     ],
 )
 def test_a_gateway_url_that_is_not_plain_http_is_refused_and_never_echoed(
@@ -363,15 +404,33 @@ def test_a_gateway_url_that_is_not_plain_http_is_refused_and_never_echoed(
     assert caught.value.code == "E_URL_SCHEME"
     assert not bad or bad not in caught.value.message
     assert "hunter2" not in caught.value.message
+    assert_never_echoed(caught.value, bad, "hunter2")
     assert runner.calls == ()
 
 
 @pytest.mark.parametrize(
     "good",
-    ["http://127.0.0.1:8765/mcp", "https://gw.example.com/", "http://[::1]:9/mcp", "http://host"],
+    [
+        "http://127.0.0.1:8765/mcp",
+        "https://gw.example.com/",
+        "http://[::1]:9/mcp",
+        "http://host",
+        pytest.param("http://host/" + "a" * (URL_LIMIT - len("http://host/")), id="limit"),
+        pytest.param("https://host/" + "a" * (URL_LIMIT - len("https://host/")), id="limit-https"),
+    ],
 )
 def test_a_plain_http_or_https_gateway_url_is_accepted_unchanged(good: str) -> None:
     assert vet_gateway_url(good) == good
+
+
+def test_the_gateway_url_limit_is_2048_characters_exactly() -> None:
+    at_limit = "http://host/" + "a" * (URL_LIMIT - len("http://host/"))
+    assert len(at_limit) == 2048
+    assert vet_gateway_url(at_limit) == at_limit
+    with pytest.raises(InstallError) as caught:
+        vet_gateway_url(at_limit + "a")
+    assert caught.value.code == "E_URL_SCHEME"
+    assert_never_echoed(caught.value, at_limit)
 
 
 @pytest.mark.parametrize("bad", ["--url", "-x", "a b", "", "x" * 101, "a/b", "a;b"])

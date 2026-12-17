@@ -30,7 +30,14 @@ from yakiire.install.capabilities import CAPABILITIES
 from yakiire.install.detect import NOT_FOUND
 from yakiire.install.roots import Roots
 from yakiire.install.runner import Runner
-from yakiire.install.seam import AGENT_IDS, AgentDetection, OpResult, PlanOptions, ScopeRef
+from yakiire.install.seam import (
+    AGENT_IDS,
+    AgentDetection,
+    AgentId,
+    OpResult,
+    PlanOptions,
+    ScopeRef,
+)
 
 world = fixtures.world
 write_audit = fixtures.write_audit
@@ -67,6 +74,21 @@ def test_every_adapter_of_the_table_reports_its_row_of_the_capability_table(
 ) -> None:
     for agent, adapter in build_adapters(deps_for(world)).items():
         assert adapter.capabilities() == CAPABILITIES[agent]
+
+
+@pytest.mark.parametrize("agent", AGENT_IDS)
+def test_every_adapter_of_the_table_hands_its_ops_to_the_applier_it_was_built_with(
+    world: TempWorld, agent: AgentId
+) -> None:
+    applier = FakeApplier()
+    adapter = build_adapters(deps_for(world, applier))[agent]
+    ops = adapter.plan_item(
+        catalog_skill(), ScopeRef("user", world.home), Roots(world.home), PlanOptions()
+    )
+    assert len(ops) > 0
+    for op in ops:
+        assert adapter.apply(op) == OpResult(op, True)
+    assert applier.ops == list(ops)
 
 
 def test_the_table_is_a_read_only_mapping_of_exactly_the_five_ids() -> None:
