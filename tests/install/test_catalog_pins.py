@@ -29,6 +29,7 @@ from yakiire.install.catalog import (
     MAX_PLUGINS,
     load_catalog,
     read_release_index,
+    validate_release,
 )
 from yakiire.install.errors import InstallError
 from yakiire.install.layer_schema import MAX_SHOWN_CHARS
@@ -313,3 +314,96 @@ def test_catalog_index_is_read_through_a_current_link_to_the_release(world: Temp
     index = read_release_index(current)
     assert index is not None
     assert index["schema"] == "s"
+
+
+# --- the refusal row of every other cap: a dropped row is caught, not only a moved limit --------
+# A limit is lowered with monkeypatch, so the test writes a few bytes or folders, not megabytes.
+
+CATALOG_MODULE: Final = "yakiire.install.catalog"
+
+
+def padded_json(base: dict[str, object], size: int) -> str:
+    """`base` plus an `x-note` padded so that the JSON text is exactly `size` bytes long."""
+    room = size - len(json.dumps({**base, "x-note": ""}))
+    text = json.dumps({**base, "x-note": "a" * room})
+    assert len(text.encode("utf-8")) == size
+    return text
+
+
+def test_catalog_a_plugin_with_exactly_the_skill_cap_is_listed_and_one_more_is_refused(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{CATALOG_MODULE}.MAX_SKILLS_PER_PLUGIN", 2)
+    root = new_release(world)
+    write_catalog(root, [add_plugin(root, "p", {"s1": "x", "s2": "x"})])
+    assert [skill.name for skill in load_catalog(root).plugins[0].skills] == ["s1", "s2"]
+    write_tree(root, {"plugins/p/skills/s3/SKILL.md": skill_md("s3")})
+    error = expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+    assert error.details["reason"] == "too_many"
+    assert error.details["plugin"] == "p"
+    expect_error("E_MARKETPLACE_INVALID", lambda: validate_release(root))
+
+
+def test_catalog_a_plugin_manifest_of_exactly_the_cap_is_read_and_one_more_byte_is_refused(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{CATALOG_MODULE}.MAX_MANIFEST_BYTES", 120)
+    root = new_release(world)
+    add_plugin(root, "p", {"s": "x"}, manifest_version=None)
+    write_catalog(root, [entry("p")])
+    manifest = "plugins/p/.claude-plugin/plugin.json"
+    write_tree(root, {manifest: padded_json({"version": "2.0.0"}, 120)})
+    assert load_catalog(root).plugins[0].version == "2.0.0"
+    write_tree(root, {manifest: padded_json({"version": "2.0.0"}, 121)})
+    error = expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+    assert error.details["reason"] == "too_large"
+
+
+def test_catalog_a_release_index_of_exactly_the_cap_is_read_and_one_more_byte_is_none(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{CATALOG_MODULE}.MAX_INDEX_BYTES", 100)
+    root = new_release(world)
+    write_tree(root, {INDEX_FILE: padded_json({"schema": "s"}, 100)})
+    index = read_release_index(root)
+    assert index is not None
+    assert index["schema"] == "s"
+    write_tree(root, {INDEX_FILE: padded_json({"schema": "s"}, 101)})
+    assert read_release_index(root) is None
+
+
+def test_catalog_exactly_the_owner_cap_of_owners_is_accepted_and_one_more_is_refused(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{CATALOG_MODULE}.MAX_OWNERS", 2)
+    root = release_with(world, entry("p", metadata={"owners": ["a", "b"]}))
+    assert load_catalog(root).plugins[0].owners == ("a", "b")
+    write_catalog(root, [entry("p", metadata={"owners": ["a", "b", "c"]})])
+    error = expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+    assert error.details["plugin"] == "p"
+
+
+def test_catalog_texts_of_exactly_the_text_cap_are_accepted_and_one_more_character_is_refused(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{CATALOG_MODULE}.MAX_TEXT_CHARS", 5)
+    root = release_with(world, entry("p", metadata={"owners": ["abcde"]}))
+    write_catalog(root, [entry("p", metadata={"owners": ["abcde"]})], owner={"name": "abcde"})
+    catalog = load_catalog(root)
+    assert (catalog.owner, catalog.plugins[0].owners) == ("abcde", ("abcde",))
+    write_catalog(root, [entry("p")], owner={"name": "abcdef"})
+    expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+    write_catalog(root, [entry("p", metadata={"owners": ["abcdef"]})], owner={"name": "abcde"})
+    expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+
+
+@pytest.mark.parametrize("key", ["tier", "area"])
+def test_catalog_a_tier_or_area_of_exactly_the_name_cap_is_accepted_and_one_more_is_refused(
+    world: TempWorld, key: str
+) -> None:
+    longest = "t" * MAX_NAME_CHARS
+    root = release_with(world, entry("p", metadata={key: longest}))
+    plugin = load_catalog(root).plugins[0]
+    assert getattr(plugin, key) == longest
+    write_catalog(root, [entry("p", metadata={key: longest + "t"})])
+    expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
