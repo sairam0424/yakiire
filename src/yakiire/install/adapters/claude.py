@@ -148,11 +148,11 @@ def _registered(key: str, names: tuple[str, str], entry: object) -> RegisteredPl
         return None
     scope, version = entry.get("scope"), entry.get("version")
     install_path = _absolute(entry.get("installPath"))
-    if scope not in REGISTRY_SCOPES or install_path is None:
+    if not isinstance(scope, str) or scope not in REGISTRY_SCOPES or install_path is None:
         return None
     if version is not None and not isinstance(version, str):
         return None
-    return RegisteredPlugin(key, names[0], names[1], str(scope), install_path, version)
+    return RegisteredPlugin(key, names[0], names[1], scope, install_path, version)
 
 
 def parse_installed_plugins(path: Path) -> tuple[RegisteredPlugin, ...]:

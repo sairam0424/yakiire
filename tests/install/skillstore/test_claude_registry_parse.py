@@ -129,11 +129,19 @@ def test_a_document_of_the_wrong_shape_gives_nothing(tmp_path: Path, document: o
         {"x@acme": ["not a dict"]},
         {"x@acme": [{"scope": 3, "installPath": "/x"}]},
         {"x@acme": [{"scope": "galaxy", "installPath": "/x"}]},
+        {"x@acme": [{"scope": None, "installPath": "/x"}]},
+        {"x@acme": [{"scope": True, "installPath": "/x"}]},
+        {"x@acme": [{"scope": ["user"], "installPath": "/x"}]},
+        {"x@acme": [{"scope": [["user"]], "installPath": "/x"}]},
+        {"x@acme": [{"scope": {"a": 1}, "installPath": "/x"}]},
+        {"x@acme": [{"scope": {}, "installPath": "/x"}]},
         {"x@acme": [{"scope": "user"}]},
         {"x@acme": [{"scope": "user", "installPath": 7}]},
         {"x@acme": [{"scope": "user", "installPath": "relative/path"}]},
         {"x@acme": [{"scope": "user", "installPath": ""}]},
         {"x@acme": [{"scope": "user", "installPath": "/x", "version": 5}]},
+        {"x@acme": [{"scope": "user", "installPath": "/x", "version": ["1"]}]},
+        {"x@acme": [{"scope": "user", "installPath": "/x", "version": {"a": 1}}]},
     ],
 )
 def test_an_entry_of_the_wrong_type_is_skipped_and_the_others_survive(
@@ -232,3 +240,22 @@ def test_list_installed_reads_the_registry_and_leaves_builtin_rows_out(world: Te
         ("probe-plug", "/cache/probe-plug/0.0.1"),
     ]
     assert {i.mode for i in items} == {"native"}
+
+
+@pytest.mark.parametrize("scope", [["user"], {"a": 1}])
+def test_list_installed_survives_a_registry_entry_with_an_unhashable_scope(
+    world: TempWorld, scope: object
+) -> None:
+    config = world.home / ".claude" / "plugins"
+    config.mkdir(parents=True)
+    document = {
+        "version": 2,
+        "plugins": {
+            "bad@acme": [{"scope": scope, "installPath": "/bad", "version": "1"}],
+            "ok@acme": [{"scope": "user", "installPath": "/ok", "version": "1"}],
+        },
+    }
+    write(config / "installed_plugins.json", document)
+    adapter = ClaudeAdapter(FakeRunner(), marketplace_current=lambda name: Path("/unused") / name)
+    items = [i for i in adapter.list_installed(Roots(world.home)) if i.kind == "plugin"]
+    assert [(i.name, str(i.path)) for i in items] == [("ok", "/ok")]
