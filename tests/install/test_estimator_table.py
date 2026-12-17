@@ -334,6 +334,30 @@ def test_claude_names_that_alone_overflow_the_budget_show_a_negative_leftover() 
     assert (estimate.kept, estimate.omitted) == (ALL_THREE, ())
 
 
+def test_claude_a_listing_that_equals_the_budget_exactly_fits_and_leaves_nothing() -> None:
+    estimate = estimate_listing("claude-code", [ListedSkill("n", "", "/p")], 100)
+    assert (estimate.budget, estimate.full_cost) == (4, 4)
+    assert (estimate.verdict, estimate.leftover) == ("fits", 0)
+
+
+def test_claude_a_listing_one_character_over_the_budget_is_shortened() -> None:
+    estimate = estimate_listing("claude-code", [ListedSkill("nn", "", "/p")], 100)
+    assert (estimate.budget, estimate.full_cost, estimate.names_cost) == (4, 5, 5)
+    assert (estimate.verdict, estimate.leftover) == ("descriptions_shortened", -1)
+
+
+@pytest.mark.parametrize(
+    ("window", "budget", "verdict", "leftover"),
+    [(175, 7, "fits", 0), (174, 6, "descriptions_shortened", 2)],
+)
+def test_claude_the_description_decides_between_an_exact_fit_and_one_character_less(
+    window: int, budget: int, verdict: str, leftover: int
+) -> None:
+    estimate = estimate_listing("claude-code", [ListedSkill("n", "x", "/p")], window)
+    assert (estimate.budget, estimate.full_cost, estimate.names_cost) == (budget, 7, 4)
+    assert (estimate.verdict, estimate.leftover) == (verdict, leftover)
+
+
 def test_claude_ignores_max_context_tokens() -> None:
     assert estimate_listing("claude-code", THREE, 200_000, 1).budget == 8000
 
