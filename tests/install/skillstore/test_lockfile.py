@@ -278,6 +278,38 @@ def test_lock_write_refuses_an_oversize_lock_file(tmp_path: Path) -> None:
     assert caught.value.code == "E_CONFIG_PARSE" and caught.value.details["reason"] == "too_large"
 
 
+FOUR_MIB = 4 * 1024 * 1024  # a literal, so the tests pin the size instead of reading the code's
+
+
+def sparse_file(path: Path, size: int) -> Path:
+    with path.open("wb") as handle:
+        handle.truncate(size)
+    return path
+
+
+def test_lock_cap_on_an_untrusted_lock_file_is_four_mebibytes() -> None:
+    assert LOCK_MAX_BYTES == FOUR_MIB
+
+
+@pytest.mark.parametrize(
+    "action",
+    [read_lock, lambda path: write_lock(path, sample_lock())],
+    ids=["read", "write"],
+)
+def test_lock_a_file_one_byte_over_four_mebibytes_is_too_large(tmp_path: Path, action: Any) -> None:
+    path = sparse_file(tmp_path / "lock.json", FOUR_MIB + 1)
+    with pytest.raises(InstallError) as caught:
+        action(path)
+    assert caught.value.code == "E_CONFIG_PARSE" and caught.value.details["reason"] == "too_large"
+
+
+def test_lock_a_file_of_exactly_four_mebibytes_passes_the_size_check(tmp_path: Path) -> None:
+    path = sparse_file(tmp_path / "lock.json", FOUR_MIB)
+    with pytest.raises(InstallError) as caught:
+        read_lock(path)
+    assert caught.value.code == "E_CONFIG_PARSE" and caught.value.details["reason"] == "not_text"
+
+
 def test_lock_symlink_at_lock_json_is_never_followed(tmp_path: Path) -> None:
     decoy = tmp_path / "decoy"
     decoy.write_text("keep")

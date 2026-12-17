@@ -744,3 +744,35 @@ def test_recorder_sync_status_file_keeps_last_ok_through_a_failed_run_and_keeps_
             "last_status": "failed",
         }
     }
+
+
+@pytest.mark.parametrize("op", ["rollback", "INSTALL", ""])
+def test_recorder_refuses_an_op_it_cannot_record_and_writes_nothing(
+    tmp_path: Path, op: Any
+) -> None:
+    db, rec, files = recorder(tmp_path)
+    with pytest.raises(ValueError, match="cannot be recorded"):
+        rec.record(planned(op), done(op), [row()], actor="user")
+    assert event_rows(db.conn) == [] and db.store.installs() == ()
+    assert not files.state_dir.exists() and not db.conn.in_transaction
+
+
+def test_recorder_drift_event_carries_what_was_observed(tmp_path: Path) -> None:
+    db, rec, _ = recorder(tmp_path)
+    made = rec.record(planned("install"), done("install"), [row()], actor="user").rows[0]
+    rec.record_drift(made.id, actor="user")
+    rec.record_drift(made.id, actor="user", observed="missing")
+    seen = [json.loads(r["attrs_json"]) for r in event_rows(db.conn) if r["kind"] == "item_drifted"]
+    assert seen == [{"observed": "drifted"}, {"observed": "missing"}]
+
+
+def test_recorder_update_without_a_version_change_names_no_from_version(tmp_path: Path) -> None:
+    db, rec, _ = recorder(tmp_path)
+    rec.record(planned("install"), done("install"), [row()], actor="user")
+    db.clock.ms += 1000
+    same_version = row(source_sha256="b" * 64, installed_sha256="c" * 64)
+    rec.record(planned("update"), done("update"), [same_version], actor="sync")
+    assert json.loads(event_rows(db.conn)[-1]["attrs_json"]) == {"op": "update"}
+    unseen = row(skill="lint-md", target_path=SCOPE / ".agents" / "skills" / "lint-md")
+    rec.record(planned("update", name="lint-md"), done("update"), [unseen], actor="sync")
+    assert json.loads(event_rows(db.conn)[-1]["attrs_json"]) == {"op": "update"}

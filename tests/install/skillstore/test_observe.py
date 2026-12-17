@@ -386,3 +386,36 @@ def test_observe_a_clean_link_row_reaches_the_planner_as_installed(tmp_path: Pat
     observation = observe([item], SpyHasher())
     assert only(observation).state == "linked"
     assert observation.state.rows[0].status == "installed"
+
+
+def test_observe_open_readonly_refuses_a_relative_path_even_when_a_file_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="absolute"):
+        open_readonly(Path("absent.db"))
+    make_db(tmp_path / "here.db").conn.close()
+    with pytest.raises(ValueError, match="absolute"):
+        open_readonly(Path("here.db"))
+    with pytest.raises(ValueError, match="absolute"):
+        observe_database(Path("here.db"), SpyHasher())
+
+
+def test_observe_unrecorded_entries_are_sorted_whatever_order_the_file_system_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "skills"
+    for name in ("delta", "alpha", "charlie", "bravo"):
+        make_skill(root, name)
+    real_listdir = os.listdir
+
+    def listed_backwards(path: Any) -> list[str]:
+        names = real_listdir(path)
+        return sorted(names, reverse=True) if os.fspath(path) == os.fspath(root) else names
+
+    monkeypatch.setattr(os, "listdir", listed_backwards)
+    assert listed_backwards(root) == ["delta", "charlie", "bravo", "alpha"]
+    observation = observe([], SpyHasher(), scan_roots=[root])
+    assert observation.unrecorded == tuple(
+        root / name for name in ("alpha", "bravo", "charlie", "delta")
+    )

@@ -352,3 +352,18 @@ def test_store_upsert_without_a_sha_keeps_the_current_sha() -> None:
         db.store.upsert_marketplace("acme", "https://y/acme.git", current_sha="c" * 40).current_sha
         == "c" * 40
     )
+
+
+def test_store_a_running_sync_run_has_no_finished_at_and_a_finished_one_does() -> None:
+    db = make_db()
+    db.store.upsert_marketplace("acme", "https://x/acme.git")
+    sql = "SELECT status, finished_at FROM ins_sync_run WHERE id = ?"
+    running = db.store.add_sync_run("acme", trigger="schedule", status="running")
+    assert running.finished_at is None
+    assert tuple(db.conn.execute(sql, (running.id,)).fetchone()) == ("running", None)
+    db.clock.ms += 1000
+    for status in ("ok", "failed"):
+        finished = db.store.add_sync_run("acme", trigger="schedule", status=status)
+        assert finished.finished_at == finished.started_at
+        stored = tuple(db.conn.execute(sql, (finished.id,)).fetchone())
+        assert stored == (status, finished.started_at)
