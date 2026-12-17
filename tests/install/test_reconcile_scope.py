@@ -206,6 +206,46 @@ def test_reconcile_agents_are_ordered_within_each_scope(market: Catalog, roots: 
 
 
 @pytest.mark.parametrize(
+    ("agents", "names"),
+    [
+        (("codex", "gemini"), ("tracing", "misc-utils")),
+        (("gemini", "codex"), ("tracing", "misc-utils")),
+        (("codex", "gemini"), ("misc-utils", "tracing")),
+        (("opencode", "gemini", "codex"), ("data-analyst", "tracing")),
+    ],
+)
+def test_reconcile_ops_are_ordered_by_agent_first_then_by_item_in_config_order(
+    market: Catalog, roots: Roots, agents: tuple[AgentId, ...], names: tuple[str, ...]
+) -> None:
+    skills = {
+        "tracing": ("trace",),
+        "misc-utils": ("slugify",),
+        "data-analyst": ("analyze", "sql-explain"),
+    }
+    cfg = build_config(agents=agents, plugins=[want("plugin", name) for name in names])
+    expected = [(agent, skill) for agent in agents for name in names for skill in skills[name]]
+    plan = run_plan(market, roots, cfg)
+    assert [(o.agent, o.skill) for o in plan.ops] == expected
+
+
+def test_reconcile_a_plugin_comes_before_a_standalone_skill_inside_each_agent(
+    market: Catalog, roots: Roots
+) -> None:
+    cfg = build_config(
+        agents=("codex", "gemini"),
+        plugins=[want("plugin", "tracing")],
+        skills=[want("skill", "slugify")],
+    )
+    plan = run_plan(market, roots, cfg)
+    assert [(o.agent, o.kind, o.skill) for o in plan.ops] == [
+        ("codex", "plugin", "trace"),
+        ("codex", "skill", "slugify"),
+        ("gemini", "plugin", "trace"),
+        ("gemini", "skill", "slugify"),
+    ]
+
+
+@pytest.mark.parametrize(
     ("cfg_agents", "item_agents", "expected"),
     [
         (("claude-code", "codex"), ("codex",), ["codex"]),
