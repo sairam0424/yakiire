@@ -150,6 +150,27 @@ def test_text_that_is_not_one_utf8_json_document_is_invalid_json(raw: bytes) -> 
     assert reject(raw).reason == "schema_invalid:invalid_json"
 
 
+@pytest.mark.parametrize("hostile", [b"\xff", b"\xc3(", b"\xc0\x80", b"\xe2\x82"])
+@pytest.mark.parametrize("where", ["value", "key"])
+def test_a_byte_that_is_not_utf8_inside_a_string_of_valid_json_is_invalid_json(
+    where: str, hostile: bytes
+) -> None:
+    """The bytes are broken only inside a string, so the JSON text around them stays well formed.
+
+    A decoder that replaced the bad byte would read a valid document: the value case would give an
+    accepted feed and the key case would give `unknown_or_missing_key` instead of `invalid_json`.
+    """
+    body = feed.t28_feed()
+    stamp, key = feed.GENERATED_AT.encode(), b'"serial"'
+    broken = (
+        body.replace(stamp, stamp[:10] + hostile + stamp[10:])
+        if where == "value"
+        else body.replace(key, key[:4] + hostile + key[4:])
+    )
+    assert broken != body
+    assert reject(broken).reason == "schema_invalid:invalid_json"
+
+
 def test_a_key_given_twice_in_one_object_is_refused_in_the_top_level_and_in_an_entry() -> None:
     top = feed.t28_feed().decode().replace('"serial": 7\n', '"serial": 7,\n  "serial": 9\n')
     inner = (
@@ -355,6 +376,21 @@ def test_a_relative_path_of_plain_names_is_accepted(path: str) -> None:
     assert parse(entry_feed(path=path)).experiments[0].path == path
 
 
+MAX_PATH: Final = 256  # written as a number on purpose, not read from the module
+
+
+@pytest.mark.parametrize("path", ["a" * MAX_PATH, "a" * 127 + "/" + "a" * 128])
+def test_a_path_of_exactly_256_characters_is_accepted(path: str) -> None:
+    assert len(path) == MAX_PATH
+    assert parse(entry_feed(path=path)).experiments[0].path == path
+
+
+@pytest.mark.parametrize("path", ["a" * (MAX_PATH + 1), "a" * 128 + "/" + "a" * 128])
+def test_a_path_of_one_character_more_than_256_is_refused(path: str) -> None:
+    assert len(path) == MAX_PATH + 1
+    assert reject(entry_feed(path=path)).reason == "schema_invalid:path"
+
+
 @pytest.mark.parametrize("value", ["", "a b", "a:b", "../x", "x\n", "x" * 65, None, 5, "-x", ".x"])
 def test_an_experiment_id_outside_the_safe_pattern_is_refused(value: object) -> None:
     assert reject(entry_feed(exp_id=value)).reason == "schema_invalid:exp_id"
@@ -417,6 +453,34 @@ def test_the_rollback_check_comes_before_the_values_of_the_entries() -> None:
 def test_the_values_of_the_entries_come_before_the_duplicate_check() -> None:
     raw = feed.render(feed.doc(experiments=[feed.entry(), feed.entry(weight_bp=-1)]))
     assert reject(raw).reason == "schema_invalid:weight"
+
+
+# One entry with two faults gives the reason of the check that runs first: the order the module
+# documents is weight, then the enums, then the hashes, then the path (S03 5.8a lists the same).
+BAD_WEIGHT: Final = {"weight_bp": 10_001}
+BAD_KIND: Final = {"kind": "zzz"}
+BAD_STATE: Final = {"state": "zzz"}
+BAD_HASH: Final = {"control_hash": "sha256:nope"}
+BAD_PATH: Final = {"path": "/etc/passwd"}
+TWO_FAULTS: Final = {
+    "weight-before-kind": ({**BAD_KIND, **BAD_WEIGHT}, "weight"),
+    "weight-before-state": ({**BAD_STATE, **BAD_WEIGHT}, "weight"),
+    "weight-before-hash": ({**BAD_HASH, **BAD_WEIGHT}, "weight"),
+    "weight-before-path": ({**BAD_PATH, **BAD_WEIGHT}, "weight"),
+    "kind-before-hash": ({**BAD_HASH, **BAD_KIND}, "enum"),
+    "state-before-hash": ({**BAD_HASH, **BAD_STATE}, "enum"),
+    "kind-before-path": ({**BAD_PATH, **BAD_KIND}, "enum"),
+    "state-before-path": ({**BAD_PATH, **BAD_STATE}, "enum"),
+    "hash-before-path": ({**BAD_PATH, **BAD_HASH}, "hash"),
+}
+
+
+@pytest.mark.parametrize(("changes", "reason"), list(TWO_FAULTS.values()), ids=list(TWO_FAULTS))
+def test_an_entry_with_two_faults_is_refused_for_the_check_that_runs_first(
+    changes: dict[str, object], reason: str
+) -> None:
+    error = reject(entry_feed(**changes))
+    assert (error.reason, error.where) == (f"schema_invalid:{reason}", "experiments[0]")
 
 
 # --- the error and the arguments -----------------------------------------------------------------
