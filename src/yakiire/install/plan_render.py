@@ -6,6 +6,7 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Final
 
+from yakiire.core.displaypath import HOME_MARK
 from yakiire.core.terminal import printable
 from yakiire.install.plan_model import GAP_CODE, InstallPlan, OpGroup, PlanWarning
 from yakiire.install.roots import Roots
@@ -26,7 +27,7 @@ def display_path(path: Path, roots: Roots) -> str:
         return "." if relative == "." else f"./{relative}"
     if _under(path, roots.home):
         relative = path.relative_to(roots.home).as_posix()
-        return "~" if relative == "." else f"~/{relative}"
+        return HOME_MARK if relative == "." else f"{HOME_MARK}/{relative}"
     return OUTSIDE
 
 
