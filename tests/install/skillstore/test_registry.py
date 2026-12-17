@@ -5,7 +5,16 @@ from typing import Any
 
 import pytest
 
-from tests.install.skillstore.persist_helpers import A64, B64, C64, make_db
+from tests.install.skillstore.persist_helpers import (
+    A64,
+    B64,
+    BASIC_ROWS,
+    C64,
+    N64,
+    NATIVE_SKILLS,
+    make_db,
+    row,
+)
 from tests.install.support import fixtures
 from yakiire.install.registry import InstallRegistry
 
@@ -177,3 +186,45 @@ def test_registry_a_datetime_in_another_zone_is_converted_to_utc() -> None:
 def test_registry_a_malformed_skill_key_is_refused(key: Any) -> None:
     with pytest.raises(ValueError, match="skill_key"):
         InstallRegistry(make_db().conn).hash_at(key, at("2026-11-05T00:00:00Z"))
+
+
+# --- removal rows as the real writer produces them: they carry the source hash ------------------
+
+
+def test_registry_a_removal_written_by_the_event_writer_gives_none() -> None:
+    db = make_db()
+    item = row()
+    db.events.item_installed(item, actor="user", attrs={"op": "install"})
+    db.clock.ms += 1000
+    db.events.item_removed(item, actor="user", attrs={"op": "remove"})
+    (removal_sha,) = db.conn.execute(
+        "SELECT source_sha256 FROM ins_event WHERE kind = 'item_removed'"
+    ).fetchone()
+    assert removal_sha == A64  # the real removal row names the hash it removed
+    registry = InstallRegistry(db.conn)
+    assert registry.hash_at("slugify", at("2026-11-10T00:00:00.500Z")) == A64
+    assert registry.hash_at("slugify", at("2026-11-10T00:00:01Z")) is None
+    assert registry.hash_at("slugify", at("2026-11-11T00:00:00Z")) is None
+
+
+def test_registry_a_reinstall_after_a_writer_removal_gives_the_new_hash() -> None:
+    db = make_db()
+    db.events.item_installed(row(), actor="user")
+    db.clock.ms += 1000
+    db.events.item_removed(row(), actor="user")
+    db.clock.ms += 1000
+    db.events.item_installed(row(source_sha256=B64), actor="user")
+    registry = InstallRegistry(db.conn)
+    assert registry.hash_at("slugify", at("2026-11-10T00:00:01.500Z")) is None
+    assert registry.hash_at("slugify", at("2026-11-10T00:00:02Z")) == B64
+
+
+def test_registry_a_native_plugin_removal_written_by_the_writer_gives_none_per_skill() -> None:
+    db = make_db()
+    plugin = BASIC_ROWS[4]
+    db.events.native_skills_installed(plugin, NATIVE_SKILLS, actor="user")
+    db.clock.ms += 1000
+    db.events.native_skills_removed(plugin, NATIVE_SKILLS, actor="user")
+    registry = InstallRegistry(db.conn)
+    assert registry.hash_at("core-pr:pr-review", at("2026-11-10T00:00:00.500Z")) == N64
+    assert registry.hash_at("core-pr:pr-review", at("2026-11-10T00:00:02Z")) is None

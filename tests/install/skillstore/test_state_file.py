@@ -415,3 +415,45 @@ def test_state_file_written_by_the_module_is_read_by_the_real_hook(tmp_path: Pat
     (envelope,) = run_hook(home, "slugify")
     assert envelope["skill_sha256"] == A64 and envelope["skill_sha256"] != E64
     assert SCOPE.name not in json.dumps(envelope)
+
+
+# --- fix round: the owner rule of yakiire's own directories (LENS-4) ---------------------------
+
+
+class EuidSequence:
+    """`os.geteuid`: the real id for `genuine` calls, a stranger's id after that."""
+
+    def __init__(self, genuine: int) -> None:
+        self.real = os.geteuid()
+        self.genuine = genuine
+        self.calls = 0
+
+    def __call__(self) -> int:
+        self.calls += 1
+        return self.real if self.calls <= self.genuine else self.real + 1
+
+
+@pytest.mark.parametrize("genuine", [0, 1])
+def test_state_files_refuse_a_home_or_state_directory_owned_by_someone_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, genuine: int
+) -> None:
+    files = StateFiles(tmp_path / "yh")
+    sequence = EuidSequence(genuine)
+    with monkeypatch.context() as patch, pytest.raises(InstallError) as caught:
+        patch.setattr(os, "geteuid", sequence)
+        write_basic(files)
+    assert caught.value.code == "E_PATH_ESCAPE" and sequence.calls == genuine + 1
+    assert not files.installed_skills_path.exists()
+    assert not files.install_state_path.exists() and not files.sync_status_path.exists()
+
+
+def test_state_directory_check_refuses_an_existing_directory_of_another_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = tmp_path / "d"
+    existing.mkdir(mode=0o700)
+    state_file.ensure_private_directory(existing)  # the same directory is fine for its owner
+    with monkeypatch.context() as patch, pytest.raises(InstallError) as caught:
+        patch.setattr(os, "geteuid", EuidSequence(0))
+        state_file.ensure_private_directory(existing)
+    assert caught.value.code == "E_PATH_ESCAPE"

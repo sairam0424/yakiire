@@ -308,3 +308,47 @@ def test_store_timestamps_use_the_millisecond_utc_format() -> None:
     made = stored(db)
     assert made.installed_at == made.updated_at == STAMP
     assert replace(made, id="").updated_at.endswith(".000Z")
+
+
+# --- fix round: pins found missing by the independent mutation sweep --------------------------
+
+
+def test_store_standalone_swap_commits_on_its_own(tmp_path: Path) -> None:
+    path = tmp_path / "yakiire.db"
+    db = make_db(path)
+    shared_rows(db)
+    db.conn.commit()
+    assert db.store.swap_installed_sha(SHARED, C64) == 3
+    assert not db.conn.in_transaction
+    other = sqlite3.connect(path)
+    try:
+        found = {r[0] for r in other.execute("SELECT installed_sha256 FROM ins_install")}
+    finally:
+        other.close()
+    assert found == {C64}
+
+
+def test_store_a_failed_sync_run_moves_last_attempt_but_not_last_ok() -> None:
+    db = make_db()
+    db.store.upsert_marketplace("acme", "https://x/acme.git")
+    failed = db.store.add_sync_run("acme", trigger="schedule", status="failed", error_code="E_X")
+    (found,) = db.store.marketplaces()
+    assert found.last_ok_at is None and found.last_attempt_at == failed.started_at
+    db.clock.ms += 1000
+    good = db.store.add_sync_run("acme", trigger="schedule", status="ok")
+    db.clock.ms += 1000
+    later = db.store.add_sync_run("acme", trigger="schedule", status="failed", error_code="E_X")
+    (found,) = db.store.marketplaces()
+    assert found.last_ok_at == good.started_at
+    assert found.last_attempt_at == later.started_at != good.started_at
+
+
+def test_store_upsert_without_a_sha_keeps_the_current_sha() -> None:
+    db = make_db()
+    db.store.upsert_marketplace("acme", "https://x/acme.git", current_sha="b" * 40)
+    again = db.store.upsert_marketplace("acme", "https://y/acme.git")
+    assert again.current_sha == "b" * 40 and again.url == "https://y/acme.git"
+    assert (
+        db.store.upsert_marketplace("acme", "https://y/acme.git", current_sha="c" * 40).current_sha
+        == "c" * 40
+    )

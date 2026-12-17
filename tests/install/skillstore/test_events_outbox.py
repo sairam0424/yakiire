@@ -6,6 +6,7 @@ import json
 import os
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from yakiire.core.clock import format_utc_ms
 from yakiire.core.ids import is_ulid
 from yakiire.install import state_file
 from yakiire.install.events import ACTORS, EVENT_KINDS, EventWriter
+from yakiire.install.registry import InstallRegistry
 from yakiire.install.seam import OpResult, PlannedOp
 from yakiire.install.state_file import StateFiles
 from yakiire.install.store import InstallRecorder
@@ -554,3 +556,191 @@ def test_recorder_state_files_follow_the_committed_rows_only(tmp_path: Path) -> 
     db, rec, files = recorder(tmp_path)
     rec.record(planned("install"), done("install"), [row(installed_sha256=D64)], actor="user")
     assert set(skills_file(files)) == {"slugify"}
+
+
+# --- fix round: pins found missing by the independent mutation sweep --------------------------
+
+KEY_SPELLINGS = [
+    "Token",
+    "TOKEN",
+    "ToKeN",
+    "USER_REF",
+    "User_Ref",
+    "Authorization",
+    "AUTHORIZATION",
+    "Password",
+    "PASSWORD",
+    "Arguments",
+    "ARGS",
+    "Result",
+    "RESULTS",
+    "Secret",
+]
+
+
+def nested_arm(key: str, depth: int, value: object) -> dict[str, object]:
+    """An arm with `key` at mapping depth `depth` (0 is the arm itself)."""
+    arm: dict[str, object] = {key: value}
+    for _ in range(depth):
+        arm = {"inner": arm}
+    return arm
+
+
+def sync_with_arms(db: Any, arms: Any) -> str:
+    return str(
+        db.events.sync_completed(
+            marketplace="acme",
+            from_sha=None,
+            to_sha=None,
+            items_updated=0,
+            status="ok",
+            actor="sync",
+            arms=arms,
+        )
+    )
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2, 3])
+@pytest.mark.parametrize("key", KEY_SPELLINGS)
+def test_events_sync_arms_refuse_a_forbidden_key_in_any_letter_case_at_any_depth(
+    key: Any, depth: Any
+) -> None:
+    db = make_db()
+    with pytest.raises(ValueError, match="is not allowed"):
+        sync_with_arms(db, [nested_arm(key, depth, SECRETS[0])])
+    assert event_rows(db.conn) == []
+
+
+@pytest.mark.parametrize("key", ["Token", "USER_REF", "Authorization", "Password"])
+def test_events_sync_arms_refuse_a_forbidden_key_inside_a_list_in_any_letter_case(
+    key: Any,
+) -> None:
+    db = make_db()
+    with pytest.raises(ValueError, match="is not allowed"):
+        sync_with_arms(db, [{"inner": [{key: SECRETS[1]}]}])
+    assert event_rows(db.conn) == []
+
+
+def test_events_sync_arms_keep_harmless_keys_in_any_letter_case() -> None:
+    db = make_db()
+    sync_with_arms(db, [{"Experiment": "e", "VARIANT": "B", "inner": {"Weight": 3}}])
+    (found,) = event_rows(db.conn)
+    assert json.loads(found["attrs_json"])["arms"] == [
+        {"Experiment": "e", "VARIANT": "B", "inner": {"Weight": 3}}
+    ]
+
+
+def test_events_privacy_canary_holds_for_secret_keys_in_mixed_case() -> None:
+    db = make_db()
+    for build in CASES.values():
+        build(db.events)
+    for key in KEY_SPELLINGS:
+        for depth in (0, 3):
+            with pytest.raises(ValueError, match="is not allowed"):
+                sync_with_arms(db, [nested_arm(key, depth, SECRETS[1])])
+    db.conn.commit()
+    dump = json.dumps(event_rows(db.conn))
+    assert not [s for s in SECRETS if s in dump]
+
+
+def written_ts(db: Any) -> list[str]:
+    """The `ts` column in WRITE order (rowid), so a ts that goes backwards cannot hide."""
+    return [r[0] for r in db.conn.execute("SELECT ts FROM ins_event ORDER BY rowid")]
+
+
+def test_events_ts_never_decreases_in_write_order_when_the_clock_steps_back() -> None:
+    db = make_db()
+    previous = 0
+    expected = []
+    for step_ms in (0, 10_000, -5_000, -20_000, 3, -1, 40_000, -39_999, 0):
+        db.clock.ms = NOW_MS + step_ms
+        db.events.item_installed(row(), actor="user")
+        previous = max(previous, NOW_MS + step_ms)
+        expected.append(format_utc_ms(previous))
+    found = written_ts(db)
+    assert found == expected
+    assert found == sorted(found) and len(set(found)) >= 3  # the clock really did move
+
+
+def test_events_ts_after_a_five_second_step_back_stays_at_the_newest_earlier_event() -> None:
+    db = make_db()
+    db.events.item_installed(row(), actor="user")
+    db.clock.ms = NOW_MS + 10_000
+    db.events.item_removed(row(), actor="user")
+    db.clock.ms = NOW_MS - 5_000
+    db.events.item_installed(row(), actor="user")
+    assert written_ts(db) == [format_utc_ms(NOW_MS)] + [format_utc_ms(NOW_MS + 10_000)] * 2
+
+
+def test_events_ts_floor_is_the_newest_stored_ts_whatever_order_the_rows_were_written_in() -> None:
+    db = make_db()
+    for ident, stamp in (("Z", "2030-01-01T00:00:00.000Z"), ("Y", "2020-01-01T00:00:00.000Z")):
+        db.conn.execute(
+            "INSERT INTO ins_event (id, ts, kind, actor) VALUES (?, ?, 'mcp_call', 'user')",
+            (ident, stamp),
+        )
+    made = EventWriter(db.conn, TickClock(NOW_MS)).item_installed(row(), actor="user")
+    (stamped,) = db.conn.execute("SELECT ts FROM ins_event WHERE id = ?", (made,)).fetchone()
+    assert stamped == "2030-01-01T00:00:00.000Z"
+
+
+def test_recorder_removal_makes_hash_at_none_after_the_removal_and_not_before(
+    tmp_path: Path,
+) -> None:
+    db, rec, _ = recorder(tmp_path)
+    rec.record(planned("install"), done("install"), [row()], actor="user")
+    db.clock.ms += 1000
+    rec.record(planned("remove"), done("remove"), [row()], actor="user")
+    registry = InstallRegistry(db.conn)
+    assert registry.hash_at("slugify", datetime(2026, 11, 10, 0, 0, 0, 500_000, tzinfo=UTC)) == A64
+    assert registry.hash_at("slugify", datetime(2026, 11, 10, 0, 0, 2, tzinfo=UTC)) is None
+
+
+def test_recorder_a_symlinked_state_directory_is_a_failed_refresh_not_an_error(
+    tmp_path: Path,
+) -> None:
+    db, rec, _ = recorder(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    home = tmp_path / "yh"
+    home.mkdir(mode=0o700)
+    (home / "state").symlink_to(outside)
+    outcome = rec.record(planned("install"), done("install"), [row()], actor="user")
+    assert outcome.changed and outcome.state_refreshed is False
+    assert len(db.store.installs()) == 1 and len(event_rows(db.conn)) == 1
+    assert not db.conn.in_transaction and list(outside.iterdir()) == []
+    healing = rec.record(planned("noop"), done("noop"), [row()], actor="user")
+    assert healing.state_refreshed is False and list(outside.iterdir()) == []
+
+
+def test_recorder_removing_an_already_removed_item_writes_no_second_event(tmp_path: Path) -> None:
+    db, rec, _ = recorder(tmp_path)
+    rec.record(planned("install"), done("install"), [row()], actor="user")
+    first = rec.record(planned("remove"), done("remove"), [row()], actor="user")
+    again = rec.record(planned("remove"), done("remove"), [row()], actor="user")
+    assert first.changed and not again.changed
+    assert again.event_ids == () and again.rows == () and again.state_refreshed is None
+    assert [r["kind"] for r in event_rows(db.conn)] == ["item_installed", "item_removed"]
+
+
+def test_recorder_sync_status_file_keeps_last_ok_through_a_failed_run_and_keeps_the_sha(
+    tmp_path: Path,
+) -> None:
+    db, rec, files = recorder(tmp_path)
+    db.store.upsert_marketplace("acme", "https://x/acme.git", current_sha="b" * 40)
+    db.store.add_sync_run("acme", trigger="schedule", status="ok", to_sha="b" * 40)
+    ok_stamp = format_utc_ms(db.clock.ms)
+    db.clock.ms += 5000
+    db.store.add_sync_run("acme", trigger="schedule", status="failed", error_code="E_X")
+    db.store.upsert_marketplace("acme", "https://x/acme.git")  # no sha: keeps the known one
+    db.conn.commit()
+    assert rec.refresh_state() is True
+    found = json.loads(files.sync_status_path.read_text())["marketplaces"]
+    assert found == {
+        "acme": {
+            "current_sha": "b" * 40,
+            "interval": None,
+            "last_ok_at": ok_stamp,
+            "last_status": "failed",
+        }
+    }

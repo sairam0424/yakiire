@@ -290,3 +290,99 @@ def test_observe_works_with_the_real_hasher_on_a_tree_with_a_nested_directory(
     (dest / "refs" / "a.md").write_text("a")
     assert only(observe([recorded(dest)], FolderHasher())).state == "intact"
     assert SCOPE.name == "scope"
+
+
+# --- fix round: what the PLANNER sees of a hostile or unreadable dest (LENS-1) -----------------
+
+
+def scenario_symlink_dest(base: Path) -> tuple[Any, Any]:
+    clean = make_skill(base / "elsewhere")
+    link = base / "slugify"
+    link.symlink_to(clean)
+    return row(target_path=link, installed_sha256=folder_hash(clean)), FolderHasher()
+
+
+def scenario_fifo_dest(base: Path) -> tuple[Any, Any]:
+    dest = base / "slugify"
+    os.mkfifo(dest)
+    return row(target_path=dest), FolderHasher()
+
+
+def scenario_file_dest(base: Path) -> tuple[Any, Any]:
+    dest = base / "slugify"
+    dest.write_text("x")
+    return row(target_path=dest), FolderHasher()
+
+
+def scenario_symlink_in_tree(base: Path) -> tuple[Any, Any]:
+    dest = make_skill(base)
+    item = recorded(dest)
+    (dest / "link").symlink_to(dest / "SKILL.md")
+    return item, FolderHasher()
+
+
+def scenario_fifo_in_tree(base: Path) -> tuple[Any, Any]:
+    dest = make_skill(base)
+    item = recorded(dest)
+    os.mkfifo(dest / "pipe")
+    return item, FolderHasher()
+
+
+def scenario_dir_where_a_link_belongs(base: Path) -> tuple[Any, Any]:
+    dest = base / "slugify"
+    dest.mkdir()
+    return row(agent="claude-code", mode="symlink", target_path=dest), FolderHasher()
+
+
+def scenario_refused_hash(base: Path) -> tuple[Any, Any]:
+    dest = make_skill(base)
+    error = HashRefused(next(iter(HashRefusalReason)), SECRET_TEXT)
+    return recorded(dest), RefusingHasher(error)
+
+
+def scenario_os_error(base: Path) -> tuple[Any, Any]:
+    dest = make_skill(base)
+    return recorded(dest), RefusingHasher(PermissionError(13, SECRET_TEXT))
+
+
+def scenario_lstat_fails(base: Path) -> tuple[Any, Any]:
+    plain = base / "plain"
+    plain.write_text("x")
+    return row(target_path=plain / "slugify"), FolderHasher()
+
+
+DRIFT_SCENARIOS: dict[str, Any] = {
+    "symlink-dest": (scenario_symlink_dest, "hostile"),
+    "fifo-dest": (scenario_fifo_dest, "hostile"),
+    "file-dest": (scenario_file_dest, "hostile"),
+    "symlink-in-tree": (scenario_symlink_in_tree, "hostile"),
+    "fifo-in-tree": (scenario_fifo_in_tree, "hostile"),
+    "dir-where-a-link-belongs": (scenario_dir_where_a_link_belongs, "hostile"),
+    "refused-hash": (scenario_refused_hash, "unreadable"),
+    "os-error": (scenario_os_error, "unreadable"),
+    "lstat-fails": (scenario_lstat_fails, "unreadable"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DRIFT_SCENARIOS))
+def test_observe_a_hostile_or_unreadable_dest_reaches_the_planner_as_drifted(
+    tmp_path: Path, name: Any
+) -> None:
+    build, expected = DRIFT_SCENARIOS[name]
+    item, hasher = build(tmp_path)
+    observation = observe([item], hasher)
+    assert only(observation).state == expected
+    (planned_row,) = observation.state.rows
+    assert planned_row.status == "drifted"
+    assert planned_row == replace(item, status="drifted")
+
+
+def test_observe_a_clean_link_row_reaches_the_planner_as_installed(tmp_path: Path) -> None:
+    clean = make_skill(tmp_path / "store")
+    link = tmp_path / "claude" / "slugify"
+    link.parent.mkdir()
+    link.symlink_to(clean)
+    item = row(agent="claude-code", mode="symlink", target_path=link, status="drifted")
+    observation = observe([item], SpyHasher())
+    assert only(observation).state == "linked"
+    assert observation.state.rows[0].status == "installed"

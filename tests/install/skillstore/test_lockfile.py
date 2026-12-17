@@ -5,6 +5,7 @@ import json
 import os
 import random
 import stat
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -378,3 +379,114 @@ def test_lock_from_installs_is_independent_of_the_row_order() -> None:
 def test_lock_from_installs_row_with_a_foreign_marketplace_keeps_its_own_entry() -> None:
     lock = built([row(marketplace="other")])
     assert lock.entries[0].marketplace == "other"
+
+
+# --- fix round: pins found missing by the independent mutation sweep --------------------------
+
+
+def test_lock_parent_directory_owned_by_someone_else_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / ".yakiire"
+    parent.mkdir(mode=0o700)
+    stranger = os.geteuid() + 1
+    with monkeypatch.context() as patch, pytest.raises(InstallError) as caught:
+        patch.setattr(os, "geteuid", lambda: stranger)
+        write_lock(parent / "lock.json", sample_lock())
+    assert caught.value.code == "E_PATH_ESCAPE"
+    assert not (parent / "lock.json").exists()
+
+
+OLD_STAMP = "2026-11-10T00:00:00.000Z"
+NEW_STAMP = "2026-11-11T00:00:00.000Z"
+LINK_DEST = SCOPE / ".claude" / "skills" / "slugify"
+
+
+def disagreeing_skill_rows() -> tuple[Any, Any]:
+    old = row(id="ID1", version="1.0.0", source_sha256=A64, updated_at=OLD_STAMP)
+    new = row(
+        id="ID2",
+        agent="claude-code",
+        mode="symlink",
+        target_path=LINK_DEST,
+        version="2.0.0",
+        source_sha256=B64,
+        updated_at=NEW_STAMP,
+    )
+    return old, new
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_lock_from_installs_the_newest_skill_row_decides_version_and_source_hash(
+    newest_first: bool,
+) -> None:
+    old, new = disagreeing_skill_rows()
+    entry = built([new, old] if newest_first else [old, new]).entries[0]
+    assert (entry.version, entry.source_sha256) == ("2.0.0", B64)
+
+
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_lock_from_installs_the_newest_flattened_plugin_row_decides_the_version(
+    newest_first: bool,
+) -> None:
+    common = {"kind": "plugin", "plugin": "acme-tools"}
+    old = row(
+        id="ID1",
+        skill="a",
+        target_path=SCOPE / "a",
+        version="1.0.0",
+        updated_at=OLD_STAMP,
+        **common,
+    )
+    new = row(
+        id="ID2",
+        skill="b",
+        target_path=SCOPE / "b",
+        version="2.0.0",
+        updated_at=NEW_STAMP,
+        **common,
+    )
+    entry = built([new, old] if newest_first else [old, new]).entries[0]
+    assert (entry.name, entry.version, entry.skills) == ("acme-tools", "2.0.0", ("a", "b"))
+
+
+@pytest.mark.parametrize("larger_id_first", [False, True])
+def test_lock_from_installs_equal_updated_at_is_broken_by_the_larger_row_id(
+    larger_id_first: bool,
+) -> None:
+    old, new = disagreeing_skill_rows()
+    tied = [replace(old, updated_at=NEW_STAMP), new]
+    entry = built(list(reversed(tied)) if larger_id_first else tied).entries[0]
+    assert (entry.version, entry.source_sha256) == ("2.0.0", B64)
+
+
+MISSING_KEYS = [
+    ("generatedAt",),
+    ("marketplaces",),
+    ("entries",),
+    ("marketplaces", "acme", "url"),
+    ("marketplaces", "acme", "sha"),
+    ("entries", 0, "kind"),
+    ("entries", 0, "name"),
+    ("entries", 0, "marketplace"),
+    ("entries", 0, "version"),
+    ("entries", 0, "sourceSha256"),
+    ("entries", 0, "agents"),
+    ("entries", 0, "skills"),
+]
+
+
+@pytest.mark.parametrize("path", MISSING_KEYS, ids=lambda p: "/".join(str(x) for x in p))
+def test_lock_a_document_that_omits_a_required_key_is_refused_with_the_typed_error(
+    path: Any,
+) -> None:
+    document: Any = copy.deepcopy(SAMPLE)
+    target: Any = document
+    for part in path[:-1]:
+        target = target[part]
+    del target[path[-1]]
+    with pytest.raises(InstallError) as caught:
+        lock_from_bytes(json.dumps(document).encode())
+    assert (
+        caught.value.code == "E_CONFIG_PARSE" and caught.value.details["reason"] == "invalid_lock"
+    )
