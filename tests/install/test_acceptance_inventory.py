@@ -283,10 +283,11 @@ def test_the_owned_parts_cover_at_s03_01_to_34_exactly_once() -> None:
 SEAM_PARTS: Final = frozenset({"01", "02", "03", "04"})
 STEP_6_PARTS: Final = frozenset({"14/refusals", "16"})
 STEP_9_PARTS: Final = frozenset({"33"})
-LANDED_PARTS: Final = SEAM_PARTS | STEP_6_PARTS | STEP_9_PARTS
+STEP_11_PARTS: Final = frozenset({"21"})
+LANDED_PARTS: Final = SEAM_PARTS | STEP_6_PARTS | STEP_9_PARTS | STEP_11_PARTS
 """The parts whose step has landed: the seam, from fine step 6 (skill store A) 14/refusals and 16,
-and from fine step 9 (skill store D) 33. A lane that lands a step adds its parts here in the same
-commit, so the set stays exact."""
+from fine step 9 (skill store D) 33, and from fine step 11 (adapters) 21. A lane that lands a
+step adds its parts here in the same commit, so the set stays exact."""
 BUILD_RISK_PARTS: Final = frozenset(
     {"14/BAN-10", "19/in-memory-server", "20/real-socket", "26/wire-header"}
 )
@@ -339,9 +340,15 @@ def test_the_swap_seam_item_k_s03_11_belongs_to_step_7() -> None:
     assert write.K_OWNED["K-S03-11"] == 7
 
 
-def test_at_the_seam_every_k_test_is_still_pending() -> None:
-    assert frozenset(write.K_OWNED) == write.K_PENDING
-    assert not [t for t in scan_tests() if K_TEST_RE.match(t.name)]
+K_LANDED_ITEMS: Final = frozenset({"K-S03-1", "K-S03-2"})
+"""The K items whose test has landed: the two free real-claude probes of fine step 11."""
+
+
+def test_only_the_landed_k_items_are_not_pending_and_only_they_have_tests() -> None:
+    assert frozenset(write.K_OWNED) - write.K_PENDING == K_LANDED_ITEMS
+    named = {t.name for t in scan_tests() if K_TEST_RE.match(t.name)}
+    assert named
+    assert all(name.startswith(("test_k_s03_01_", "test_k_s03_02_")) for name in named)
 
 
 # --- the checker on small worlds (so a blind checker cannot pass) ------------------------------
