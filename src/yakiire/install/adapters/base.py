@@ -111,3 +111,43 @@ def isolate_env_for(agent: AgentId, tmp: Path) -> dict[str, str]:
         "gemini": {"GEMINI_CLI_HOME": tmp / ".gemini-home"},
     }
     return {"HOME": str(tmp), **{name: str(path) for name, path in own[agent].items()}}
+
+
+# --- the gateway entry that every adapter's MCP command or snippet is built from ----------
+
+GATEWAY_VAR: Final = "YAKIIRE_GATEWAY_TOKEN"
+MAX_GATEWAY_URL_CHARS: Final = 2048
+ENV_NAME_RE: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+_HOST: Final = r"[^\x00-\x20\x7f/@?#\\]+"
+_PATH: Final = r"(?:/[^\x00-\x20\x7f?#\\]*)?"
+GATEWAY_URL_RE: Final = re.compile(rf"https?://{_HOST}{_PATH}")
+
+
+def vet_gateway_url(url: str) -> str:
+    """A plain `http(s)://host[:port][/path]` URL: no credentials, query or fragment, so no
+    secret can ride along in an argv or a printed snippet. The refusal never echoes the URL."""
+    if (
+        not isinstance(url, str)
+        or len(url) > MAX_GATEWAY_URL_CHARS
+        or GATEWAY_URL_RE.fullmatch(url) is None
+    ):
+        raise install_error(
+            "E_URL_SCHEME",
+            "the gateway URL must be a plain http or https address without credentials, "
+            "query or fragment",
+            {"reason": "bad_gateway_url"},
+        )
+    return url
+
+
+def vet_token_env(name: str | None) -> str:
+    """The NAME of the environment variable that holds the gateway credential (the default when
+    None). Only a name is accepted, so a value pasted here by mistake is refused, never echoed."""
+    chosen = GATEWAY_VAR if name is None else name
+    if not isinstance(chosen, str) or ENV_NAME_RE.fullmatch(chosen) is None:
+        raise install_error(
+            "E_GATEWAY_BAD_ARGS",
+            "the credential variable must be an upper-case environment variable name",
+            {"reason": "bad_env_name"},
+        )
+    return chosen

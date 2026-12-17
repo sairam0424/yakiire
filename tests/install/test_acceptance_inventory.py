@@ -284,10 +284,12 @@ SEAM_PARTS: Final = frozenset({"01", "02", "03", "04"})
 STEP_6_PARTS: Final = frozenset({"14/refusals", "16"})
 STEP_9_PARTS: Final = frozenset({"33"})
 STEP_11_PARTS: Final = frozenset({"21"})
-LANDED_PARTS: Final = SEAM_PARTS | STEP_6_PARTS | STEP_9_PARTS | STEP_11_PARTS
+STEP_12_PARTS: Final = frozenset({"22"})
+LANDED_PARTS: Final = SEAM_PARTS | STEP_6_PARTS | STEP_9_PARTS | STEP_11_PARTS | STEP_12_PARTS
 """The parts whose step has landed: the seam, from fine step 6 (skill store A) 14/refusals and 16,
-from fine step 9 (skill store D) 33, and from fine step 11 (adapters) 21. A lane that lands a
-step adds its parts here in the same commit, so the set stays exact."""
+from fine step 9 (skill store D) 33, from fine step 11 (adapters) 21, and from fine step 12
+(Codex and OpenCode adapters) 22. A lane that lands a step adds its parts here in the same
+commit, so the set stays exact."""
 BUILD_RISK_PARTS: Final = frozenset(
     {"14/BAN-10", "19/in-memory-server", "20/real-socket", "26/wire-header"}
 )
