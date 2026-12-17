@@ -3,7 +3,7 @@ keys. Every name and source is checked by pattern before any path or argv is bui
 
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -24,7 +24,15 @@ from tests.install.support.pure_catalog import (
 from tests.install.support.pure_layers import expect_error
 from tests.install.support.skills import write_tree
 from tests.support.paths import SRC
-from yakiire.install.catalog import MAX_ENTRY_BYTES, MAX_PLUGINS, load_catalog, validate_release
+from yakiire.install.catalog import (
+    MAX_DEPENDENCIES,
+    MAX_ENTRY_BYTES,
+    MAX_NAME_CHARS,
+    MAX_PLUGINS,
+    load_catalog,
+    validate_release,
+)
+from yakiire.install.catalog_model import PluginDependency
 from yakiire.install.errors import InstallError
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
@@ -323,3 +331,109 @@ def test_catalog_the_accept_command_flag_appears_nowhere(world: TempWorld) -> No
     ]
     assert hits == []
     assert json.loads("[]") == []
+
+
+# --- dependencies: an untrusted catalog names them, so each name is vetted like a plugin name ---
+
+BAD_DEPENDENCY_NAMES: Final = [*BAD_NAMES, "Bad Name", "a\x1b[31mb"]
+NOT_A_DEPENDENCY_LIST: Final = [
+    "evil", "", {"a": 1}, {}, 5, 0, 1.5, True, False, [["tracing"]], [[]],
+]  # fmt: skip
+NOT_A_DEPENDENCY: Final = [42, None, True, 1.5, ["tracing"], []]
+DEPENDENCY_FORMS: Final[dict[str, Callable[[str], object]]] = {
+    "string-name": lambda text: text,
+    "string-marketplace": lambda text: f"ok@{text}",
+    "object-name": lambda text: {"name": text},
+    "object-marketplace": lambda text: {"name": "ok", "marketplace": text},
+}  # (where a hostile text is put in an entry of `dependencies`)
+
+
+def with_dependencies(world: TempWorld, dependencies: object) -> Path:
+    return release_with(world, {**entry("p"), "dependencies": dependencies})
+
+
+@pytest.mark.parametrize("bad", BAD_DEPENDENCY_NAMES)
+@pytest.mark.parametrize("form", list(DEPENDENCY_FORMS))
+def test_catalog_hostile_dependency_names_are_refused_in_every_form(
+    world: TempWorld, form: str, bad: str
+) -> None:
+    error = refused(with_dependencies(world, [DEPENDENCY_FORMS[form](bad)]))
+    assert error.details["field"] == "plugin 'p' dependency"
+
+
+@pytest.mark.parametrize("bad", [bad for bad in NOT_TEXT if bad is not None])
+def test_catalog_hostile_dependency_names_that_are_not_text_are_refused(
+    world: TempWorld, bad: object
+) -> None:
+    refused(with_dependencies(world, [{"name": bad}]))
+    refused(with_dependencies(world, [{"name": "ok", "marketplace": bad}]))
+
+
+def test_catalog_a_dependency_object_without_a_name_is_refused(world: TempWorld) -> None:
+    refused(with_dependencies(world, [{}]))
+    refused(with_dependencies(world, [{"name": None}]))
+    refused(with_dependencies(world, [{"marketplace": "acme"}]))
+
+
+@pytest.mark.parametrize("form", list(DEPENDENCY_FORMS))
+def test_catalog_hostile_dependency_errors_never_echo_control_characters(
+    world: TempWorld, form: str
+) -> None:
+    error = refused(with_dependencies(world, [DEPENDENCY_FORMS[form]("a\x1b[31mb")]))
+    assert all("\x1b" not in text for text in [str(error), *every_string(error.details)])
+
+
+@pytest.mark.parametrize("bad", NOT_A_DEPENDENCY)
+def test_catalog_a_dependency_that_is_neither_a_name_nor_an_object_is_refused(
+    world: TempWorld, bad: object
+) -> None:
+    error = refused(with_dependencies(world, ["fine", bad]))
+    assert error.details["plugin"] == "p"
+
+
+@pytest.mark.parametrize("bad", NOT_A_DEPENDENCY_LIST)
+def test_catalog_dependencies_that_are_not_a_list_are_refused(
+    world: TempWorld, bad: object
+) -> None:
+    error = refused(with_dependencies(world, bad))
+    assert error.details["plugin"] == "p"
+
+
+@pytest.mark.parametrize("given", [None, []])
+def test_catalog_no_dependencies_or_an_empty_list_is_no_dependency(
+    world: TempWorld, given: object
+) -> None:
+    assert load_catalog(with_dependencies(world, given)).plugins[0].dependencies == ()
+    root = release_with(world, entry("p"), name="p")
+    assert load_catalog(root).plugins[0].dependencies == ()
+
+
+def test_catalog_the_dependency_cap_is_exact(world: TempWorld) -> None:
+    names = [f"d{i}" for i in range(MAX_DEPENDENCIES + 1)]
+    kept = load_catalog(with_dependencies(world, names[:MAX_DEPENDENCIES])).plugins[0]
+    assert [dep.name for dep in kept.dependencies] == names[:MAX_DEPENDENCIES]
+    error = refused(with_dependencies(world, names))
+    assert error.details["plugin"] == "p"
+
+
+def test_catalog_dependencies_in_every_good_form_are_read_as_written(world: TempWorld) -> None:
+    longest = "d" * MAX_NAME_CHARS
+    given = [
+        "tracing",
+        "tracing@acme",
+        longest,
+        f"ok@{longest}",
+        {"name": "tracing"},
+        {"name": "tracing", "marketplace": "acme", "version": "^1.2"},
+        {"name": longest, "marketplace": longest},
+    ]
+    read = load_catalog(with_dependencies(world, given)).plugins[0].dependencies
+    assert read == (
+        PluginDependency("tracing"),
+        PluginDependency("tracing", "acme"),
+        PluginDependency(longest),
+        PluginDependency("ok", longest),
+        PluginDependency("tracing"),
+        PluginDependency("tracing", "acme", "^1.2"),
+        PluginDependency(longest, longest),
+    )

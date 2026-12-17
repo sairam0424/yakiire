@@ -181,6 +181,22 @@ def test_degrade_portable_files_are_not_gaps(path: str) -> None:
     assert degrade_components("codex", "p", (path,)) == ()
 
 
+@pytest.mark.parametrize("agent", NON_CLAUDE)
+@pytest.mark.parametrize("path", ["/hooks/hooks.json", "//bin/tool", "/.lsp.json", "hooks/"])
+def test_degrade_a_component_path_with_slashes_around_its_root_is_still_a_gap(
+    agent: AgentId, path: str
+) -> None:
+    warnings = degrade_components(agent, "p", (path,))
+    assert [(w.code, w.agent, w.item, w.subject) for w in warnings] == [
+        ("W_COMPONENT_NOT_INSTALLED", agent, "p", path)
+    ]
+
+
+@pytest.mark.parametrize("path", ["/skills/x/SKILL.md", "/README.md", "//hooksy/a.json"])
+def test_degrade_a_portable_path_with_a_leading_slash_is_not_a_gap(path: str) -> None:
+    assert degrade_components("codex", "p", (path,)) == ()
+
+
 def with_slugify(
     market: Catalog,
     roots: Roots,
