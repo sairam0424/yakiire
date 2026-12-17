@@ -152,6 +152,50 @@ def test_an_update_refreshes_the_marketplace_then_updates_the_plugin(world: Temp
     ]
 
 
+def test_a_repair_adds_the_marketplace_and_installs_again_like_an_install(
+    world: TempWorld,
+) -> None:
+    adapter, runner = build(world)
+    (op,) = plan(adapter, world)
+    result = adapter.apply(replace(op, op="repair"))
+    assert result.ok
+    assert result.notes == ("installPath:/plugins/data-analyst/1.2.0",)
+    assert [call.argv for call in runner.calls] == [
+        (
+            "claude",
+            "plugin",
+            "marketplace",
+            "add",
+            str(current_of(world, "acme")),
+            "--scope",
+            "user",
+        ),
+        ("claude", "plugin", "install", "data-analyst@acme", "-s", "user"),
+        ("claude", "plugin", "list", "--json"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"id": "data-analyst@acme", "version": "1.2.0", "scope": "user", "enabled": True}],
+        [{"id": "data-analyst@acme", "installPath": "relative/path"}],
+        [{"id": "data-analyst@acme", "installPath": ""}],
+        [{"id": "data-analyst@acme", "installPath": 7}],
+        [{"id": "other@acme", "installPath": "/plugins/other/1.0.0"}],
+    ],
+)
+def test_a_listed_row_without_a_usable_install_path_is_reported_as_unlisted(
+    world: TempWorld, rows: list[dict[str, object]]
+) -> None:
+    listing = (LIST_ARGV, RunResult(stdout=json.dumps(rows)))
+    adapter, _ = build(world, (listing, *PLENTY[:-1]))
+    (op,) = plan(adapter, world)
+    result = adapter.apply(op)
+    assert result.ok
+    assert result.notes == ("unlisted",)
+
+
 @pytest.mark.parametrize("kind", ["noop", "skip"])
 def test_a_noop_or_skip_op_runs_nothing(world: TempWorld, kind: OpKind) -> None:
     adapter, runner = build(world)

@@ -4,7 +4,13 @@ step 12, where the opencode adapter exists; this file tests the shared code."""
 
 import pytest
 
-from tests.install.skillstore.agent_helpers import BIG_BODY, NEVER_BODY, write_stub
+from tests.install.skillstore.agent_helpers import (
+    BIG_BODY,
+    NEVER_BODY,
+    read_calls,
+    recording_stub,
+    write_stub,
+)
 from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
 from tests.install.support.stubs import Behaviour, StubSpec, install_stubs
@@ -68,6 +74,8 @@ def test_each_agent_version_line_is_read_by_its_own_regex(
         ("claude-code", "version 2.1.332"),
         ("codex", "0.167.1"),
         ("codex", "codex 0.167.1"),
+        ("codex", "x codex-cli 1.2.3"),
+        ("codex", " v codex-cli 1.2.3"),
         ("cursor", "2026.04.17"),
         ("cursor", "2026.04.17-ZZZ"),
         ("opencode", "1.14.33 (build)"),
@@ -79,6 +87,42 @@ def test_a_line_the_regex_does_not_match_is_found_and_runnable_without_a_version
     agent: AgentId, line: str
 ) -> None:
     assert parse_version(agent, line) is None
+
+
+@pytest.mark.parametrize(
+    ("agent", "output", "version"),
+    [
+        ("claude-code", "banner line\n2.1.332 (Claude Code)\n", None),
+        ("claude-code", "\n  \n2.1.332 (Claude Code)\nsecond line\n9.9.9\n", "2.1.332"),
+        ("claude-code", "2.1.332 (Claude Code)\n9.9.9\n", "2.1.332"),
+        ("codex", "codex-cli 0.167.1\ncodex-cli 9.9.9", "0.167.1"),
+        ("codex", "WARNING: stale config\ncodex-cli 0.167.1", None),
+        ("gemini", "0.30.0\n0.99.0\n", "0.30.0"),
+        ("claude-code", "", None),
+        ("claude-code", " \n\t\n", None),
+    ],
+)
+def test_only_the_first_non_blank_line_of_the_output_is_read(
+    agent: AgentId, output: str, version: str | None
+) -> None:
+    assert parse_version(agent, output) == version
+
+
+def test_the_detection_environment_reaches_the_command_the_runner_starts(
+    world: TempWorld,
+) -> None:
+    log = world.root / "calls.jsonl"
+    recording_stub(world, "claude", log)
+    runner = Runner(env={**world.env, "YK_RUNNER_ONLY": "1"}, cwd=world.home)
+    env = {**world.env, "YK_DETECTION_ONLY": "1"}
+    found = detect_agent("claude-code", env, runner)
+    assert found.found
+    (call,) = read_calls(log)
+    names = call["env"]
+    assert isinstance(names, list)
+    assert "YK_DETECTION_ONLY" in names
+    assert "YK_RUNNER_ONLY" not in names
+    assert call["argv"] == ["--version"]
 
 
 def test_a_version_the_regex_cannot_read_is_reported_as_unparsed(world: TempWorld) -> None:

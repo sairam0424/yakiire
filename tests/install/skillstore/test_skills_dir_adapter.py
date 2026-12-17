@@ -5,6 +5,7 @@ relative symlink under `.claude/skills` for Claude; a plugin is flattened into o
 for every agent but Claude (which installs it natively); the capability rows, the reload hints and
 the isolation environment come from the one table."""
 
+import json
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -16,7 +17,7 @@ from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
 from tests.install.support.runner import FakeRunner
 from yakiire.core.errors import ConfigError
-from yakiire.install.adapters.base import DirectoryApplier
+from yakiire.install.adapters.base import NATIVE_UPDATE_MESSAGE, DirectoryApplier
 from yakiire.install.adapters.claude import ClaudeAdapter
 from yakiire.install.adapters.skills_dir import SkillsDirAdapter
 from yakiire.install.capabilities import CAPABILITIES
@@ -28,6 +29,7 @@ from yakiire.install.seam import (
     CatalogItem,
     McpServerRecord,
     ModeRequest,
+    OpKind,
     OpResult,
     PlannedOp,
     PlanOptions,
@@ -171,6 +173,17 @@ def test_a_skill_name_that_is_not_a_plain_skill_name_is_refused(world: TempWorld
             plan(agent, world, catalog_plugin(skills=("ok", bad)), mode="skills-dir")
 
 
+@pytest.mark.parametrize("bad", ["Z" * 300, "-" + "z" * 64, "a" * 65])
+def test_the_skill_name_error_shows_at_most_the_first_forty_characters(
+    world: TempWorld, bad: str
+) -> None:
+    with pytest.raises(InstallError) as caught:
+        plan("codex", world, catalog_skill(name=bad))
+    assert repr(bad[:40]) in caught.value.message
+    assert bad not in caught.value.message
+    assert bad[:41] not in caught.value.message
+
+
 @pytest.mark.parametrize("agent", AGENT_IDS)
 def test_capabilities_are_the_rows_of_the_one_table(agent: AgentId) -> None:
     assert adapter_for(agent).capabilities() == CAPABILITIES[agent]
@@ -191,6 +204,26 @@ def test_a_claude_plugin_update_says_a_restart_is_required(world: TempWorld) -> 
     assert "restart" in hint.message.lower()
 
 
+@pytest.mark.parametrize("kind", ["update", "repair"])
+def test_a_native_update_or_repair_says_a_restart_is_required(
+    world: TempWorld, kind: OpKind
+) -> None:
+    (op,) = plan("claude-code", world, catalog_plugin())
+    hint = adapter_for("claude-code").reload_hint(replace(op, op=kind))
+    assert hint.message == NATIVE_UPDATE_MESSAGE
+
+
+def test_an_install_or_a_directory_update_does_not_get_the_native_restart_message(
+    world: TempWorld,
+) -> None:
+    (native,) = plan("claude-code", world, catalog_plugin())
+    (link,) = plan("claude-code", world, catalog_skill())
+    adapter = adapter_for("claude-code")
+    assert adapter.reload_hint(native).message != NATIVE_UPDATE_MESSAGE
+    assert adapter.reload_hint(replace(link, op="update")).message != NATIVE_UPDATE_MESSAGE
+    assert adapter.reload_hint(replace(link, op="repair")).message != NATIVE_UPDATE_MESSAGE
+
+
 ISOLATION = {
     "claude-code": {"CLAUDE_CONFIG_DIR", "HOME"},
     "codex": {"CODEX_HOME", "HOME"},
@@ -207,6 +240,49 @@ def test_isolate_env_points_every_variable_of_the_agent_into_the_given_folder(
     env = adapter_for(agent).isolate_env(tmp_path)
     assert set(env) == ISOLATION[agent]
     assert all(is_within(tmp_path, Path(value)) for value in env.values())
+
+
+def test_claude_config_dir_is_the_folder_the_claude_adapter_reads_installs_from(
+    tmp_path: Path,
+) -> None:
+    env = adapter_for("claude-code").isolate_env(tmp_path)
+    assert env == {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
+    plugins = Path(env["CLAUDE_CONFIG_DIR"]) / "plugins"
+    plugins.mkdir(parents=True)
+    registry = {
+        "version": 2,
+        "plugins": {
+            "probe@mk": [{"scope": "user", "installPath": "/cache/probe/1", "version": "1"}]
+        },
+    }
+    (plugins / "installed_plugins.json").write_text(json.dumps(registry))
+    items = adapter_for("claude-code").list_installed(Roots(Path(env["HOME"])))
+    assert [(item.kind, item.name) for item in items] == [("plugin", "probe")]
+
+
+@pytest.mark.parametrize("blocker", ["file", "link-to-file"])
+def test_a_file_in_place_of_a_skills_folder_lists_nothing(world: TempWorld, blocker: str) -> None:
+    agents = world.home / ".agents"
+    agents.mkdir()
+    if blocker == "file":
+        (agents / "skills").write_text("not a folder")
+    else:
+        target = world.root / "plain-file"
+        target.write_text("not a folder")
+        (agents / "skills").symlink_to(target)
+    assert adapter_for("codex").list_installed(Roots(world.home)) == ()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a folder whose mode is 000")
+def test_an_unreadable_skills_folder_lists_nothing(world: TempWorld) -> None:
+    folder = world.home / ".agents" / "skills"
+    (folder / "foo").mkdir(parents=True)
+    folder.chmod(0o000)
+    try:
+        assert adapter_for("codex").list_installed(Roots(world.home)) == ()
+    finally:
+        folder.chmod(0o700)
+    assert [item.name for item in adapter_for("codex").list_installed(Roots(world.home))] == ["foo"]
 
 
 def test_list_installed_reads_the_roots_each_agent_reads(world: TempWorld) -> None:

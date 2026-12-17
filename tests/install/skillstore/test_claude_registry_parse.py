@@ -75,6 +75,22 @@ def test_a_fifo_does_not_hang_the_parser(tmp_path: Path) -> None:
     assert parse_installed_plugins(fifo) == ()
 
 
+def test_a_fifo_with_a_live_writer_is_never_read_as_a_registry(tmp_path: Path) -> None:
+    fifo = tmp_path / "ip.json"
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            payload = json.dumps(GOOD).encode()
+            assert os.write(writer, payload) == len(payload)
+            assert parse_installed_plugins(fifo) == ()
+        finally:
+            os.close(writer)
+    finally:
+        os.close(reader)
+
+
 def test_a_huge_file_is_not_read(tmp_path: Path) -> None:
     big = tmp_path / "ip.json"
     padding = " " * (MAX_REGISTRY_BYTES + 1)
@@ -176,6 +192,18 @@ def test_plugin_list_json_is_read_by_id_and_builtin_rows_are_marked() -> None:
         "cc-plugin-b@builtin",
         "cc-plugin-c@builtin",
     ]
+
+
+@pytest.mark.parametrize("flag", [None, "yes", 1, 0, "true", [], {}, False])
+def test_a_listed_row_is_enabled_only_when_the_flag_is_literally_true(flag: object) -> None:
+    row: dict[str, object] = {"id": "p@mk", "scope": "user", "installPath": "/x"}
+    if flag is not None:
+        row["enabled"] = flag
+    (parsed,) = parse_plugin_list(json.dumps([row]))
+    assert parsed.enabled is False
+    row["enabled"] = True
+    (enabled,) = parse_plugin_list(json.dumps([row]))
+    assert enabled.enabled is True
 
 
 @pytest.mark.parametrize(

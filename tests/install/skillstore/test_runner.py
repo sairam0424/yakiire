@@ -100,6 +100,12 @@ def test_the_environment_is_never_inherited(
         ["rm", "--version"],
         ["-claude", "--version"],
         [],
+        ["opencode", "plugin", "list"],
+        ["git", "plugin", "x"],
+        ["gh", "plugin", "x"],
+        ["agent", "plugin", "x"],
+        ["skillspector", "plugin", "x"],
+        ["claude", "plugin"],
     ],
 )
 def test_only_version_and_plugin_commands_run_and_never_with_accept_command(
@@ -113,14 +119,28 @@ def test_only_version_and_plugin_commands_run_and_never_with_accept_command(
     assert not log.exists()
 
 
-@pytest.mark.parametrize("value", ["-x", "--help", "", "a b", "a;b", "../x", "a/b", "x\ny", "é"])
+@pytest.mark.parametrize(
+    "value",
+    ["-x", "--help", "", "a b", "a;b", "../x", "a/b", "x\ny", "é", "a" * 101, "-" + "x" * 299],
+)
 def test_a_name_that_is_not_a_plain_name_is_refused_before_an_argv_exists(value: str) -> None:
     caught = error_of(lambda: vet_name("plugin", value))
     assert caught.code == "E_UNKNOWN_PLUGIN"
     assert caught.details["reason"] == "bad_name"
 
 
-@pytest.mark.parametrize("value", ["data-analyst", "acme", "yakiire-fixture", "a.b_c-1", "7zip"])
+@pytest.mark.parametrize("value", ["a" * 101, "-" + "x" * 299, "é" * 1000])
+def test_the_name_error_shows_at_most_the_first_forty_characters_of_the_value(value: str) -> None:
+    caught = error_of(lambda: vet_name("marketplace", value))
+    assert repr(value[:40]) in caught.message
+    assert value not in caught.message
+    assert value not in str(caught)
+    assert value[:41] not in caught.message
+
+
+@pytest.mark.parametrize(
+    "value", ["data-analyst", "acme", "yakiire-fixture", "a.b_c-1", "7zip", "a" * 100]
+)
 def test_a_plain_name_passes(value: str) -> None:
     assert vet_name("plugin", value) == value
 
@@ -158,7 +178,7 @@ def test_the_error_keeps_the_last_500_characters_of_stderr_redacted_and_without_
     result = make_runner(world).run(["claude", "plugin", "install", "x@y"])
     caught = error_of(lambda: require_success("claude-code", result, what="plugin install"))
     tail = str(caught.details["stderr_tail"])
-    assert len(tail) <= 500
+    assert len(tail) == 500
     assert tail.endswith("done")
     assert tail.startswith("N")
     assert tail.count("N") < 700
@@ -168,12 +188,57 @@ def test_the_error_keeps_the_last_500_characters_of_stderr_redacted_and_without_
     assert "https://example.com/r.git" in tail
 
 
+def test_a_long_clean_stderr_is_cut_to_exactly_the_last_500_characters() -> None:
+    sample = "".join(str(index % 10) for index in range(700))
+    tail = stderr_tail(sample)
+    assert len(tail) == 500
+    assert tail == sample[-500:]
+    assert stderr_tail(sample[-500:]) == sample[-500:]
+    assert stderr_tail("short") == "short"
+
+
 def test_a_secret_cut_by_the_tail_boundary_is_still_redacted() -> None:
     sample = f"{KEY} {'z' * 484}"
     tail = stderr_tail(sample)
     assert KEY[4:] not in tail
     assert tail.startswith("<redacted>")
     assert tail == redact_text(sample)[-500:]
+
+
+def test_output_that_is_not_utf8_is_decoded_with_replacement_never_raised(
+    world: TempWorld,
+) -> None:
+    body = (
+        "import sys\n"
+        "sys.stdout.buffer.write(b'ok \\xff\\xfe')\n"
+        "sys.stderr.buffer.write(b'bad \\xff\\xfe')\n"
+        "sys.exit(1)\n"
+    )
+    write_stub(world, "claude", body)
+    result = make_runner(world).run(["claude", "plugin", "list"])
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "ok \ufffd\ufffd",
+        "bad \ufffd\ufffd",
+    )
+    caught = error_of(lambda: require_success("claude-code", result, what="plugin list"))
+    assert caught.code == "E_AGENT_CMD_FAILED"
+    assert "bad" in str(caught.details["stderr_tail"])
+
+
+def test_a_per_call_environment_replaces_the_one_of_the_runner(world: TempWorld) -> None:
+    log = world.root / "calls.jsonl"
+    recording_stub(world, "claude", log)
+    runner = Runner(env={**world.env, "YK_RUNNER_ONLY": "1"}, cwd=world.home)
+    runner.run(["claude", "plugin", "list"])
+    runner.run(["claude", "plugin", "list"], env={**world.env, "YK_CALL_ONLY": "1"})
+    first, second = (call["env"] for call in read_calls(log))
+    assert isinstance(first, list)
+    assert isinstance(second, list)
+    assert "YK_RUNNER_ONLY" in first
+    assert "YK_CALL_ONLY" not in first
+    assert "YK_CALL_ONLY" in second
+    assert "YK_RUNNER_ONLY" not in second
 
 
 @pytest.mark.parametrize(
