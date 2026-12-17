@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.install.support import canary
+from tests.install.support.ambient import guard_ambient
 from tests.install.support.audit import WriteAudit
 from tests.install.support.env import TempWorld, apply_world, build_world, verify_world
 
@@ -25,13 +27,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TempWorld:
     built = build_world(tmp_path)
     apply_world(monkeypatch, built)
     verify_world(built)
+    guard_ambient(monkeypatch)
     return built
 
 
 @pytest.fixture(scope="session")
 def write_audit(tmp_path_factory: pytest.TempPathFactory) -> Iterator[WriteAudit]:
     """The sink FsJail reports to; any write outside the base temp dir fails the session."""
+    real_home = Path.home()  # session fixtures run before the function-scoped world patches HOME
+    before = canary.snapshot(real_home)
     sink = WriteAudit(root=tmp_path_factory.getbasetemp().resolve())
     yield sink
     outside = sink.outside()
     assert not outside, f"writes outside the temp tree: {[str(path) for path in outside]}"
+    canary.assert_unchanged(before, canary.snapshot(real_home))

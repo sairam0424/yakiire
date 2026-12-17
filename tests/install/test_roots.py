@@ -3,11 +3,13 @@
 import dataclasses
 import hashlib
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from tests.install.support import fixtures
+from tests.install.support.ambient import ambient_allowed
 from tests.install.support.env import TempWorld
 from yakiire.core.errors import ConfigError
 from yakiire.install.roots import Roots, default_roots, is_within, real, scope_key
@@ -49,9 +51,10 @@ def test_project_scope_without_a_project_is_refused(tmp_path: Path) -> None:
 
 
 def test_default_roots_is_the_home_the_process_sees(world: TempWorld) -> None:
-    assert default_roots().home == world.home
-    assert default_roots().project is None
-    assert default_roots(world.root / "repo").project == world.root / "repo"
+    with ambient_allowed():  # default_roots reads the process: the world guard needs the opt-in
+        assert default_roots().home == world.home
+        assert default_roots().project is None
+        assert default_roots(world.root / "repo").project == world.root / "repo"
 
 
 def test_scope_key_is_twelve_hex_characters_of_the_sha256_of_the_realpath(tmp_path: Path) -> None:
@@ -110,3 +113,45 @@ def test_dot_dot_segments_are_collapsed_before_the_check(tmp_path: Path) -> None
 def test_a_path_that_does_not_exist_yet_is_judged_by_its_resolvable_part(tmp_path: Path) -> None:
     (tmp_path / "root").mkdir()
     assert is_within(tmp_path / "root", tmp_path / "root" / "new" / "deep")
+
+
+def test_default_roots_models_state_cwd_tmp_and_the_agent_dirs(world: TempWorld) -> None:
+    with ambient_allowed():
+        roots = default_roots()
+    assert roots.state_home == world.yakiire_home
+    assert roots.cwd == world.cwd
+    assert roots.tmp == world.tmp
+    assert roots.agent_dir("CLAUDE_CONFIG_DIR") == world.home / ".claude"
+    assert roots.agent_dir("CODEX_HOME") == world.home / ".codex"
+    assert roots.agent_dir("XDG_CONFIG_HOME") == world.home / ".config"
+    assert roots.agent_dir("NOT_A_VARIABLE") is None
+
+
+def test_roots_built_by_hand_have_no_ambient_fields(tmp_path: Path) -> None:
+    roots = Roots(home=tmp_path)
+    assert (roots.state_home, roots.cwd, roots.tmp, roots.agent_dirs) == (None, None, None, ())
+    assert roots.agent_dir("CLAUDE_CONFIG_DIR") is None
+
+
+@pytest.mark.parametrize("field", ["state_home", "cwd", "tmp"])
+def test_a_relative_ambient_root_is_refused(tmp_path: Path, field: str) -> None:
+    relative = Path("relative")
+    builders: dict[str, Callable[[], Roots]] = {
+        "state_home": lambda: Roots(home=tmp_path, state_home=relative),
+        "cwd": lambda: Roots(home=tmp_path, cwd=relative),
+        "tmp": lambda: Roots(home=tmp_path, tmp=relative),
+    }
+    with pytest.raises(ConfigError, match=field):
+        builders[field]()
+
+
+def test_a_relative_agent_dir_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="CODEX_HOME"):
+        Roots(home=tmp_path, agent_dirs=(("CODEX_HOME", Path("relative")),))
+
+
+def test_roots_with_agent_dirs_stay_hashable_and_equal(tmp_path: Path) -> None:
+    first = Roots(home=tmp_path, agent_dirs=(("CODEX_HOME", tmp_path / ".codex"),))
+    second = Roots(home=tmp_path, agent_dirs=(("CODEX_HOME", tmp_path / ".codex"),))
+    assert first == second
+    assert hash(first) == hash(second)

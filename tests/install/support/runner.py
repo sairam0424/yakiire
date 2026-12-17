@@ -2,7 +2,7 @@
 results, and starts nothing. Unscripted calls fail loudly (the real Runner is step 11)."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -10,7 +10,11 @@ from pathlib import Path
 class RunCall:
     argv: tuple[str, ...]
     cwd: Path | None
-    env: Mapping[str, str] | None
+    env: Mapping[str, str] | None = field(repr=False)  # values may be secrets: never printed
+
+    @property
+    def env_keys(self) -> tuple[str, ...]:
+        return tuple(sorted(self.env)) if self.env is not None else ()
 
 
 @dataclass(frozen=True, slots=True)

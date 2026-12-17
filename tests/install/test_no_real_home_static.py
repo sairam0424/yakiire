@@ -27,7 +27,26 @@ HOME_MODULES: Final = frozenset({"os", "os.path", "posixpath", "ntpath", "pwd", 
 HOME_VARIABLES: Final = frozenset(
     {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"}
 )
-HOME_VARIABLE_PREFIXES: Final = ("XDG_",)
+HOME_VARIABLE_PREFIXES: Final = (
+    "XDG_",
+    "CLAUDE",
+    "CODEX",
+    "OPENCODE",
+    "GEMINI",
+    "CURSOR",
+    "YAKIIRE",
+)
+# the second readers of the real process state (LENS-6): only cli*.py and default_roots may call
+AMBIENT_CALLS: Final = frozenset(
+    {"getcwd", "getcwdb", "cwd", "expandvars", "getlogin", "getuser", "default_roots", "home_dir"}
+)
+AMBIENT_MODULES: Final = frozenset({"tempfile", "getpass"})
+BANNED_ATTRS: Final = frozenset({"hardlink_to", "link_to"})
+DYNAMIC_IMPORTS: Final = frozenset({"__import__", "import_module"})
+DYNAMIC_TARGETS: Final = frozenset(
+    {"os", "posix", "nt", "pathlib", "Path", "shutil", "posixpath", "ntpath"}
+)
+WRITE_MODE_CHARS: Final = "wax+"
 HOME_VARIABLE_SUFFIXES: Final = ("_HOME", "_DIR")
 ENV_READERS: Final = frozenset({"get", "getenv", "pop", "setdefault"})
 ENVIRON_NAMES: Final = frozenset({"environ", "environb"})
@@ -101,8 +120,12 @@ class _Scanner(ast.NodeVisitor):
         self._environ_names: set[str] = set()
         self._getenv_names: set[str] = set()
         self._spawn_names: dict[str, str] = {}
+        self._ambient_names: set[str] = set()
+        self._banned_names: set[str] = set()
         self._os_names = module_names(tree, OS_MODULES)
         self._subprocess_names = module_names(tree, frozenset({"subprocess"}))
+        self._ambient_modules = module_names(tree, AMBIENT_MODULES)
+        self._shutil_names = module_names(tree, frozenset({"shutil"}))
         self._docstrings = {
             id(node.body[0].value)
             for node in ast.walk(tree)
@@ -124,6 +147,10 @@ class _Scanner(ast.NodeVisitor):
                     self._getenv_names.add(local)
                 if node.module == "subprocess" and alias.name in PROCESS_CALLS:
                     self._spawn_names[local] = alias.name
+                if node.module in AMBIENT_MODULES:
+                    self._ambient_names.add(local)
+                if (node.module, alias.name) in {("shutil", "move"), ("os", "link")}:
+                    self._banned_names.add(local)
 
     def _add(self, rule: str, node: ast.AST) -> None:
         function = self._stack[-1] if self._stack else "<module>"
@@ -189,6 +216,63 @@ class _Scanner(ast.NodeVisitor):
         second = node.args[1] if len(node.args) > 1 else None
         return name == "getattr" and isinstance(second, ast.Constant) and second.value in HOME_CALLS
 
+    def _is_ambient(self, func: ast.expr, name: str) -> bool:
+        """default_roots, home_dir, the cwd, expandvars, tempfile.* and getpass.* calls."""
+        if name in AMBIENT_CALLS:
+            return True
+        if isinstance(func, ast.Name):
+            return func.id in self._ambient_names
+        return (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id in self._ambient_modules
+        )
+
+    def _is_banned(self, func: ast.expr, name: str) -> bool:
+        """shutil.move, os.link and Path.hardlink_to: they copy across devices or add names."""
+        if isinstance(func, ast.Name):
+            return func.id in self._banned_names
+        if not isinstance(func, ast.Attribute):
+            return False
+        if name in BANNED_ATTRS:
+            return True
+        base = func.value
+        return isinstance(base, ast.Name) and (
+            (name == "move" and base.id in self._shutil_names)
+            or (name == "link" and base.id in self._os_names)
+        )
+
+    def _names_os_or_pathlib(self, expr: ast.expr | None) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in self._os_names or expr.id in DYNAMIC_TARGETS
+        return (
+            isinstance(expr, ast.Attribute)
+            and isinstance(expr.value, ast.Name)
+            and expr.value.id in self._os_names
+        )
+
+    def _is_dynamic(self, node: ast.Call, name: str, first: ast.expr | None) -> bool:
+        """`__import__`, `import_module`, and `getattr` on os, pathlib or shutil (a hidden call)."""
+        if name in DYNAMIC_IMPORTS:
+            return True
+        is_getattr = isinstance(node.func, ast.Name) and name == "getattr"
+        return (
+            is_getattr and not self._is_home_call(node, name) and self._names_os_or_pathlib(first)
+        )
+
+    @staticmethod
+    def _is_raw_write(node: ast.Call) -> bool:
+        """`open(path, 'w')`: a write that never went through the jail."""
+        if not (isinstance(node.func, ast.Name) and node.func.id == "open"):
+            return False
+        mode = node.args[1] if len(node.args) > 1 else None
+        mode = mode or next((k.value for k in node.keywords if k.arg == "mode"), None)
+        return (
+            isinstance(mode, ast.Constant)
+            and isinstance(mode.value, str)
+            and any(char in mode.value for char in WRITE_MODE_CHARS)
+        )
+
     def _scan_env_read(self, node: ast.Call, name: str, first: ast.expr | None) -> None:
         func = node.func
         if isinstance(func, ast.Attribute) and self._is_environ(func.value):
@@ -217,8 +301,17 @@ class _Scanner(ast.NodeVisitor):
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         first = node.args[0] if node.args else None
+        before = len(self.findings)
         if self._is_home_call(node, name):
             self._add("real-home", node)
+        if self._is_ambient(func, name):
+            self._add("ambient", node)
+        if self._is_banned(func, name):
+            self._add("banned-call", node)
+        if self._is_dynamic(node, name, first):
+            self._add("dynamic-os", node)
+        if self._is_raw_write(node):
+            self._add("raw-write", node)
         self._scan_env_read(node, name, first)
         for keyword in node.keywords:
             if keyword.arg == "shell" and not (
@@ -241,6 +334,9 @@ class _Scanner(ast.NodeVisitor):
             )
             if argv is None or isinstance(argv, ARGV_STRING_NODES):
                 self._add("argv-string", node)
+            has_env = any(k.arg in ("env", None) for k in node.keywords)
+            if len(self.findings) == before and not has_env:
+                self._add("spawn-env", node)  # a child that inherits the process environment
         self.generic_visit(node)
 
 
@@ -252,14 +348,18 @@ def scan_source(source: str) -> list[Finding]:
 
 
 def outside_default_roots(source: str, filename: str) -> list[Finding]:
-    """Findings that are not the real-home reads of `roots.py::default_roots`."""
+    """Findings that are not the real-process reads of `roots.py::default_roots` or `cli*.py`."""
+    in_cli = filename.startswith("cli") and filename.endswith(".py")
     return [
         finding
         for finding in scan_source(source)
         if not (
-            finding.rule == "real-home"
-            and filename == "roots.py"
-            and finding.function == "default_roots"
+            (
+                finding.rule in {"real-home", "ambient"}
+                and filename == "roots.py"
+                and finding.function == "default_roots"
+            )
+            or (finding.rule == "ambient" and in_cli)
         )
     ]
 
@@ -316,8 +416,10 @@ def test_the_real_home_is_read_in_default_roots_and_nowhere_else() -> None:
         path.name: [f.function for f in scan_source(path.read_text()) if f.rule == "real-home"]
         for path in install_files()
     }
+    # two reads, pinned exactly: `Path.home()` and the one read of the agent config variables
+    # (their names are pinned in test_the_env_variables_default_roots_reads_are_pinned)
     assert {name: where for name, where in reads.items() if where} == {
-        "roots.py": ["default_roots"]
+        "roots.py": ["default_roots", "default_roots"]
     }
 
 
@@ -451,6 +553,86 @@ SAMPLES: Final = {
         "from subprocess import run as go\ndef f():\n    go('ls -l')\n",
         "argv-string",
     ),
+    # LENS-6: the second readers of the real process state
+    "expandvars": (
+        "import os\ndef f():\n    return os.path.expandvars('$HOME/x')\n",
+        "ambient",
+    ),
+    "getcwd": ("import os\ndef f():\n    return os.getcwd()\n", "ambient"),
+    "path-cwd": ("from pathlib import Path\ndef f():\n    return Path.cwd()\n", "ambient"),
+    "tempfile-mkdtemp": ("import tempfile\ndef f():\n    return tempfile.mkdtemp()\n", "ambient"),
+    "from-tempfile": (
+        "from tempfile import gettempdir\ndef f():\n    return gettempdir()\n",
+        "ambient",
+    ),
+    "aliased-tempfile": (
+        "import tempfile as tf\ndef f():\n    return tf.TemporaryDirectory()\n",
+        "ambient",
+    ),
+    "getpass-user": ("import getpass\ndef f():\n    return getpass.getuser()\n", "ambient"),
+    "default-roots-call": (
+        "from yakiire.install.roots import default_roots\ndef f():\n    return default_roots()\n",
+        "ambient",
+    ),
+    "home-dir-call": (
+        "from yakiire.core.config import home_dir\ndef f():\n    return home_dir()\n",
+        "ambient",
+    ),
+    "home-dir-attribute": (
+        "from yakiire.core import config\ndef f():\n    return config.home_dir()\n",
+        "ambient",
+    ),
+    "shutil-move": ("import shutil\ndef f(a, b):\n    shutil.move(a, b)\n", "banned-call"),
+    "aliased-shutil-move": (
+        "import shutil as sh\ndef f(a, b):\n    sh.move(a, b)\n",
+        "banned-call",
+    ),
+    "from-shutil-move": (
+        "from shutil import move\ndef f(a, b):\n    move(a, b)\n",
+        "banned-call",
+    ),
+    "os-link": ("import os\ndef f(a, b):\n    os.link(a, b)\n", "banned-call"),
+    "from-os-link": ("from os import link\ndef f(a, b):\n    link(a, b)\n", "banned-call"),
+    "path-hardlink-to": ("def f(p, q):\n    p.hardlink_to(q)\n", "banned-call"),
+    "os-renames": ("import os\ndef f(a, b):\n    os.renames(a, b)\n", "rename"),
+    "getattr-os": (
+        "import os\ndef f():\n    return getattr(os, 'environ').get('XDG_CONFIG_HOME')\n",
+        "dynamic-os",
+    ),
+    "getattr-pathlib-module": (
+        "import pathlib\ndef f():\n    return getattr(pathlib, 'Path')\n",
+        "dynamic-os",
+    ),
+    "dunder-import-os": (
+        "def f():\n    return __import__('os').environ.get('CODEX_HOME')\n",
+        "dynamic-os",
+    ),
+    "import-module-pathlib": (
+        "import importlib\ndef f():\n    return importlib.import_module('pathlib')\n",
+        "dynamic-os",
+    ),
+    "from-import-module": (
+        "from importlib import import_module\ndef f():\n    return import_module('os')\n",
+        "dynamic-os",
+    ),
+    "opencode-config": (
+        "import os\ndef f():\n    return os.environ.get('OPENCODE_CONFIG')\n",
+        "real-home",
+    ),
+    "yakiire-flag": (
+        "import os\ndef f():\n    return os.environ.get('YAKIIRE_ALLOW_LOCAL_MARKETPLACE')\n",
+        "real-home",
+    ),
+    "open-for-write": ("def f(p):\n    return open(p, 'w')\n", "raw-write"),
+    "open-for-append-keyword": ("def f(p):\n    return open(p, mode='ab')\n", "raw-write"),
+    "spawn-without-env": (
+        "import subprocess\ndef f(argv):\n    subprocess.run(argv)\n",
+        "spawn-env",
+    ),
+    "popen-without-env": (
+        "import subprocess\ndef f(argv):\n    subprocess.Popen(argv, cwd='/x')\n",
+        "spawn-env",
+    ),
 }
 CLEAN: Final = (
     "import os\nfrom os import environ\nfrom pathlib import Path\n"
@@ -462,10 +644,10 @@ CLEAN: Final = (
     "    env.get('PATH')\n"
     "    environ.get('LANG')\n"
     "    return Path('/x'), os.environ.get('PATH'), os.environ['TMPDIR'], argv\n"
-    "def g(argv):\n"
+    "def g(argv, env):\n"
     "    import subprocess\n"
-    "    subprocess.run(['x', '--version'], shell=False)\n"
-    "    subprocess.run(argv)\n"
+    "    subprocess.run(['x', '--version'], shell=False, env=env)\n"
+    "    subprocess.run(argv, env=env)\n"
 )
 
 
@@ -477,10 +659,10 @@ def test_the_scanner_finds_each_pattern(name: str) -> None:
 
 CLEAN_ALIASED: Final = (
     "import os as _os\nimport subprocess as sp\n"
-    "def f(argv):\n"
+    "def f(argv, env):\n"
     "    _os.replace('a', 'b')\n"
-    "    sp.run(argv)\n"
-    "    sp.run(['x', '--version'], shell=False)\n"
+    "    sp.run(argv, env=env)\n"
+    "    sp.run(['x', '--version'], shell=False, env=env)\n"
     "    return _os.environ.get('PATH'), _os.environ['TMPDIR'], _os.getenv('LANG')\n"
 )
 
@@ -605,9 +787,59 @@ def test_a_process_call_planted_in_a_frozen_module_is_found(name: str) -> None:
 def test_a_second_read_inside_default_roots_is_counted_and_so_refused() -> None:
     source = (INSTALL_ROOT / "roots.py").read_text()
     planted = source.replace(
-        "Roots(home=Path.home(), project=project)",
-        "Roots(home=Path.home() / os.environ.get('XDG_CONFIG_HOME', ''), project=project)",
+        "    home = Path.home()\n",
+        "    home = Path.home() / os.environ.get('XDG_CONFIG_HOME', '')\n",
     )
     assert planted != source
     reads = [f.function for f in scan_source(planted) if f.rule == "real-home"]
-    assert reads == ["default_roots", "default_roots"]
+    assert reads == ["default_roots", "default_roots", "default_roots"]
+
+
+# --- LENS-6: ambient readers are allowed only in cli*.py and in default_roots ---------------
+
+LIBRARY_AMBIENT: Final = (
+    "from yakiire.install.roots import default_roots\ndef f():\n    return default_roots()\n"
+)
+
+
+def test_default_roots_planted_in_a_library_module_is_a_finding() -> None:
+    for filename in ("apply.py", "sync.py", "store.py", "roots.py"):
+        assert outside_default_roots(LIBRARY_AMBIENT, filename) != []
+
+
+def test_the_ambient_readers_are_allowed_in_a_cli_module_and_in_default_roots() -> None:
+    assert outside_default_roots(LIBRARY_AMBIENT, "cli.py") == []
+    assert outside_default_roots(LIBRARY_AMBIENT, "cli_install.py") == []
+    inside = (
+        "import tempfile\nfrom pathlib import Path\n"
+        "def default_roots():\n    return Path.cwd(), tempfile.gettempdir()\n"
+    )
+    assert outside_default_roots(inside, "roots.py") == []
+    assert outside_default_roots(inside, "other.py") != []
+
+
+def test_a_cli_module_may_not_read_the_real_home_or_rename() -> None:
+    source = "import os\ndef f(a, b):\n    os.rename(a, b)\n    return os.path.expanduser('x')\n"
+    assert {f.rule for f in outside_default_roots(source, "cli.py")} == {"rename", "real-home"}
+
+
+def test_a_banned_call_is_refused_in_every_install_module_even_default_roots() -> None:
+    source = "import shutil\ndef default_roots():\n    shutil.move('a', 'b')\n"
+    assert {f.rule for f in outside_default_roots(source, "roots.py")} == {"banned-call"}
+
+
+def test_a_dynamic_import_is_refused_even_in_a_cli_module() -> None:
+    source = "def f():\n    return __import__('os')\n"
+    assert {f.rule for f in outside_default_roots(source, "cli.py")} == {"dynamic-os"}
+
+
+def test_the_env_variables_default_roots_reads_are_pinned() -> None:
+    from yakiire.install.roots import AGENT_DIR_VARIABLES
+
+    assert AGENT_DIR_VARIABLES == (
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GEMINI_CLI_HOME",
+        "CURSOR_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+    )

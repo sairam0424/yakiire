@@ -7,7 +7,8 @@ variable that is missing or wrong fails the test instead of letting it touch the
 """
 
 import os
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -28,6 +29,20 @@ ISOLATED_VARIABLES: Final = (
 )
 GIT_VARIABLES: Final = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT")
 SYSTEM_PATH_DIRS: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+# Ambient variables the world removes unless it sets them itself (LENS-7): they redirect git,
+# switch yakiire features, carry agent state or hold credentials.
+SCRUBBED_PREFIXES: Final = (
+    "GIT_",
+    "YAKIIRE_",
+    "CLAUDE",
+    "CODEX",
+    "OPENCODE",
+    "GEMINI",
+    "CURSOR",
+    "SSH_",
+)
+SCRUBBED_FRAGMENTS: Final = ("TOKEN", "KEY")
+PINNED_VARIABLES: Final = (("GIT_ALLOW_PROTOCOL", "file"), ("GIT_SSH_COMMAND", "false"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +55,8 @@ class TempWorld:
     bin_dir: Path
     gitconfig: Path
     env: Mapping[str, str]
+    cwd: Path
+    tmp: Path
 
 
 def build_world(base: Path) -> TempWorld:
@@ -49,6 +66,8 @@ def build_world(base: Path) -> TempWorld:
     yakiire_home = root / "yakiire-home"
     bin_dir = root / "bin"
     gitconfig = root / "gitconfig"
+    cwd = root / "cwd"
+    tmp = root / "tmp"
     directories = {
         "XDG_CONFIG_HOME": home / ".config",
         "XDG_DATA_HOME": home / ".local" / "share",
@@ -59,7 +78,7 @@ def build_world(base: Path) -> TempWorld:
         "GEMINI_CLI_HOME": home / "gemini-home",
         "CURSOR_CONFIG_DIR": home / ".cursor",
     }
-    for directory in (home, yakiire_home, bin_dir, *directories.values()):
+    for directory in (home, yakiire_home, bin_dir, cwd, tmp, *directories.values()):
         directory.mkdir(parents=True, exist_ok=True)
     gitconfig.write_text("")
     env = {name: str(path) for name, path in directories.items()}
@@ -69,13 +88,30 @@ def build_world(base: Path) -> TempWorld:
     env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    return TempWorld(root, home, yakiire_home, bin_dir, gitconfig, env)
+    env["TMPDIR"] = str(tmp)
+    env.update(PINNED_VARIABLES)
+    return TempWorld(root, home, yakiire_home, bin_dir, gitconfig, env, cwd, tmp)
+
+
+def is_ambient(name: str) -> bool:
+    """A variable the world must not leak: git redirects, yakiire flags, agent state, secrets."""
+    upper = name.upper()
+    return upper.startswith(SCRUBBED_PREFIXES) or any(part in upper for part in SCRUBBED_FRAGMENTS)
+
+
+def ambient_names(environ: Mapping[str, str], harness: Collection[str]) -> list[str]:
+    """The ambient variables present that the harness does not set itself (names, never values)."""
+    return sorted(name for name in environ if name not in harness and is_ambient(name))
 
 
 def apply_world(monkeypatch: pytest.MonkeyPatch, world: TempWorld) -> None:
-    """Set every variable of the world for the current test (undone by the monkeypatch)."""
+    """Clear the ambient variables, set every variable of the world, and move into the world."""
+    for name in ambient_names(os.environ, world.env):
+        monkeypatch.delenv(name)
     for name, value in world.env.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setattr(tempfile, "tempdir", None)  # gettempdir() caches: read TMPDIR again
+    monkeypatch.chdir(world.cwd)
 
 
 def assert_inside(path: str | Path, root: Path) -> None:
@@ -101,3 +137,14 @@ def verify_world(world: TempWorld) -> None:
     for name, expected in (("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_TERMINAL_PROMPT", "0")):
         if os.environ.get(name) != expected:
             raise AssertionError(f"{name} must be {expected!r}")
+    leftover = ambient_names(os.environ, world.env)
+    if leftover:
+        raise AssertionError(f"ambient variables are present (names only): {leftover}")
+    for name, expected in PINNED_VARIABLES:
+        if os.environ.get(name) != expected:
+            raise AssertionError(f"{name} must be {expected!r}")
+    tmpdir = os.environ.get("TMPDIR", "/nonexistent")
+    if not Path(os.path.realpath(tmpdir)).is_relative_to(world.root):
+        raise AssertionError(f"TMPDIR is {tmpdir!r}, outside the temp tree")
+    if not Path(os.path.realpath(Path.cwd())).is_relative_to(world.root):
+        raise AssertionError(f"the cwd {Path.cwd()} is outside the temp tree")
