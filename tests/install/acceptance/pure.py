@@ -15,5 +15,5 @@ OWNED: Final[dict[str, int]] = {
     "30": 4,
     "31/parse": 4,
 }
-LANDED: Final = frozenset({"05", "06", "07", "08", "27", "30", "31/parse"})  # steps 2, 3, 4
+LANDED: Final = frozenset({"05", "06", "07", "08", "09", "27", "30", "31/parse"})  # steps 2 to 5
 PENDING: Final = frozenset(OWNED) - LANDED
