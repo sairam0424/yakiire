@@ -306,8 +306,8 @@ def test_nothing_is_deferred_without_an_owner_decision() -> None:
 def test_only_the_landed_parts_are_not_pending() -> None:
     every = {part for manifest in MANIFESTS.values() for part in manifest.owned}
     pending = {part for manifest in MANIFESTS.values() for part in manifest.pending}
-    # The write lane keeps its landed parts as LANDED_PARTS in this file; the other lanes list theirs
-    # as LANDED in their own manifest. The check stays an EQUALITY over the union of both.
+    # The write lane keeps its landed parts as LANDED_PARTS in this file; the other lanes list
+    # theirs as LANDED in their own manifest. The check stays an EQUALITY over the union of both.
     landed: frozenset[str] = frozenset().union(
         *(getattr(lane, "LANDED", frozenset()) for lane in (write, pure, adapters, sync))
     )
