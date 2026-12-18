@@ -121,6 +121,18 @@ def _failed(program: str, reason: str, message: str) -> InstallError:
     )
 
 
+def _path_folders(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The absolute folders of the PATH in `env`: where a program given by its path may live.
+
+    `core.proc` refuses a program given by path unless its folder is trusted (PROC-1). Detection
+    finds an agent on this PATH and runs it by that path, so these folders are the ones to trust:
+    it is the trust `core.proc` already gives a program started by name, looked up on this PATH.
+    """
+    return tuple(
+        folder for folder in env.get("PATH", "").split(os.pathsep) if os.path.isabs(folder)
+    )
+
+
 class Runner:
     """Runs an agent command and returns `CommandResult`; see the module docstring."""
 
@@ -149,13 +161,15 @@ class Runner:
         command = tuple(argv)
         program = _program_name(command)
         timeout_s = self._timeout_for(command, program)
+        call_env = self._env if env is None else env
         try:
             done = proc.run(
                 list(command),
                 cwd=self._cwd if cwd is None else cwd,
-                env=self._env if env is None else env,
+                env=call_env,
                 timeout_s=timeout_s,
                 max_output_bytes=self._max_output_bytes,
+                trusted_dirs=_path_folders(call_env),
             )
         except proc.ProcTimeout:
             raise _failed(program, "timeout", f"timed out after {timeout_s:g} s") from None
