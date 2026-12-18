@@ -89,7 +89,7 @@ class BaselineError(SecurityError):
         super().__init__(message)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True)
 class BaselineEntry:
     """One finding a person accepted: its fingerprint and the labels that say what and why."""
 
@@ -100,7 +100,7 @@ class BaselineEntry:
     approved_by: str
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True)
 class Baseline:
     """The entries, in file order, and the ruleset they were written for."""
 
