@@ -29,7 +29,6 @@ where the file is read from belong to the callers that have a ledger and a home 
 """
 
 import json
-import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,8 +70,13 @@ BASELINE_IGNORED_TIERS: Final[frozenset[Tier]] = frozenset({"always-on", "core"}
 _WHERE: Final = "baseline"
 _TOP_KEYS: Final = ("schema", "ruleset_version", "entries")
 _ENTRY_KEYS: Final = ("fingerprint", "rule_id", "file", "reason", "approved_by")
-_FINGERPRINT: Final = re.compile(r"[0-9a-f]{64}")
-_VERSION: Final = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
+# 64 lowercase hex characters, and 1 to 64 ASCII letters, digits and `.+_-` that start with a
+# letter or a digit. Plain character sets, not patterns: the lengths are small and fixed.
+_FINGERPRINT_CHARS: Final = 64
+_HEX: Final = frozenset("0123456789abcdef")
+_VERSION_MAX_CHARS: Final = 64
+_ALNUM: Final = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_VERSION_REST: Final = _ALNUM | frozenset(".+_-")
 _FILE_UNSAFE: Final = frozenset({"Cc", "Cs", "Zl", "Zp"})
 _TEXT_UNSAFE: Final = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 
@@ -225,10 +229,20 @@ def _has_any(text: str, categories: frozenset[str]) -> bool:
     return any(unicodedata.category(char) in categories for char in text)
 
 
+def _is_fingerprint(text: str) -> bool:
+    return len(text) == _FINGERPRINT_CHARS and _HEX.issuperset(text)
+
+
+def _is_version(text: str) -> bool:
+    return (
+        0 < len(text) <= _VERSION_MAX_CHARS and text[0] in _ALNUM and _VERSION_REST.issuperset(text)
+    )
+
+
 def _version(value: object) -> str:
     where = f"{_WHERE} ruleset_version"
     text = _string(value, where)
-    if not _VERSION.fullmatch(text):
+    if not _is_version(text):
         _fail(where, "is not a version of at most 64 letters, digits and . + _ -", text)
     return text
 
@@ -247,7 +261,7 @@ def _entry(value: object, index: int) -> BaselineEntry:
 
 def _fingerprint(value: object, where: str) -> str:
     text = _string(value, where)
-    if not _FINGERPRINT.fullmatch(text):
+    if not _is_fingerprint(text):
         _fail(where, "is not 64 lowercase hex characters", text)
     return text
 
