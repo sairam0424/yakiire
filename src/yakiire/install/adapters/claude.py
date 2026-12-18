@@ -1,0 +1,286 @@
+"""The Claude adapter: native plugins through `claude plugin ...`, skills as links (spec 2.1).
+
+Plugin items are installed, updated and removed with the `claude plugin` CLI through the runner,
+as argv lists only. User items use `--scope user` / `-s user`; items declared by a repository use
+`local` with the scope root as cwd (D-S03-11), never `user`. Bare skills and `--mode skills-dir`
+plugins are a relative link under `.claude/skills` (the `SkillsDirAdapter` base). `--accept-command`
+is never passed. `installed_plugins.json` and `plugin list --json` are read by tolerant parsers:
+a link, a special file, a huge file or the wrong type gives nothing instead of an error.
+"""
+
+import json
+import os
+import stat
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from yakiire.install.adapters.base import DirectoryApplier
+from yakiire.install.adapters.skills_dir import SkillsDirAdapter
+from yakiire.install.errors import InstallError, install_error
+from yakiire.install.roots import Roots
+from yakiire.install.runner import (
+    NAME_RE,
+    CommandRunner,
+    require_success,
+    vet_name,
+)
+from yakiire.install.seam import (
+    CatalogItem,
+    InstalledItem,
+    OpResult,
+    PlannedOp,
+    PlanOptions,
+    ScopeRef,
+)
+
+AGENT: Final = "claude-code"
+CLAUDE_SCOPES: Final = {"user": "user", "project": "local"}
+LIST_ARGV: Final = ("claude", "plugin", "list", "--json")
+MAX_REGISTRY_BYTES: Final = 1_048_576
+BUILTIN_MARKETPLACE: Final = "builtin"
+REGISTRY_SCOPES: Final = frozenset({"user", "project", "local", "managed"})
+
+
+# --- argv builders: every name is vetted before the tuple exists ------------------------
+
+
+def _plugin_key(plugin: str, marketplace: str) -> str:
+    return f"{vet_name('plugin', plugin)}@{vet_name('marketplace', marketplace)}"
+
+
+def marketplace_add_argv(source: Path, scope: str) -> tuple[str, ...]:
+    text = os.fspath(source)
+    if not os.path.isabs(text) or "\0" in text:
+        raise install_error(
+            "E_MARKETPLACE_INVALID",
+            "the marketplace source must be an absolute path",
+            {"reason": "bad_source"},
+        )
+    return ("claude", "plugin", "marketplace", "add", text, "--scope", scope)
+
+
+def marketplace_update_argv(marketplace: str) -> tuple[str, ...]:
+    return ("claude", "plugin", "marketplace", "update", vet_name("marketplace", marketplace))
+
+
+def install_argv(plugin: str, marketplace: str, scope: str) -> tuple[str, ...]:
+    return ("claude", "plugin", "install", _plugin_key(plugin, marketplace), "-s", scope)
+
+
+def update_argv(plugin: str, marketplace: str, scope: str) -> tuple[str, ...]:
+    return ("claude", "plugin", "update", _plugin_key(plugin, marketplace), "-s", scope)
+
+
+def uninstall_argv(plugin: str, marketplace: str, scope: str) -> tuple[str, ...]:
+    return ("claude", "plugin", "uninstall", _plugin_key(plugin, marketplace), "-s", scope)
+
+
+# --- the two readers ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredPlugin:
+    """One install of one plugin in `installed_plugins.json` (a plugin may have several)."""
+
+    key: str
+    plugin: str
+    marketplace: str
+    scope: str
+    install_path: Path
+    version: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ListedPlugin:
+    """One row of `claude plugin list --json`; `cc-plugin-*@builtin` rows are marked."""
+
+    id: str
+    scope: str
+    version: str | None
+    enabled: bool
+    install_path: Path | None
+    builtin: bool
+
+
+def read_small_regular(path: Path, limit: int) -> bytes | None:
+    """The bytes of a regular file of at most `limit` bytes, else None: a link is never followed
+    (O_NOFOLLOW) and a FIFO cannot block the open (O_NONBLOCK, then it is not a regular file)."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        data = os.read(descriptor, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(descriptor)
+    return None if len(data) > limit else data
+
+
+def _load_json(raw: bytes | str) -> object:
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _split_key(key: str) -> tuple[str, str] | None:
+    plugin, at, marketplace = key.partition("@")
+    valid = at and NAME_RE.fullmatch(plugin) and NAME_RE.fullmatch(marketplace)
+    return (plugin, marketplace) if valid else None
+
+
+def _absolute(value: object) -> Path | None:
+    if isinstance(value, str) and value and "\0" not in value and os.path.isabs(value):
+        return Path(value)
+    return None
+
+
+def _registered(key: str, names: tuple[str, str], entry: object) -> RegisteredPlugin | None:
+    if not isinstance(entry, dict):
+        return None
+    scope, version = entry.get("scope"), entry.get("version")
+    install_path = _absolute(entry.get("installPath"))
+    if not isinstance(scope, str) or scope not in REGISTRY_SCOPES or install_path is None:
+        return None
+    if version is not None and not isinstance(version, str):
+        return None
+    return RegisteredPlugin(key, names[0], names[1], scope, install_path, version)
+
+
+def parse_installed_plugins(path: Path) -> tuple[RegisteredPlugin, ...]:
+    """`{"version": 2, "plugins": {"p@mk": [{scope, installPath, version, ...}]}}`."""
+    raw = read_small_regular(path, MAX_REGISTRY_BYTES)
+    document = None if raw is None else _load_json(raw)
+    if not isinstance(document, dict) or document.get("version") != 2:
+        return ()
+    plugins = document.get("plugins")
+    if not isinstance(plugins, dict):
+        return ()
+    found: list[RegisteredPlugin] = []
+    for key, installs in plugins.items():
+        names = _split_key(key) if isinstance(key, str) else None
+        if names is None or not isinstance(installs, list):
+            continue
+        entries = (_registered(key, names, entry) for entry in installs)
+        found.extend(entry for entry in entries if entry is not None)
+    return tuple(found)
+
+
+def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
+    """`[{id, version, scope, enabled, installPath, ...}]`; rows without a string id are dropped."""
+    document = _load_json(text)
+    if not isinstance(document, list):
+        return ()
+    rows: list[ListedPlugin] = []
+    for row in document:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        version = row.get("version")
+        scope = row.get("scope")
+        rows.append(
+            ListedPlugin(
+                row["id"],
+                scope if isinstance(scope, str) else "",
+                version if isinstance(version, str) else None,
+                row.get("enabled") is True,
+                _absolute(row.get("installPath")),
+                row["id"].endswith(f"@{BUILTIN_MARKETPLACE}"),
+            )
+        )
+    return tuple(rows)
+
+
+# --- the adapter ----------------------------------------------------------------------------
+
+
+class ClaudeAdapter(SkillsDirAdapter):
+    """Claude Code: native plugins through the CLI, skills as links."""
+
+    def __init__(
+        self,
+        runner: CommandRunner,
+        *,
+        marketplace_current: Callable[[str], Path],
+        config_dir: Path | None = None,
+        applier: DirectoryApplier | None = None,
+    ) -> None:
+        super().__init__(AGENT, runner, applier=applier)
+        self._current = marketplace_current
+        self._config_dir = config_dir
+
+    def plan_item(
+        self, item: CatalogItem, scope: ScopeRef, roots: Roots, opts: PlanOptions
+    ) -> tuple[PlannedOp, ...]:
+        if item.kind == "skill" or opts.mode == "skills-dir":
+            return super().plan_item(item, scope, roots, opts)
+        _plugin_key(item.name, item.marketplace)  # refuse a hostile name before any command
+        return (
+            PlannedOp(
+                "install",
+                AGENT,
+                "plugin",
+                item.name,
+                item.marketplace,
+                item.version,
+                "native",
+                scope.scope,
+                scope.scope_root,
+                plugin=item.name,
+            ),
+        )
+
+    def apply(self, op: PlannedOp) -> OpResult:
+        if op.mode != "native":
+            return super().apply(op)
+        try:
+            return OpResult(op, True, notes=self._apply_native(op))
+        except InstallError as error:
+            return OpResult(op, False, error_code=error.code, notes=(error.message,))
+
+    def list_installed(self, roots: Roots) -> tuple[InstalledItem, ...]:
+        config = self._config_dir if self._config_dir is not None else roots.home / ".claude"
+        registered = parse_installed_plugins(config / "plugins" / "installed_plugins.json")
+        plugins = tuple(
+            InstalledItem(
+                AGENT, "plugin", entry.plugin, entry.install_path, "native", None, entry.version
+            )
+            for entry in registered
+            if entry.marketplace != BUILTIN_MARKETPLACE
+        )
+        return plugins + super().list_installed(roots)
+
+    def _apply_native(self, op: PlannedOp) -> tuple[str, ...]:
+        scope = CLAUDE_SCOPES[op.scope]
+        plugin = op.plugin or op.name
+        if op.op == "remove":
+            self._run(op, uninstall_argv(plugin, op.marketplace, scope))
+            return ()
+        if op.op == "update":
+            self._run(op, marketplace_update_argv(op.marketplace))
+            self._run(op, update_argv(plugin, op.marketplace, scope))
+        elif op.op in ("install", "repair"):
+            self._run(op, marketplace_add_argv(self._current(op.marketplace), scope))
+            self._run(op, install_argv(plugin, op.marketplace, scope))
+        else:
+            return ()
+        return self._listed_notes(op, _plugin_key(plugin, op.marketplace))
+
+    def _run(self, op: PlannedOp, argv: tuple[str, ...]) -> str:
+        result = self._runner.run(argv, cwd=op.scope_root)
+        require_success(AGENT, result, what=" ".join(argv[1:3]))
+        return result.stdout
+
+    def _listed_notes(self, op: PlannedOp, key: str) -> tuple[str, ...]:
+        rows = parse_plugin_list(self._run(op, LIST_ARGV))
+        for row in rows:
+            if row.id == key and row.install_path is not None:
+                return (f"installPath:{row.install_path}",)
+        return ("unlisted",)

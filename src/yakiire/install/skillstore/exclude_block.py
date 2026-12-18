@@ -1,0 +1,272 @@
+"""Spec 5.5 step 5: the managed block of `<git common dir>/info/exclude`.
+
+The block lists `/.agents/skills/<name>/`, `/.claude/skills/<name>` and the single entry
+`/.yakiire/tmp/`, each prefixed with the repository-relative scope root for a `dir` layer (the
+spec gives repository-root-relative paths only; that is a spec gap, marked here). It never touches
+a tracked `.gitignore`.
+
+Where the file lives is decided with care (review LENS-5): git runs with an environment built from
+scratch (no GIT_DIR, GIT_WORK_TREE or other ambient variable, global and system config off,
+GIT_OPTIONAL_LOCKS=0, 120 s), the file is `realpath(git rev-parse --git-common-dir)/info/exclude`,
+and that common dir is accepted only when it belongs to the scope root: it is the repository's own
+`.git` folder, or the `.git` file of a linked worktree or submodule links back to the scope root
+(`gitdir` and `commondir` agree and the admin folder sits in `<common>/worktrees`, or
+`core.worktree` resolves to it). A `.git` file that points at another repository is refused.
+The file must be a regular file of ours and at most 1 MiB (a bigger one is refused, never cut);
+it is rewritten through a temporary file and one `os.replace` in the same folder. The only
+write outside the jail.
+"""
+
+import os
+import stat
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal
+
+from yakiire.core import proc
+from yakiire.core.safeio import UnsafeFile, read_untrusted_text
+from yakiire.install.errors import InstallError, install_error
+from yakiire.install.fsjail import AuditSink
+from yakiire.install.roots import real
+
+BEGIN_MARKER: Final = "# BEGIN yakiire managed entries"
+END_MARKER: Final = "# END yakiire managed entries"
+AGENTS_ROOT: Final = ".agents/skills"
+CLAUDE_ROOT: Final = ".claude/skills"
+TMP_ENTRY: Final = ".yakiire/tmp"
+GIT_TIMEOUT_S: Final = 120.0
+GIT_MAX_OUTPUT: Final = 1 << 20
+SMALL_FILE_BYTES: Final = 4096
+EXCLUDE_MAX_BYTES: Final = 1 << 20
+READ_CHUNK_BYTES: Final = 1 << 16
+FILE_MODE: Final = 0o644
+
+Runner = Callable[..., proc.RunResult]
+
+
+@dataclass(frozen=True, slots=True)
+class ExcludeResult:
+    path: Path | None
+    action: Literal["written", "noop", "removed", "skipped"]
+    entries: tuple[str, ...] = ()
+
+
+def block_entries(names: Sequence[str], *, prefix: str = "") -> tuple[str, ...]:
+    """The exclude entries of `names` (sorted); `prefix` is the repository-relative scope root."""
+    clean = prefix.strip("/")
+    base = f"/{clean}/" if clean else "/"
+    ordered = sorted(set(names))
+    return (
+        *(f"{base}{AGENTS_ROOT}/{name}/" for name in ordered),
+        *(f"{base}{CLAUDE_ROOT}/{name}" for name in ordered),
+        f"{base}{TMP_ENTRY}/",
+    )
+
+
+def write_exclude_block(
+    scope_root: Path,
+    names: Sequence[str],
+    *,
+    home: Path,
+    audit: AuditSink | None = None,
+    run: Runner = proc.run,
+    timeout_s: float = GIT_TIMEOUT_S,
+) -> ExcludeResult:
+    """Write (or, with no names, remove) the managed block; `skipped` outside a repository."""
+    git = _Git(run, _git_env(home), timeout_s)
+    root = real(scope_root)
+    found = _locate(git, root)
+    if found is None:
+        return ExcludeResult(None, "skipped")
+    path, prefix = found
+    entries = block_entries(names, prefix=prefix) if names else ()
+    action = _rewrite(path, entries, audit)
+    return ExcludeResult(path, action, entries)
+
+
+class _Git:
+    def __init__(self, run: Runner, env: dict[str, str], timeout_s: float) -> None:
+        self._run, self._env, self._timeout_s = run, env, timeout_s
+
+    def out(self, cwd: Path, *args: str) -> str | None:
+        """Stdout of `git <args>` (one line, stripped), or None when git exits non-zero."""
+        try:
+            result = self._run(
+                ["git", *args],
+                cwd=cwd,
+                env=self._env,
+                timeout_s=self._timeout_s,
+                max_output_bytes=GIT_MAX_OUTPUT,
+            )
+        except proc.ProcError as exc:
+            raise install_error(
+                "E_AGENT_CMD_FAILED", f"git could not be run: {exc}", {"program": "git"}
+            ) from exc
+        if result.returncode != 0:
+            return None
+        text = result.stdout
+        return (text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text)).strip()
+
+
+def _git_env(home: Path) -> dict[str, str]:
+    env = proc.pick_env(("PATH",))
+    env.update(
+        {
+            "HOME": str(home),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0",
+            "LC_ALL": "C",
+        }
+    )
+    return env
+
+
+def _locate(git: _Git, root: Path) -> tuple[Path, str] | None:
+    top = git.out(root, "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    toplevel = real(top)
+    if not root.is_relative_to(toplevel):
+        raise _refuse("toplevel", f"{toplevel} is not the scope root or a parent of it")
+    common_text = git.out(root, "rev-parse", "--git-common-dir")
+    if common_text is None:
+        raise _refuse("no_common_dir", "git did not report a common directory")
+    common = real(root / common_text)
+    _verify_link_back(git, toplevel, common)
+    relative = root.relative_to(toplevel).as_posix()
+    return common / "info" / "exclude", "" if relative == "." else relative
+
+
+def _verify_link_back(git: _Git, toplevel: Path, common: Path) -> None:
+    """Accept `common` only when the repository at `toplevel` really owns it."""
+    dot_git = toplevel / ".git"
+    try:
+        info = os.lstat(dot_git)
+    except OSError:
+        raise _refuse("no_dot_git", f"{toplevel} has no .git of its own") from None
+    if stat.S_ISDIR(info.st_mode):
+        if real(dot_git) != common:
+            raise _refuse("foreign_git_dir", f"{dot_git} is not {common}")
+        return
+    git_dir = _gitfile_target(dot_git, toplevel)
+    gitdir_file, commondir_file = git_dir / "gitdir", git_dir / "commondir"
+    if gitdir_file.is_file() and commondir_file.is_file():
+        linked = _small_text(gitdir_file)
+        shared = real(git_dir / _small_text(commondir_file))
+        in_worktrees = git_dir.parent == real(common / "worktrees")
+        if real(linked) == real(dot_git) and shared == common and in_worktrees:
+            return
+    elif git_dir == common:
+        worktree = git.out(toplevel, "config", "--file", str(git_dir / "config"), "core.worktree")
+        if worktree is not None and real(git_dir / worktree) == toplevel:
+            return
+    raise _refuse("foreign_git_dir", f"{dot_git} points at {git_dir}, which is not linked back")
+
+
+def _gitfile_target(dot_git: Path, toplevel: Path) -> Path:
+    text = _small_text(dot_git)
+    if not text.startswith("gitdir:"):
+        raise _refuse("bad_gitfile", f"{dot_git} is not a gitdir file")
+    return real(toplevel / text.removeprefix("gitdir:").strip())
+
+
+def _small_text(path: Path) -> str:
+    try:
+        return read_untrusted_text(path, max_bytes=SMALL_FILE_BYTES).strip()
+    except (UnsafeFile, OSError) as exc:
+        raise _refuse("unreadable_git_file", f"{path} cannot be read safely") from exc
+
+
+def _rewrite(
+    path: Path, entries: tuple[str, ...], audit: AuditSink | None
+) -> Literal["written", "noop", "removed"]:
+    existing = _read_exclude(path)
+    text = "" if existing is None else existing.decode("utf-8", "surrogateescape")
+    eol = "\r\n" if "\r\n" in text else "\n"
+    kept, had_block = _without_block(text.splitlines(keepends=True))
+    if entries:
+        if kept and not kept[-1].endswith(("\n", "\r")):
+            kept[-1] += eol
+        kept += [BEGIN_MARKER + eol, *(entry + eol for entry in entries), END_MARKER + eol]
+    new = "".join(kept).encode("utf-8", "surrogateescape")
+    if (existing is None and not entries) or new == existing:
+        return "noop"
+    if audit is not None:
+        audit.record(path)
+    _atomic_write(path, new)
+    return "written" if entries else "removed" if had_block else "noop"
+
+
+def _without_block(lines: list[str]) -> tuple[list[str], bool]:
+    kept: list[str] = []
+    inside = found = False
+    for line in lines:
+        bare = line.rstrip("\r\n")
+        if bare == BEGIN_MARKER:
+            inside = found = True
+        elif inside and bare == END_MARKER:
+            inside = False
+        elif not inside:
+            kept.append(line)
+    return kept, found
+
+
+def _read_exclude(path: Path) -> bytes | None:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        _require_info_dir(path.parent)
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise _refuse("exclude_not_regular", f"{path} is not a plain file of ours")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(path, flags)
+    try:
+        return _read_capped(fd, path)
+    finally:
+        os.close(fd)
+
+
+def _read_capped(fd: int, path: Path) -> bytes:
+    """All bytes of the open file; a file over the cap is refused, never read in part."""
+    chunks: list[bytes] = []
+    total = 0
+    while chunk := os.read(fd, READ_CHUNK_BYTES):
+        total += len(chunk)
+        if total > EXCLUDE_MAX_BYTES:
+            raise _refuse("exclude_too_large", f"{path} is larger than {EXCLUDE_MAX_BYTES} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _require_info_dir(info_dir: Path) -> None:
+    try:
+        info = os.lstat(info_dir)
+    except FileNotFoundError:
+        os.mkdir(info_dir, 0o755)
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise _refuse("info_not_a_folder", f"{info_dir} is not a folder")
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    temporary = path.with_name(f".yakiire-{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(temporary, flags, FILE_MODE)
+    try:
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+        raise
+
+
+def _refuse(reason: str, text: str) -> InstallError:
+    return install_error("E_PATH_ESCAPE", f"exclude block refused: {text}", {"reason": reason})
