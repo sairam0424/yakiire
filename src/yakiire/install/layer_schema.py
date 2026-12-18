@@ -11,7 +11,8 @@ other refusal (a wrong type, a bad name, an unknown agent) is `E_CONFIG_PARSE`.
 
 Nothing here reads a file or the environment. A message names the layer and, for a key, the key
 (shown with control characters escaped and cut short); it never repeats a value or a piece of the
-source. A name that ends up in a path is checked against `NAME_RE` here, so `../x` cannot get past.
+source. A name that ends up in a path is checked against `LAYER_NAME_RE` here, so `../x` cannot
+get past.
 """
 
 import re
@@ -38,7 +39,7 @@ MAX_PATH_CHARS: Final = 4096
 MAX_DESCRIPTION_CHARS: Final = 200
 EXTENSION_PREFIX: Final = "x-"
 
-NAME_RE: Final = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
+LAYER_NAME_RE: Final = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$")
 VERSION_RE: Final = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")
 ENV_NAME_RE: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _UNSAFE_TEXT_RE: Final = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -209,7 +210,7 @@ def _as_list(value: object, ref: str, key: str) -> Sequence[object]:
 
 
 def _name(value: object, ref: str, key: str) -> str:
-    if not isinstance(value, str) or NAME_RE.fullmatch(value) is None:
+    if not isinstance(value, str) or LAYER_NAME_RE.fullmatch(value) is None:
         raise _bad(ref, key, "must be a lowercase name of letters, digits, '.', '_' and '-'")
     return value
 

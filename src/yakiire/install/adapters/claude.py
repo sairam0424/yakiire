@@ -21,7 +21,7 @@ from yakiire.install.adapters.skills_dir import SkillsDirAdapter
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.roots import Roots
 from yakiire.install.runner import (
-    NAME_RE,
+    ARGV_NAME_RE,
     CommandRunner,
     require_success,
     vet_name,
@@ -133,7 +133,7 @@ def _load_json(raw: bytes | str) -> object:
 
 def _split_key(key: str) -> tuple[str, str] | None:
     plugin, at, marketplace = key.partition("@")
-    valid = at and NAME_RE.fullmatch(plugin) and NAME_RE.fullmatch(marketplace)
+    valid = at and ARGV_NAME_RE.fullmatch(plugin) and ARGV_NAME_RE.fullmatch(marketplace)
     return (plugin, marketplace) if valid else None
 
 

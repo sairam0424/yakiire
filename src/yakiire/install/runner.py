@@ -30,7 +30,7 @@ MAX_NAME_CHARS: Final = 100
 SHOWN_CHARS: Final = 40
 FORBIDDEN_FLAG: Final = "--accept-command"
 PLUGIN_PROGRAMS: Final = frozenset({"claude", "codex"})
-NAME_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+ARGV_NAME_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 USERINFO_RE: Final = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
 
 
@@ -73,7 +73,7 @@ def vet_name(label: str, value: str) -> str:
     if (
         not isinstance(value, str)
         or len(value) > MAX_NAME_CHARS
-        or NAME_RE.fullmatch(value) is None
+        or ARGV_NAME_RE.fullmatch(value) is None
     ):
         shown = repr(str(value)[:SHOWN_CHARS])
         raise install_error(

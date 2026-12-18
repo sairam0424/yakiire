@@ -67,7 +67,7 @@ STATUSES: Final[tuple[Status, ...]] = (
     "unlocked",
 )
 REASONS: Final[tuple[Reason, ...]] = ("source_changed", "installed_modified")
-_VERSION: Final = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}", re.ASCII)
+_LOCK_VERSION_RE: Final = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}", re.ASCII)
 _VERSION_WIDTH: Final = 4
 
 
@@ -115,7 +115,7 @@ class _Seen:
 
 
 def _versions(text: str) -> tuple[int, ...] | None:
-    if _VERSION.fullmatch(text) is None:
+    if _LOCK_VERSION_RE.fullmatch(text) is None:
         return None
     numbers = tuple(int(part) for part in text.split("."))
     return numbers + (0,) * (_VERSION_WIDTH - len(numbers))

@@ -56,7 +56,7 @@ MAX_NAME_CHARS: Final = 64
 MAX_TEXT_CHARS: Final = 128
 MAX_OWNERS: Final = 64
 MAX_DEPENDENCIES: Final = 64  # proposal
-NAME_RE: Final = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+ITEM_NAME_RE: Final = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -113,7 +113,11 @@ def _optional_text(value: object, where: str, limit: int) -> str | None:
 
 
 def _kebab(value: object, where: str) -> str:
-    if not isinstance(value, str) or len(value) > MAX_NAME_CHARS or not NAME_RE.fullmatch(value):
+    if (
+        not isinstance(value, str)
+        or len(value) > MAX_NAME_CHARS
+        or not ITEM_NAME_RE.fullmatch(value)
+    ):
         raise _invalid(f"{where} {shown_key(value)!r} is not a plain lowercase name", field=where)
     return value
 
@@ -220,7 +224,7 @@ def _skill(root: Path, plugin: str, item: os.DirEntry[str]) -> CatalogSkill | No
         return None
     if not os.path.lexists(os.path.join(item.path, SKILL_FILE)):
         return None
-    if len(item.name) > MAX_NAME_CHARS or not NAME_RE.fullmatch(item.name):
+    if len(item.name) > MAX_NAME_CHARS or not ITEM_NAME_RE.fullmatch(item.name):
         raise install_error(
             "E_SKILL_INVALID",
             f"plugin {plugin!r}: skill folder {shown_key(item.name)!r} is not a plain name",

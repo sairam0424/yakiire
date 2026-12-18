@@ -2,8 +2,8 @@
 
 A persona is `<mk>/config/personas/<name>.yaml` and a group is `<mk>/config/groups/<name>.yaml`
 (`<mk>` is the marketplace copy). The name goes into a path, so it must be a plain lowercase name
-(`NAME_RE`): `../x` and `a/b` have no file. `engineer` is shipped and asks for nothing beyond the
-catalog's always-on items; a file of the same name in the marketplace replaces it.
+(`LAYER_NAME_RE`): `../x` and `a/b` have no file. `engineer` is shipped and asks for nothing beyond
+the catalog's always-on items; a file of the same name in the marketplace replaces it.
 
 `defaults.yaml` is the built-in base of the company layer. It is read through `importlib.resources`
 (the file ships inside the package), never by a path built from `__file__`.
@@ -13,7 +13,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Final
 
-from yakiire.install.layer_schema import NAME_RE
+from yakiire.install.layer_schema import LAYER_NAME_RE
 
 CONFIG_DIR: Final = "config"
 PERSONA_DIR: Final = "personas"
@@ -26,7 +26,7 @@ BUILTIN_PERSONAS: Final = {
 
 def valid_name(name: str) -> bool:
     """True for a name that is safe to put in a file name."""
-    return NAME_RE.fullmatch(name) is not None
+    return LAYER_NAME_RE.fullmatch(name) is not None
 
 
 def persona_file(marketplace_dir: Path | None, name: str) -> Path | None:
