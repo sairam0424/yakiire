@@ -178,6 +178,65 @@ def test_text_without_an_unsafe_character_is_kept_exactly() -> None:
     assert error.details == {"path": text, "paths": [text]}
 
 
+# A message that mixes text `printable` already escaped (its backslash doubled) with raw text that
+# has a single backslash and a raw control character: the first backslashes stay doubled, the
+# second one stays single, only the control characters become escapes.
+MIXED_RAW: Final = printable("a\\b") + " C:\\dir\x1b[2K\n"
+MIXED_SHOWN: Final = "a\\\\b C:\\dir\\x1b[2K\\n"
+
+UNSAFE_BESIDES_THE_SEVEN: Final = [
+    ("lone-surrogate", "a\udcffb", "a\\udcffb"),
+    ("paragraph-separator", "a\u2029b", "a\\u2029b"),
+    ("delete", "a\x7fb", "a\\x7fb"),
+]
+
+
+def test_a_backslash_survives_in_a_message_that_also_holds_a_raw_control_char() -> None:
+    error = install_error("E_SKILL_INVALID", MIXED_RAW)
+    assert error.message == MIXED_SHOWN
+    assert str(error) == f"E_SKILL_INVALID: {MIXED_SHOWN}"
+    assert_clean(error)
+
+
+def test_a_backslash_survives_in_every_string_of_the_details_too() -> None:
+    details: dict[str, object] = {
+        "path": MIXED_RAW,
+        "paths": [MIXED_RAW],
+        "nested": {"inner": (MIXED_RAW,)},
+        MIXED_RAW: 1,
+    }
+    error = install_error("E_SKILL_INVALID", "refused", details)
+    assert error.details == {
+        "path": MIXED_SHOWN,
+        "paths": [MIXED_SHOWN],
+        "nested": {"inner": (MIXED_SHOWN,)},
+        MIXED_SHOWN: 1,
+    }
+    assert_clean(error)
+
+
+def test_a_stderr_with_a_backslash_path_and_a_raw_escape_keeps_its_backslashes() -> None:
+    stderr = "fatal: C:\\dir\\file\x1b[2K\n"
+    error = agent_command_failed("claude-code", "plugin install", 1, stderr)
+    assert error.message == "claude-code plugin install exited 1: fatal: C:\\dir\\file\\x1b[2K"
+    assert error.details["stderr_tail"] == "fatal: C:\\dir\\file\\x1b[2K\\n"
+    assert_clean(error)
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [(case[1], case[2]) for case in UNSAFE_BESIDES_THE_SEVEN],
+    ids=[case[0] for case in UNSAFE_BESIDES_THE_SEVEN],
+)
+def test_a_surrogate_a_paragraph_separator_and_delete_are_shown_escaped(
+    raw: str, shown: str
+) -> None:
+    error = install_error("E_SKILL_INVALID", f"{raw} bad", {"path": raw, raw: [raw]})
+    assert error.message == f"{shown} bad"
+    assert error.details == {"path": shown, shown: [shown]}
+    assert_clean_showing(error, shown)
+
+
 def test_the_error_code_and_exit_status_do_not_change() -> None:
     error = install_error("E_SECURITY_GATE", "a\x1b[2Jb")
     assert (error.code, error.exit_code) == ("E_SECURITY_GATE", 3)
@@ -265,7 +324,7 @@ def test_an_unreadable_member_named_with_a_terminal_escape_is_shown_escaped(
         error = raised(lambda: strict_manifest(skill))
     finally:
         (skill / raw).chmod(READABLE_MODE)
-    assert_clean(error)
+    assert_clean_showing(error, shown)
 
 
 # --- skillstore/validate.py -----------------------------------------------------------------
@@ -476,7 +535,7 @@ def test_a_path_that_leaves_the_scope_root_is_refused_without_a_control_characte
     jail = new_jail(make_scope(tmp_path))
     error = raised(lambda: jail.path(f"../{raw}"))
     assert error.code == "E_PATH_ESCAPE"
-    assert_clean(error)
+    assert_clean_showing(error, shown)
 
 
 # --- runner.py ------------------------------------------------------------------------------
@@ -507,7 +566,7 @@ def test_a_program_name_with_a_terminal_escape_is_shown_escaped(
     runner = Runner(env=world.env, cwd=world.home)
     error = raised(lambda: runner.run([raw, "--version"]))
     assert error.code == "E_AGENT_CMD_FAILED"
-    assert_clean(error)
+    assert_clean_showing(error, shown)
 
 
 # --- adapters/claude.py ---------------------------------------------------------------------
