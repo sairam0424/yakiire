@@ -1141,7 +1141,7 @@ def test_a_checkout_where_the_branch_has_landed_passes_the_guards_and_the_deriva
     if found is not None:
         (tmp_path / PLANNING_FOLDER).symlink_to(found[0].parents[1], target_is_directory=True)
     clone = landed_clone(REPO_ROOT, tmp_path)
-    readers = (Path(__file__).name, "test_judge_j3_late_rows.py")
+    readers = (Path(__file__).name, "test_judge_j3_late_rows.py", "test_judge_hardening_rows.py")
     assert set(LANDED_TESTS) == {*JUDGE_FILES[:2], *(f"tests/contracts/{name}" for name in readers)}
     command = [sys.executable, "-m", "pytest", *LANDED_TESTS, "--deselect", request.node.nodeid]
     command += ["-k", f"not {request.node.name}", "-rsp", "-p", "no:cacheprovider"]

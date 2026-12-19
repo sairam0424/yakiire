@@ -168,4 +168,35 @@ LATE_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
+# The hardening wave (19 December 2026). Wave 2 is on `main`, so its source files are existing files
+# and an edit of one is blamed against `main` unless it is listed. SRC_EDITS cannot hold these rows:
+# it is DERIVED from the plan against the B1 merge, where these files do not exist. Each row is the
+# owner's answer to one finding (the OD10 number is a PROPOSAL until the owner issues it); the
+# pins are in `test_judge_hardening_rows.py`.
+HARDENING_SRC_EDITS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "src/yakiire/install/adapters/claude.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane a-escapes, finding R-2"
+        ),
+        "src/yakiire/install/errors.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane a-escapes, finding R-2"
+        ),
+        "src/yakiire/install/fsjail.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane c-fs, findings R-4 and R-7"
+        ),
+        "src/yakiire/install/gate.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane e-gate, finding R-6"
+        ),
+        "src/yakiire/install/skillstore/exclude_block.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane c-fs, finding R-7"
+        ),
+        "src/yakiire/install/skillstore/swap.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane b-swap, finding R-3"
+        ),
+        "src/yakiire/supplychain/events.py": (
+            "OD10: owner-approved 19 December 2026, hardening lane d-events, finding R-5"
+        ),
+    }
+)
+
 APPROVED_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType({**TEST_EDITS, **LATE_TEST_EDITS})

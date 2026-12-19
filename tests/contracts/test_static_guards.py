@@ -84,7 +84,12 @@ from tests.contracts.guards_b import (
     unexpected_changes,
 )
 from tests.contracts.need_base import need_base, need_main_base
-from tests.contracts.owner_approved_edits import APPROVED_TEST_EDITS, NEVER_ALLOWED_FILES, SRC_EDITS
+from tests.contracts.owner_approved_edits import (
+    APPROVED_TEST_EDITS,
+    HARDENING_SRC_EDITS,
+    NEVER_ALLOWED_FILES,
+    SRC_EDITS,
+)
 from tests.support.paths import REPO_ROOT
 
 refuse_judge_file_changes(REPO_ROOT)  # at import (residual: a conftest.py that ignores this module)
@@ -503,7 +508,9 @@ def test_the_allowed_lists_are_the_ones_of_the_plan() -> None:
     } == LANE_STUBS
     assert {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"} == EXPECTED_DEPENDENCIES_ADDED
     # The owner's allow-list (OD7) is added to the plan's list against main, and to nothing else.
-    assert allowed_modifications(DiffBase(MAIN, SOME_SHA)) == A2_ALLOWED_VS_MAIN | set(SRC_EDITS)
+    assert allowed_modifications(DiffBase(MAIN, SOME_SHA)) == (
+        A2_ALLOWED_VS_MAIN | set(SRC_EDITS) | set(HARDENING_SRC_EDITS)
+    )
     assert set(SRC_EDITS).isdisjoint(A2_ALLOWED_VS_MAIN | DOC_FILES)
     # B1 is on main, so the five stubs are modified since main as well as since the tag. The one
     # stub that lane S12 edits needs a row against main (it is allowed against the tag through
@@ -612,7 +619,9 @@ def allowed_modifications(base: DiffBase) -> frozenset[str]:
     """The files besides the judge's folders that may be modified since `base`: the A2 list of the
     plan and the source files the owner approved (SRC_EDITS, decision OD7) against main, the five
     lane stubs and the four docs against the tag."""
-    return (A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)) if base.is_main else LANE_STUBS | DOC_FILES
+    if base.is_main:
+        return A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS) | frozenset(HARDENING_SRC_EDITS)
+    return LANE_STUBS | DOC_FILES
 
 
 def unexpected_since(repo: Path, base: DiffBase) -> tuple[Change, ...]:
@@ -770,7 +779,9 @@ def test_the_lists_that_hold_against_the_tag_are_the_strict_ones() -> None:
 def test_the_lists_that_hold_against_main_are_those_of_the_plan() -> None:
     for source in (ORIGIN_MAIN, MAIN):
         from_main = DiffBase(source, SOME_SHA)
-        assert allowed_modifications(from_main) == A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS)
+        assert allowed_modifications(from_main) == (
+            A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS) | frozenset(HARDENING_SRC_EDITS)
+        )
 
 
 def test_a_test_or_workflow_is_seen_even_when_the_allowed_list_names_it(tmp_path: Path) -> None:
