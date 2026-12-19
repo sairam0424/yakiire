@@ -11,6 +11,7 @@ times, and a name that stays taken is a typed refusal.
 
 import errno
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -452,4 +453,28 @@ def test_an_interrupted_write_removes_the_temporary_file_and_leaves_the_exclude_
         with pytest.raises(KeyboardInterrupt):
             write_exclude_block(repo, NAMES, home=world.home)
     assert text_of(repo) == before
+    assert temporaries(repo) == []
+
+
+TEMP_NAME = re.compile(r"\.yakiire-[0-9a-f]{16}\.tmp")
+
+
+@pytest.mark.git
+@needs_git
+def test_the_temporary_name_is_sixteen_random_hex_digits_and_differs_between_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: TempWorld
+) -> None:
+    """No patched `secrets`: the real token is what is named, and it is not a constant."""
+    repo = make_repo(tmp_path / "repo")
+    events: list[tuple[str, int]] = []
+    with monkeypatch.context() as patch:
+        spy_replace(patch, events)
+        first = write_exclude_block(repo, NAMES, home=world.home)
+        second = write_exclude_block(repo, NAMES[:1], home=world.home)
+    assert first.action == "written"
+    assert second.action == "written"
+    names = [name.removeprefix("replace:") for name, _ in events]
+    assert len(names) == 2
+    assert all(TEMP_NAME.fullmatch(name) for name in names), names
+    assert names[0] != names[1]
     assert temporaries(repo) == []

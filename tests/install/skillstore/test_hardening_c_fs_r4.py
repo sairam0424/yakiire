@@ -193,3 +193,61 @@ def test_the_process_users_private_group_is_not_the_jails_private_group(
     assert info.value.code == "E_PATH_ESCAPE"
     assert info.value.details.get("reason") == "writable_by_others"
     assert not (scope / ".agents" / "skills").exists()
+
+
+def report_owner_of(monkeypatch: pytest.MonkeyPatch, folder: Path, *, owner: int) -> None:
+    """On top of whatever `os.fstat` already reports, `folder` alone belongs to `owner`."""
+    target = os.stat(folder)
+    key = (target.st_dev, target.st_ino)
+    current_fstat = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        info = current_fstat(fd)
+        if (info.st_dev, info.st_ino) != key:
+            return info
+        return with_owner_and_group(info, owner=owner, group=info.st_gid)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_private_group_does_not_stand_in_for_ownership_of_the_folder_under_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Every folder is the jail user's own, with the jail user's private group, except the one
+    under test: it is someone else's, 0775, in the jail user's private group. Only that folder may
+    be refused, and the refusal must name it, so a mutant that lets the group replace ownership
+    cannot hide behind a refusal that comes from another folder.
+    """
+    scope, target = folder_with_mode(tmp_path, where, 0o775)
+    with monkeypatch.context() as patch:
+        report_every_folder_as(
+            patch, owner=STRANGER, group=STRANGER, egid=STRANGER, process_euid=OWNER
+        )
+        report_owner_of(patch, target, owner=OWNER)
+        with pytest.raises(InstallError) as info:
+            new_jail(scope, euid=STRANGER).mkdirs(CANONICAL)
+    assert info.value.code == "E_PATH_ESCAPE"
+    assert info.value.details.get("reason") == "not_owned"
+    assert info.value.details.get("path") == (str(scope) if where == "scope_root" else ".agents")
+    assert not (scope / ".agents" / "skills").exists()
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_a_private_group_does_not_stand_in_for_ownership_when_every_folder_is_foreign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Every folder belongs to someone else (0775 where it matters) but to the jail user's own
+    private group: the first folder the jail meets, the scope root, is the one it refuses.
+    """
+    scope, _ = folder_with_mode(tmp_path, where, 0o775)
+    with monkeypatch.context() as patch:
+        report_every_folder_as(
+            patch, owner=OWNER, group=STRANGER, egid=STRANGER, process_euid=OWNER
+        )
+        with pytest.raises(InstallError) as info:
+            new_jail(scope, euid=STRANGER).mkdirs(CANONICAL)
+    assert info.value.code == "E_PATH_ESCAPE"
+    assert info.value.details.get("reason") == "not_owned"
+    assert info.value.details.get("path") == str(scope)
+    assert not (scope / ".agents" / "skills").exists()
