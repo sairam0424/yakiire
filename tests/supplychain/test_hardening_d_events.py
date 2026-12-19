@@ -47,6 +47,13 @@ BECOMES_PLACEHOLDER: Final[list[str]] = [
     "see file:///home/a/x",
     "FILE:///Users/a/x",
     "file://localhost/Users/a/x",
+    # the scheme file:// after a `+`, a `-` or a `.`: a VCS file URL names a folder as well
+    "git+file:///Users/a/x",
+    "hg+file:///home/a/r",
+    "(git+file:///Users/alice/repo)",
+    "pip install git+file:///home/a/r#egg=x",
+    "x-file:///Users/a/x",
+    "x.file:///Users/a/x",
     # a drive letter or a UNC share after a boundary
     "(C:\\Users\\alice\\x)",
     "path=D:/work/x",
@@ -75,6 +82,8 @@ STAYS_UNCHANGED: Final[list[str]] = [
     "skill:basic@local",
     "sha256:ab12cd34",
     "profile://host/x",
+    "mobile://h/x",
+    "9file://h/x",
     # ordinary text with a slash that follows no boundary
     "and/or",
     "a/b",
