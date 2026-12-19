@@ -154,6 +154,16 @@ def test_every_string_of_the_details_is_made_safe_at_any_depth(raw: str, shown: 
     assert (kept["count"], kept["flag"], kept["nothing"]) == (7, True, None)
 
 
+@pytest.mark.parametrize(("raw", "shown"), RAW_AND_SHOWN, ids=HOSTILE_IDS)
+def test_a_hostile_key_of_a_nested_mapping_is_made_safe_at_any_depth(raw: str, shown: str) -> None:
+    details: dict[str, object] = {"outer": {raw: {raw: 1}}, "rows": [{raw: 1}]}
+    error = install_error("E_SKILL_INVALID", "refused", details)
+    assert_clean(error)
+    kept = error.details
+    assert kept["outer"] == {shown: {shown: 1}}
+    assert kept["rows"] == [{shown: 1}]
+
+
 def test_the_details_given_by_the_caller_are_not_changed() -> None:
     raw = "a\x1b]52;c;aGk=\x07b"
     details: dict[str, object] = {"paths": [raw]}
