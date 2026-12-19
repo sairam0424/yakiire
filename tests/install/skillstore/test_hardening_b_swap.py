@@ -266,6 +266,9 @@ def test_a_leftover_that_vanishes_during_the_sweep_is_skipped_not_fatal(
 
     monkeypatch.setattr(os, "listdir", listing)
     assert sweep_leftovers(jail, now=time.time()) == (real_one,)
+    # Path.iterdir() calls os.listdir on Python 3.12 (os.scandir on 3.13): put the real one back
+    # before the folder is listed, or the helper lists the injected name too.
+    monkeypatch.undo()
     assert tmp_entries(scope) == []
 
 
