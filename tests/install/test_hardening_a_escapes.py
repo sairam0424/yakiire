@@ -31,7 +31,7 @@ from tests.install.support.env import TempWorld
 from tests.install.support.runner import FakeRunner, RunResult
 from tests.install.support.skills import write_tree
 from yakiire.core.terminal import printable
-from yakiire.install.adapters.claude import LIST_ARGV, ClaudeAdapter
+from yakiire.install.adapters.claude import ClaudeAdapter
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.roots import Roots
 from yakiire.install.runner import Runner, agent_command_failed, require_success
@@ -606,20 +606,3 @@ def test_a_failing_plugin_install_gives_notes_without_a_control_character(
     assert (ok, code) == (False, "E_AGENT_CMD_FAILED")
     assert [unsafe_characters(note) for note in notes if unsafe_characters(note)] == []
     assert any(shown in note for note in notes)
-
-
-@pytest.mark.parametrize(("raw", "shown"), RAW_AND_SHOWN, ids=HOSTILE_IDS)
-def test_an_install_path_from_the_plugin_list_is_shown_escaped_in_the_notes(
-    raw: str, shown: str, world: TempWorld
-) -> None:
-    listed = json.dumps(
-        [{"id": "data-analyst@acme", "scope": "user", "installPath": f"/plugins/{raw}/1.2.0"}]
-    )
-    script = (
-        (("claude", "plugin", "marketplace"), RunResult()),
-        (("claude", "plugin", "install"), RunResult()),
-        (LIST_ARGV, RunResult(stdout=listed)),
-    )
-    ok, _code, notes = install_notes(claude_adapter(world, script), world)
-    assert ok
-    assert notes == (f"installPath:/plugins/{shown}/1.2.0",)

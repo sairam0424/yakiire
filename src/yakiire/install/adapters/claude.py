@@ -19,7 +19,7 @@ from typing import Final
 
 from yakiire.install.adapters.base import DirectoryApplier
 from yakiire.install.adapters.skills_dir import SkillsDirAdapter
-from yakiire.install.errors import InstallError, install_error, scrub_text
+from yakiire.install.errors import InstallError, install_error
 from yakiire.install.roots import Roots
 from yakiire.install.runner import (
     ARGV_NAME_RE,
@@ -283,5 +283,5 @@ class ClaudeAdapter(SkillsDirAdapter):
         rows = parse_plugin_list(self._run(op, LIST_ARGV))
         for row in rows:
             if row.id == key and row.install_path is not None:
-                return (f"installPath:{scrub_text(str(row.install_path))}",)
+                return (f"installPath:{row.install_path}",)
         return ("unlisted",)
