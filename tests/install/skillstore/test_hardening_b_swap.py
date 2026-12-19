@@ -30,7 +30,12 @@ from yakiire.core.ids import new_ulid
 from yakiire.install.errors import InstallError
 from yakiire.install.fsjail import FsJail
 from yakiire.install.skillstore.stage import StagedSkill
-from yakiire.install.skillstore.swap import install_staged, sweep_leftovers
+from yakiire.install.skillstore.swap import (
+    drift_state,
+    install_staged,
+    remove_skill_dir,
+    sweep_leftovers,
+)
 
 world = fixtures.world
 write_audit = fixtures.write_audit
@@ -178,6 +183,9 @@ def test_a_failed_roll_back_names_the_kept_copy_and_the_copy_outlives_the_sweep_
     assert kept in str(info.value)
     assert info.value.details["reason"] == "revert_failed"
     assert info.value.details["previous_copy"] == kept
+    assert info.value.details["previous_copy_path"] == str(
+        sc.scope / ".yakiire" / "tmp" / kept_name
+    )
     assert content_map(sc.scope / ".yakiire" / "tmp" / kept_name) == sc.before
     assert tmp_entries(sc.scope) == [kept_name]
     assert not installed_dir(sc.scope).exists()
@@ -287,3 +295,193 @@ def test_a_staged_name_that_is_not_one_plain_name_is_refused_and_nothing_is_writ
     assert info.value.details["reason"] == "bad_name"
     assert content_map(scope / ".agents") == before
     assert tmp_entries(scope) == []
+
+
+# --- (b2) the roll-back looks at the folders, not at a flag -------------------------------------
+
+
+def interrupt_after_replace(
+    monkeypatch: pytest.MonkeyPatch, number: int, error: BaseException
+) -> None:
+    """Wrap os.replace so that call `number` completes and then raises `error`: a signal that
+    lands in the instant after a rename returned, before the next line of the swap runs."""
+    real = os.replace
+    calls: list[int] = []
+
+    def wrapper(
+        src: str, dst: str, *, src_dir_fd: int | None = None, dst_dir_fd: int | None = None
+    ) -> None:
+        calls.append(len(calls) + 1)
+        real(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        if len(calls) == number:
+            raise error
+
+    monkeypatch.setattr(os, "replace", wrapper)
+
+
+def test_an_interrupt_right_after_the_first_rename_still_puts_the_old_folder_back(
+    tmp_path: Path, write_audit: WriteAudit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old copy was moved but the line that notes it had not run yet: the destination is
+    empty and the old copy is parked, and that is what decides, not a flag."""
+    sc = replace_scenario(tmp_path, write_audit, installed_age_s=3 * ONE_HOUR)
+    interrupt_after_replace(monkeypatch, 1, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        sc.replace()
+    assert content_map(installed_dir(sc.scope)) == sc.before
+    assert tmp_entries(sc.scope) == []
+
+
+def test_an_interrupt_right_after_the_second_rename_keeps_the_new_skill_and_never_says_copy_back(
+    tmp_path: Path, write_audit: WriteAudit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new skill is already in place: the old copy must not be moved over it, and the
+    interrupt must not carry a note that tells the user to copy the old skill back."""
+    sc = replace_scenario(tmp_path, write_audit, installed_age_s=3 * ONE_HOUR)
+    interrupt_after_replace(monkeypatch, 2, KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt) as info:
+        sc.replace()
+    assert (installed_dir(sc.scope) / "notes.md").read_text() == SECOND_VERSION["notes.md"]
+    assert getattr(info.value, "__notes__", []) == []
+    assert tmp_entries(sc.scope) == sc.kept_copies()
+    assert len(sc.kept_copies()) == 1
+
+
+def test_an_interrupt_still_rolls_back_when_the_folders_cannot_be_looked_at(
+    tmp_path: Path, write_audit: WriteAudit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a look at the destination or at the old copy fails, the answer is to try the
+    put-back, which refuses by itself when the destination is taken."""
+    sc = replace_scenario(tmp_path, write_audit, installed_age_s=3 * ONE_HOUR)
+    real_stat = os.stat
+    armed: list[bool] = []
+
+    def stat(
+        path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        if armed and dir_fd is not None and (path == "slugify" or path.endswith(".old")):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    def on_phase(phase: str) -> None:
+        if phase == "dest-moved":
+            armed.append(True)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(KeyboardInterrupt):
+        sc.replace(on_phase)
+    assert armed == [True]
+    assert content_map(installed_dir(sc.scope)) == sc.before
+    assert tmp_entries(sc.scope) == []
+
+
+# --- (a2) the stamp that gives the grace may fail ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [(errno.EPERM, "not_writable"), (errno.EIO, "write_failed")],
+    ids=["not-the-owner", "io-error"],
+)
+def test_a_stamp_that_fails_is_a_typed_error_and_the_installed_skill_is_untouched(
+    tmp_path: Path, write_audit: WriteAudit, monkeypatch: pytest.MonkeyPatch, code: int, reason: str
+) -> None:
+    """Setting explicit times needs the owner of the folder; a rename does not. A folder the
+    user can rename but does not own must be refused with a typed error, not a bare OSError."""
+    sc = replace_scenario(tmp_path, write_audit)
+    real_utime = os.utime
+
+    def utime(target: int | str, times: tuple[float, float] | None = None) -> None:
+        if isinstance(target, int):
+            raise OSError(code, os.strerror(code))
+        real_utime(target, times)
+
+    monkeypatch.setattr(os, "utime", utime)
+    with pytest.raises(InstallError) as info:
+        sc.replace()
+    assert info.value.code == "E_PATH_ESCAPE"
+    assert info.value.details["reason"] == reason
+    assert info.value.details["path"] == f"{CANONICAL}/slugify"
+    assert content_map(installed_dir(sc.scope)) == sc.before
+    assert tmp_entries(sc.scope) == []
+
+
+# --- (d2) an entry that cannot be read ------------------------------------------------------
+
+
+def test_a_leftover_that_cannot_be_read_is_reported_and_the_others_are_still_removed(
+    tmp_path: Path, write_audit: WriteAudit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope = make_scope(tmp_path)
+    jail = new_jail(scope, write_audit)
+    jail.mkdirs(STAGE_AREA)
+    area = scope / ".yakiire" / "tmp"
+    unreadable, other = new_ulid(), new_ulid() + ".old"
+    for name in (unreadable, other):
+        (area / name).mkdir()
+    _age_all(area, (unreadable, other))
+    real_stat = os.stat
+
+    def stat(
+        path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        if dir_fd is not None and path == unreadable:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "stat", stat)
+    with pytest.raises(InstallError) as info:
+        sweep_leftovers(jail, now=time.time())
+    assert info.value.details["reason"] == "sweep_incomplete"
+    assert info.value.details["removed"] == [other]
+    failed = info.value.details["failed"]
+    assert isinstance(failed, dict) and list(failed) == [unreadable]
+    assert f"{STAGE_AREA}/{unreadable}" in failed[unreadable]
+    assert unreadable in str(info.value)
+    assert tmp_entries(scope) == [unreadable]
+
+
+# --- (e2) the name is checked where the store reads and deletes, not only where it installs ------
+
+NOT_ONE_PLAIN_NAME = ["a/b", "a/../b", "..", ".", "", "A", "x\n", "a" * 65]
+
+
+def scope_with_a_nested_folder(tmp_path: Path, write_audit: WriteAudit) -> tuple[Path, FsJail]:
+    """A scope where `skills/a/b` is a real folder inside the folder of another skill `a`."""
+    scope = make_scope(tmp_path)
+    jail = new_jail(scope, write_audit)
+    nested = installed_dir(scope, "a") / "b"
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_text("nested\n")
+    return scope, jail
+
+
+@pytest.mark.parametrize("bad", NOT_ONE_PLAIN_NAME, ids=repr)
+def test_drift_state_refuses_a_name_that_is_not_one_plain_name(
+    tmp_path: Path, write_audit: WriteAudit, bad: str
+) -> None:
+    _, jail = scope_with_a_nested_folder(tmp_path, write_audit)
+    with pytest.raises(InstallError) as info:
+        drift_state(jail, skills_root=CANONICAL, name=bad, recorded_sha256="0" * 64)
+    assert info.value.code == "E_SKILL_INVALID"
+    assert info.value.details["reason"] == "bad_name"
+
+
+@pytest.mark.parametrize("bad", NOT_ONE_PLAIN_NAME, ids=repr)
+def test_remove_skill_dir_refuses_a_name_that_is_not_one_plain_name_and_deletes_nothing(
+    tmp_path: Path, write_audit: WriteAudit, bad: str
+) -> None:
+    """With a stored target equal to the path derived from the bad name, the poisoned-target
+    check agrees with itself; only the name check stops `a/b` from deleting a folder inside
+    another skill."""
+    scope, jail = scope_with_a_nested_folder(tmp_path, write_audit)
+    before = content_map(scope / ".agents")
+    stored = scope / ".agents" / "skills" / bad
+    with pytest.raises(InstallError) as info:
+        remove_skill_dir(
+            jail, skills_root=CANONICAL, name=bad, stored_target=stored, is_last_row=True
+        )
+    assert info.value.code == "E_SKILL_INVALID"
+    assert info.value.details["reason"] == "bad_name"
+    assert content_map(scope / ".agents") == before

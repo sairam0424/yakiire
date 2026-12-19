@@ -15,7 +15,10 @@ through the jail (LENS-4). The sweep ages a folder by its mtime and a rename kee
 the folder about to be retired gets its mtime set to now first; without that the `.old` copy of a
 skill installed days ago would be swept at the very next run and the hour of grace never applied
 (R-3a). When the old folder cannot be moved back, it is never deleted: the error names where it is
-kept (R-3c). The name of the skill is checked again before it is joined to a path (R-3e).
+kept (R-3c). Whether to move the old folder back is read from the folders (parked in the stage area
+and nothing at the destination), never from a flag a signal can outrun. The name of the skill
+is checked again before it is joined to a path, in the install, the drift read and the delete
+(R-3e).
 
 Adoption and drift read the folder with `strict_manifest`, so a link, a special file or a link in
 place of the folder is refused where the plain folder hash would not see it (LENS-1); an adopted
@@ -23,6 +26,7 @@ folder must also pass the exact-mode layout check. A delete re-derives its targe
 and refuses a stored path that differs (the destructive verbs).
 """
 
+import errno
 import os
 import stat
 import time
@@ -32,7 +36,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from yakiire.core.ids import is_ulid
-from yakiire.core.skillfmt.constants import MAX_NAME_LEN, NAME_RE
+from yakiire.install.adapters.base import require_skill_name
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.fsjail import FsJail
 from yakiire.install.roots import real
@@ -44,6 +48,7 @@ OLD_SUFFIX: Final = ".old"
 MAX_LEFTOVER_AGE_S: Final = 3600.0
 # What the swap answers by rolling back: a failure, and the two ways a live process is told to stop.
 _UNWIND: Final[tuple[type[BaseException], ...]] = (Exception, KeyboardInterrupt, SystemExit)
+_DENIED: Final = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
 
 Action = Literal["created", "replaced", "noop", "adopted"]
 PhaseHook = Callable[[str], None]
@@ -83,7 +88,7 @@ def install_staged(
     """Place `staged` at `<skills_root>/<name>`: create, replace, adopt or leave it (noop)."""
     _require_root(jail, skills_root)
     try:
-        _require_plain_name(staged.name)
+        require_skill_name(staged.name)
         rel = f"{skills_root}/{staged.name}"
         dest = jail.path(rel)
         action = _decide(jail, staged, rel, dest, recorded_sha256, force)
@@ -105,6 +110,7 @@ def drift_state(
 ) -> Literal["clean", "modified", "missing"]:
     """Compare the installed folder with the recorded installed hash (a link is refused)."""
     _require_root(jail, skills_root)
+    require_skill_name(name)
     rel = f"{skills_root}/{name}"
     if jail.lstat(rel) is None:
         return "missing"
@@ -116,6 +122,7 @@ def remove_skill_dir(
 ) -> Literal["removed", "kept", "absent"]:
     """Delete the shared folder only with the last row, and only at the re-derived path."""
     _require_root(jail, skills_root)
+    require_skill_name(name)
     rel = f"{skills_root}/{name}"
     derived = jail.path(rel)
     if real(stored_target.parent) / stored_target.name != real(derived.parent) / derived.name:
@@ -182,8 +189,8 @@ def _sweep_error(removed: tuple[str, ...], failed: dict[str, InstallError]) -> I
     first = next(iter(failed.values()))
     return install_error(
         first.code,
-        f"{len(failed)} leftover(s) in {STAGE_PARENT} could not be removed "
-        f"({', '.join(failed)}); {len(removed)} were removed: {first.message}",
+        f"could not remove {len(failed)} of the leftover folders in {STAGE_PARENT} "
+        f"({', '.join(failed)}); the others were removed: {first.message}",
         {
             "reason": "sweep_incomplete",
             "removed": list(removed),
@@ -205,18 +212,6 @@ def _require_root(jail: FsJail, skills_root: str) -> None:
             "E_PATH_ESCAPE",
             f"{skills_root} is not a skills folder of this scope",
             {"reason": "not_allowed_dir", "path": skills_root},
-        )
-
-
-def _require_plain_name(name: str) -> None:
-    """The staged name comes from a frontmatter and is joined to a path: it must be one plain
-    skill name. The jail refuses only empty, `.` and `..` segments, so `a/b` would pass it and
-    land inside the folder `a`, and `a` may be another skill or a link."""
-    if len(name) > MAX_NAME_LEN or NAME_RE.fullmatch(name) is None:
-        raise install_error(
-            "E_SKILL_INVALID",
-            f"{name[:40]!r} is not a valid skill name",
-            {"reason": "bad_name"},
         )
 
 
@@ -284,7 +279,6 @@ def _swap(
     rel = f"{skills_root}/{name}"
     had_old = outcome.action == "replaced"
     with jail.directory(STAGE_PARENT) as tmp_fd, jail.directory(skills_root, create=True) as dst_fd:
-        moved = False
         try:
             if jail.device_of(tmp_fd) != jail.device_of(dst_fd):
                 raise install_error(
@@ -297,12 +291,11 @@ def _swap(
             _emit(on_phase, "checked")
             if had_old:
                 jail.replace_at(dst_fd, name, tmp_fd, old_name, shown=f"{STAGE_PARENT}/{old_name}")
-                moved = True
             _emit(on_phase, "dest-moved")
             jail.replace_at(tmp_fd, stage_id, dst_fd, name, shown=rel)
         except _UNWIND as exc:
             try:
-                if moved:
+                if had_old and _is_parked(tmp_fd, dst_fd, old_name, name):
                     _put_back(jail, tmp_fd, dst_fd, old_name, name, rel, exc)
             finally:
                 _drop(jail, tmp_fd, stage_id)
@@ -319,9 +312,45 @@ def _stamp_now(jail: FsJail, rel: str) -> None:
     The sweep ages a `.old` folder by its mtime and a replace keeps it, so a skill installed
     days ago would be swept at the very next run and the grace would never apply (R-3a). The
     stamp comes first so that a crash right after the move still leaves a fresh `.old` folder.
+    Setting explicit times needs the owner of the folder where a rename needs only the parent, so
+    a refusal is a typed error and nothing has moved yet.
     """
     moment = time.time()
-    jail.utime(rel, (moment, moment))
+    try:
+        jail.utime(rel, (moment, moment))
+    except OSError as exc:
+        raise install_error(
+            "E_PATH_ESCAPE",
+            f"cannot write {rel}: {exc.strerror or exc}",
+            {
+                "reason": "not_writable" if exc.errno in _DENIED else "write_failed",
+                "path": rel,
+                "errno": exc.errno,
+            },
+        ) from exc
+
+
+def _lookup(dir_fd: int, name: str) -> bool | None:
+    """True when `name` is in the open folder, False when it is not, None when unknown."""
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def _is_parked(tmp_fd: int, dst_fd: int, old_name: str, name: str) -> bool:
+    """The retired folder sits in the stage area and nothing is at the destination.
+
+    Read from the folders, not from a flag set after the first rename: a signal can land in the
+    instant between the rename and the flag, and one that lands after the second rename leaves
+    the new skill in place, where putting the old one back would fail and mislead. When a look
+    fails the answer is yes: the put-back refuses to overwrite a full folder and says where the
+    old copy is.
+    """
+    return _lookup(tmp_fd, old_name) is not False and _lookup(dst_fd, name) is not True
 
 
 def _put_back(
@@ -336,13 +365,15 @@ def _put_back(
     try:
         jail.replace_at(tmp_fd, old_name, dst_fd, name, shown=rel)
     except InstallError as failure:
-        kept = _kept_copy_error(failure, f"{STAGE_PARENT}/{old_name}", rel)
+        kept = _kept_copy_error(
+            failure, f"{STAGE_PARENT}/{old_name}", str(jail.path(f"{STAGE_PARENT}/{old_name}")), rel
+        )
         if isinstance(cause, Exception):
             raise kept from cause
         cause.add_note(kept.message)
 
 
-def _kept_copy_error(failure: InstallError, kept: str, rel: str) -> InstallError:
+def _kept_copy_error(failure: InstallError, kept: str, kept_path: str, rel: str) -> InstallError:
     minutes = int(MAX_LEFTOVER_AGE_S // 60)
     return install_error(
         failure.code,
@@ -351,6 +382,7 @@ def _kept_copy_error(failure: InstallError, kept: str, rel: str) -> InstallError
         {
             "reason": "revert_failed",
             "previous_copy": kept,
+            "previous_copy_path": kept_path,
             "destination": rel,
             "cause": failure.message,
         },
