@@ -315,7 +315,7 @@ def test_gate_an_approved_no_scan_proceeds_with_the_warning_and_the_installer_ha
 ) -> None:
     item = named(tmp_path, "one", tier="external")
     gate = ScanGate(no_scan=True, load_scanner=never_loaded)
-    (gated,) = gate_all(gate, [item], lambda _c, _o: True)
+    (gated,) = gate_all(gate, [item], override=lambda _c, _o: True)
     assert gated.asked
     assert gated.outcome.warnings == ("W_UNSCANNED",)
     assert gated.source_sha256 == strict_folder_hash(item.tree)
