@@ -151,8 +151,9 @@ class FsJail:
             except OSError as exc:
                 raise self._leaf_error(exc, fd, parts) from exc
             try:
-                os.write(leaf, data)
+                write_all(leaf, data)
                 os.fchmod(leaf, mode)
+                os.fsync(leaf)
             finally:
                 os.close(leaf)
         finally:
@@ -430,6 +431,19 @@ class FsJail:
             f"cannot write {shown}: {exc.strerror or exc}",
             {"reason": reason, "path": shown, "errno": exc.errno},
         )
+
+
+def write_all(fd: int, data: bytes) -> None:
+    """Write every byte of `data` to `fd`; `os.write` may take fewer bytes than it is given.
+
+    A write that takes nothing would loop for ever, so it is an `OSError` (EIO) instead.
+    """
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "a write took no bytes")
+        view = view[written:]
 
 
 def _bad_path(rel: str) -> InstallError:
