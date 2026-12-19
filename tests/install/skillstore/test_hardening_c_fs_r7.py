@@ -23,6 +23,7 @@ from tests.install.skillstore.write_helpers import deadline, make_scope, new_jai
 from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
 from yakiire.install.errors import InstallError
+from yakiire.install.fsjail import write_all
 from yakiire.install.skillstore.exclude_block import (
     BEGIN_MARKER,
     END_MARKER,
@@ -37,6 +38,7 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 TMP_X = ".yakiire/tmp/x"
 NAMES = ("slugify", "other")
 PLANTED = b"planted by an earlier run"
+LONG_PAYLOAD = bytes(range(256)) * 8
 # the exclude tests drive a real throwaway repository
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -108,18 +110,25 @@ def full_after_one_chunk(patch: pytest.MonkeyPatch, limit: int) -> None:
 # --- FsJail.write_file -----------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "limit",
+    [
+        pytest.param(1, id="one-byte-per-write"),
+        pytest.param(7, id="seven-bytes-per-write"),
+        pytest.param(len(LONG_PAYLOAD) - 1, id="all-but-one-byte-then-the-last-one"),
+    ],
+)
 def test_write_file_keeps_every_byte_when_each_write_is_short(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
     scope = make_scope(tmp_path)
     jail = new_jail(scope)
     jail.mkdirs(TMP_X)
-    payload = bytes(range(256)) * 8
     with monkeypatch.context() as patch:
-        taken = short_writes(patch, 7)
-        jail.write_file(f"{TMP_X}/f", payload)
-    assert (scope / TMP_X / "f").read_bytes() == payload
-    assert sum(taken) == len(payload)
+        taken = short_writes(patch, limit)
+        jail.write_file(f"{TMP_X}/f", LONG_PAYLOAD)
+    assert (scope / TMP_X / "f").read_bytes() == LONG_PAYLOAD
+    assert sum(taken) == len(LONG_PAYLOAD)
     assert len(taken) > 1
 
 
@@ -132,7 +141,43 @@ def test_write_file_still_sets_the_mode_after_a_looped_write(
     with monkeypatch.context() as patch:
         short_writes(patch, 3)
         jail.write_file(f"{TMP_X}/f", b"0123456789", 0o640)
+    assert (scope / TMP_X / "f").read_bytes() == b"0123456789"
     assert stat.S_IMODE(os.lstat(scope / TMP_X / "f").st_mode) == 0o640
+
+
+def capped_writes(patch: pytest.MonkeyPatch, limit: int) -> list[bytes]:
+    """`os.write` takes at most `limit` bytes per call and keeps what it took (no real file)."""
+    chunks: list[bytes] = []
+
+    def write(_fd: int, data: bytes | memoryview) -> int:
+        chunk = bytes(data)[:limit]
+        chunks.append(chunk)
+        return len(chunk)
+
+    patch.setattr(os, "write", write)
+    return chunks
+
+
+@pytest.mark.parametrize(
+    ("payload", "limit"),
+    [
+        pytest.param(b"0123456789", 3, id="ten-bytes-by-three-leaves-one"),
+        pytest.param(b"abcde", 2, id="five-bytes-by-two-leaves-one"),
+        pytest.param(b"0123456789", 9, id="ten-bytes-by-nine-leaves-one"),
+        pytest.param(b"0123456789", 1, id="ten-bytes-one-by-one"),
+        pytest.param(b"x", 1, id="a-single-byte"),
+        pytest.param(b"x", 5, id="a-single-byte-taken-by-a-wide-write"),
+        pytest.param(b"abcdefgh", 8, id="all-in-one-write"),
+    ],
+)
+def test_write_all_hands_over_every_byte_down_to_the_last_one(
+    monkeypatch: pytest.MonkeyPatch, payload: bytes, limit: int
+) -> None:
+    with monkeypatch.context() as patch:
+        chunks = capped_writes(patch, limit)
+        write_all(7, payload)
+    assert b"".join(chunks) == payload
+    assert all(0 < len(chunk) <= limit for chunk in chunks)
 
 
 def test_write_file_syncs_the_file_once_after_its_last_byte(
@@ -225,6 +270,25 @@ def test_the_exclude_block_survives_short_writes(
 
 @pytest.mark.git
 @needs_git
+@pytest.mark.parametrize("piece", ["one-byte", "five-bytes", "all-but-one-byte"])
+def test_the_exclude_file_written_in_short_pieces_is_the_one_written_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: TempWorld, piece: str
+) -> None:
+    whole = make_repo(tmp_path / "whole")
+    write_exclude_block(whole, NAMES, home=world.home)
+    expected = text_of(whole)
+    limit = {"one-byte": 1, "five-bytes": 5, "all-but-one-byte": len(expected) - 1}[piece]
+    cut = make_repo(tmp_path / "cut")
+    with monkeypatch.context() as patch:
+        taken = short_writes(patch, limit)
+        write_exclude_block(cut, NAMES, home=world.home)
+    assert text_of(cut) == expected
+    assert sum(taken) == len(expected)
+    assert temporaries(cut) == []
+
+
+@pytest.mark.git
+@needs_git
 def test_the_exclude_file_is_synced_before_it_replaces_the_old_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: TempWorld
 ) -> None:
@@ -304,6 +368,44 @@ def test_when_every_temporary_name_is_taken_the_refusal_is_typed_and_nothing_cha
     assert text_of(repo) == before
     assert taken.read_bytes() == PLANTED
     assert temporaries(repo) == [taken.name]
+
+
+@pytest.mark.git
+@needs_git
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EROFS, errno.ENOSPC])
+def test_a_failure_to_create_the_temporary_that_is_not_a_taken_name_is_raised_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: TempWorld, code: int
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    before = text_of(repo)
+    real_open = os.open
+    real_token = secrets.token_hex
+    attempts: list[str] = []
+    tokens: list[str] = []
+
+    def token(size: int | None = None) -> str:
+        tokens.append(real_token(size))
+        return tokens[-1]
+
+    def open_(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if Path(path).name.startswith(".yakiire-"):
+            attempts.append(Path(path).name)
+            raise OSError(code, os.strerror(code))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(secrets, "token_hex", token)
+        patch.setattr(os, "open", open_)
+        with pytest.raises(OSError) as info:
+            write_exclude_block(repo, NAMES, home=world.home)
+    assert info.value.errno == code
+    assert not isinstance(info.value, InstallError)
+    assert len(tokens) == 1
+    assert len(attempts) == 1
+    assert text_of(repo) == before
+    assert temporaries(repo) == []
 
 
 @pytest.mark.git
