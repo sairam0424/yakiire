@@ -504,7 +504,11 @@ def test_the_allowed_lists_are_the_ones_of_the_plan() -> None:
     assert {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"} == EXPECTED_DEPENDENCIES_ADDED
     # The owner's allow-list (OD7) is added to the plan's list against main, and to nothing else.
     assert allowed_modifications(DiffBase(MAIN, SOME_SHA)) == A2_ALLOWED_VS_MAIN | set(SRC_EDITS)
-    assert set(SRC_EDITS).isdisjoint(A2_ALLOWED_VS_MAIN | LANE_STUBS | DOC_FILES)
+    assert set(SRC_EDITS).isdisjoint(A2_ALLOWED_VS_MAIN | DOC_FILES)
+    # B1 is on main, so the five stubs are modified since main as well as since the tag. The one
+    # stub that lane S12 edits needs a row against main (it is allowed against the tag through
+    # LANE_STUBS); no other stub may have one.
+    assert set(SRC_EDITS) & LANE_STUBS == {"src/yakiire/security/cli.py"}
 
 
 def test_a_pyproject_with_the_two_requirement_lines_and_nothing_else_is_fine(
