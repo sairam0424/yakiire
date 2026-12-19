@@ -71,6 +71,24 @@ def stalled_writes(patch: pytest.MonkeyPatch) -> None:
     patch.setattr(os, "write", write)
 
 
+def assert_guard_error(error: OSError) -> None:
+    """The zero-progress guard's own EIO, not the harness alarm (TimeoutError is an OSError too)."""
+    assert not isinstance(error, TimeoutError)
+    assert error.errno == errno.EIO
+
+
+def interrupted_writes(patch: pytest.MonkeyPatch) -> None:
+    """A write to a regular file is cut short by Ctrl-C (a BaseException, not an Exception)."""
+    real = os.write
+
+    def write(fd: int, data: bytes | memoryview) -> int:
+        if not _is_file(fd):
+            return real(fd, data)
+        raise KeyboardInterrupt
+
+    patch.setattr(os, "write", write)
+
+
 def full_after_one_chunk(patch: pytest.MonkeyPatch, limit: int) -> None:
     """The first write to a regular file is short, the next one fails with ENOSPC."""
     real = os.write
@@ -145,8 +163,9 @@ def test_a_write_that_takes_nothing_is_an_error_not_a_hang(
     jail.mkdirs(TMP_X)
     with monkeypatch.context() as patch:
         stalled_writes(patch)
-        with deadline(10), pytest.raises(OSError):
+        with deadline(10), pytest.raises(OSError) as info:
             jail.write_file(f"{TMP_X}/f", b"never written")
+    assert_guard_error(info.value)
 
 
 # --- the exclude block's temporary-file writer -----------------------------------------------
@@ -296,8 +315,9 @@ def test_a_write_that_takes_nothing_leaves_the_exclude_file_whole(
     before = text_of(repo)
     with monkeypatch.context() as patch:
         stalled_writes(patch)
-        with deadline(10), pytest.raises(OSError):
+        with deadline(10), pytest.raises(OSError) as info:
             write_exclude_block(repo, NAMES, home=world.home)
+    assert_guard_error(info.value)
     assert text_of(repo) == before
     assert temporaries(repo) == []
 
@@ -314,5 +334,20 @@ def test_a_write_that_fails_after_a_short_one_leaves_the_exclude_file_whole(
         with pytest.raises(OSError) as info:
             write_exclude_block(repo, NAMES, home=world.home)
     assert info.value.errno == errno.ENOSPC
+    assert text_of(repo) == before
+    assert temporaries(repo) == []
+
+
+@pytest.mark.git
+@needs_git
+def test_an_interrupted_write_removes_the_temporary_file_and_leaves_the_exclude_file_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, world: TempWorld
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    before = text_of(repo)
+    with monkeypatch.context() as patch:
+        interrupted_writes(patch)
+        with pytest.raises(KeyboardInterrupt):
+            write_exclude_block(repo, NAMES, home=world.home)
     assert text_of(repo) == before
     assert temporaries(repo) == []

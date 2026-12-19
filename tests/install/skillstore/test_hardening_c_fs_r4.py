@@ -10,6 +10,7 @@ and the caller's group with a patched `os.fstat` and `os.getegid`, so they run o
 """
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -58,23 +59,45 @@ def report_group(monkeypatch: pytest.MonkeyPatch, folder: Path, *, group: int, e
         info = real_fstat(fd)
         if (info.st_dev, info.st_ino) != key:
             return info
-        return os.stat_result(
-            (
-                info.st_mode,
-                info.st_ino,
-                info.st_dev,
-                info.st_nlink,
-                info.st_uid,
-                group,
-                info.st_size,
-                int(info.st_atime),
-                int(info.st_mtime),
-                int(info.st_ctime),
-            )
-        )
+        return with_owner_and_group(info, owner=info.st_uid, group=group)
 
     monkeypatch.setattr(os, "fstat", fstat)
     monkeypatch.setattr(os, "getegid", lambda: egid)
+
+
+def with_owner_and_group(info: os.stat_result, *, owner: int, group: int) -> os.stat_result:
+    """The same stat result, as if the file belonged to `owner` and `group`."""
+    return os.stat_result(
+        (
+            info.st_mode,
+            info.st_ino,
+            info.st_dev,
+            info.st_nlink,
+            owner,
+            group,
+            info.st_size,
+            int(info.st_atime),
+            int(info.st_mtime),
+            int(info.st_ctime),
+        )
+    )
+
+
+def report_every_folder_as(
+    monkeypatch: pytest.MonkeyPatch, *, owner: int, group: int, egid: int, process_euid: int
+) -> None:
+    """Every folder belongs to `owner` and `group`; the process itself runs as `process_euid`."""
+    real_fstat = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if not stat.S_ISDIR(info.st_mode):
+            return info
+        return with_owner_and_group(info, owner=owner, group=group)
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "getegid", lambda: egid)
+    monkeypatch.setattr(os, "geteuid", lambda: process_euid)
 
 
 def folder_with_mode(tmp_path: Path, where: str, mode: int) -> tuple[Path, Path]:
@@ -135,4 +158,38 @@ def test_a_private_group_never_stands_in_for_ownership(
         new_jail(scope, euid=STRANGER).mkdirs(CANONICAL)
     assert info.value.code == "E_PATH_ESCAPE"
     assert info.value.details.get("reason") == "not_owned"
+    assert not (scope / ".agents" / "skills").exists()
+
+
+JAIL_USER = OWNER + 100
+PROCESS_USER = OWNER + 200
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_the_private_group_is_matched_against_the_jails_user_not_the_process_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """The jail knows its user (`euid=`): a process that runs as someone else changes nothing."""
+    scope, _ = folder_with_mode(tmp_path, where, 0o775)
+    with monkeypatch.context() as patch:
+        report_every_folder_as(
+            patch, owner=JAIL_USER, group=JAIL_USER, egid=JAIL_USER, process_euid=PROCESS_USER
+        )
+        new_jail(scope, euid=JAIL_USER).mkdirs(CANONICAL)
+    assert (scope / ".agents" / "skills").is_dir()
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_the_process_users_private_group_is_not_the_jails_private_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    scope, _ = folder_with_mode(tmp_path, where, 0o775)
+    with monkeypatch.context() as patch:
+        report_every_folder_as(
+            patch, owner=JAIL_USER, group=PROCESS_USER, egid=PROCESS_USER, process_euid=PROCESS_USER
+        )
+        with pytest.raises(InstallError) as info:
+            new_jail(scope, euid=JAIL_USER).mkdirs(CANONICAL)
+    assert info.value.code == "E_PATH_ESCAPE"
+    assert info.value.details.get("reason") == "writable_by_others"
     assert not (scope / ".agents" / "skills").exists()
