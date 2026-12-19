@@ -11,8 +11,11 @@ commit body recorded the deletion. The paragraph is still true after J3, so it i
   has moved to the merge, a later wave replaces them in a judge step that the owner approves, and
   the derivation tests stay anchored on `WAVE_A_COMMIT` and not on the diff base;
 - the facts behind those claims, on the real data: each list the paragraph names is a non-empty
-  mapping, the two files that hold the lists are on no list (so emptying the lists by hand is
-  blamed), and `WAVE_A_COMMIT` is a full commit id that `test_owner_approved_edits.py` defines.
+  mapping, the two files that hold the lists are rows of `TEST_EDITS` with the reason id of the
+  judge files and on neither other list (wave 2, plan step 6 (b), changed this: they were on no
+  list; the digests and row counts of `test_owner_approved_edits.py` now blame a list that is
+  emptied by hand), and `WAVE_A_COMMIT` is a full commit id that `test_owner_approved_edits.py`
+  defines.
 
 The wording tests are the ones that fail on d32588a (the paragraph is missing there); the fact tests
 pin behaviour that was already true and so could not be red first.
@@ -79,10 +82,16 @@ def test_each_list_the_paragraph_names_is_a_non_empty_mapping(name: str) -> None
     assert len(listed) > 0
 
 
-def test_the_two_files_that_hold_the_lists_are_on_no_list() -> None:
-    on_a_list = {name for listed in THE_LISTS for name in getattr(approved_module, listed)}
-    on_a_list |= set(approved_module.APPROVED_TEST_EDITS)
-    assert [path for path in THE_TWO_FILES if path in on_a_list] == []
+def test_the_two_files_that_hold_the_lists_are_judge_rows_and_on_no_other_list() -> None:
+    judge_rows = {
+        path
+        for path, reason in approved_module.TEST_EDITS.items()
+        if reason.startswith(f"{derivation.JUDGE_ID}: ")
+    }
+    assert set(THE_TWO_FILES) <= set(derivation.JUDGE_FILES)
+    assert [path for path in THE_TWO_FILES if path not in judge_rows] == []
+    on_another_list = set(approved_module.SRC_EDITS) | set(approved_module.LATE_TEST_EDITS)
+    assert [path for path in THE_TWO_FILES if path in on_another_list] == []
 
 
 def test_the_derivation_is_anchored_on_a_full_commit_of_wave_a_and_not_on_the_diff_base() -> None:

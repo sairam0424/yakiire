@@ -159,6 +159,26 @@ app.add_typer(lint_app, name="lint")
 register_scan_commands(scan_app)
 app.command("doctor")(doctor)
 
+# --- wave 2 lane markers (plan rule R-1) -------------------------------------------------------
+# Four lanes each add one registration block here. Every lane has its own section, so that no two
+# merges edit the same lines. A lane edits ONLY its own section, ONLY in its docs-queue step, in
+# the one commit that also carries its README row. Imports in a section stay lazy (IC-13):
+# `import yakiire.cli` must load no heavy module (tests/test_cli_registration.py pins it). Where
+# two merges touch the same section, the integration lane resolves by union.
+#
+# [wave 2 market (S02)] begin
+# [wave 2 market (S02)] end
+#
+# [wave 2 install (S03)] begin
+# [wave 2 install (S03)] end
+#
+# [wave 2 telemetry and dash (S05)] begin
+# [wave 2 telemetry and dash (S05)] end
+#
+# [wave 2 lock and scan baseline (S12)] begin
+# [wave 2 lock and scan baseline (S12)] end
+# --- end of the wave 2 lane markers ------------------------------------------------------------
+
 
 def main() -> None:
     """Console entry point; typed errors become a message and their own exit code.

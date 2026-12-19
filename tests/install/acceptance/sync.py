@@ -1,0 +1,11 @@
+"""Manifest of the sync lane (git runner, releases, feed checks). Steps are S03 plan steps."""
+
+from typing import Final
+
+OWNED: Final[dict[str, int]] = {
+    "17": 14,
+    "18": 14,
+    "31/checks": 14,
+    "32": 14,
+}
+PENDING: Final = frozenset(OWNED)
