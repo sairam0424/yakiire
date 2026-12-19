@@ -4,7 +4,10 @@ The jail is built on directory file descriptors, not on path strings. It opens t
 scope root, then walks every component below it with `O_NOFOLLOW | O_DIRECTORY`, so a component
 swapped for a link after a check cannot redirect the next step: the descriptor already points at
 the real folder. Every folder it uses must be owned by the effective user and not writable by
-group or others unless sticky. Nothing is chmodded except a folder the jail creates itself.
+others, nor by a group other than the user's private group, unless sticky. A private group is the
+one of Debian, Ubuntu and Fedora, where gid == uid (and umask 002 makes `git clone` and `mkdir`
+folders 0775); on macOS the primary group is the shared `staff`, so a group-writable folder stays
+refused there. Nothing is chmodded except a folder the jail creates itself.
 
 The boundary is an allow-list of exact folders, not a containment root (review LENS-3): a write
 is accepted only when the PARENT folder equals one of the skills roots, `.yakiire`, or lies in
@@ -151,8 +154,9 @@ class FsJail:
             except OSError as exc:
                 raise self._leaf_error(exc, fd, parts) from exc
             try:
-                os.write(leaf, data)
+                write_all(leaf, data)
                 os.fchmod(leaf, mode)
+                os.fsync(leaf)
             finally:
                 os.close(leaf)
         finally:
@@ -376,11 +380,24 @@ class FsJail:
         reason = ""
         if info.st_uid != self._euid:
             reason = "not_owned"
-        elif info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX:
+        elif self._writable_by_others(info):
             reason = "writable_by_others"
         if reason:
             os.close(fd)
             raise self._unsafe(reason, shown, f"is a folder we do not trust ({reason})")
+
+    def _writable_by_others(self, info: os.stat_result) -> bool:
+        """World-writable, or group-writable for a group other than our private one (not sticky)."""
+        mode = info.st_mode
+        if mode & stat.S_ISVTX:
+            return False
+        if mode & stat.S_IWOTH:
+            return True
+        return bool(mode & stat.S_IWGRP) and not self._is_private_group(info.st_gid)
+
+    def _is_private_group(self, gid: int) -> bool:
+        """The user-private group of Linux: its id is our user id and it is our effective group."""
+        return gid == os.getegid() == self._euid
 
     # --- errors and bookkeeping ------------------------------------------------------------
 
@@ -430,6 +447,19 @@ class FsJail:
             f"cannot write {shown}: {exc.strerror or exc}",
             {"reason": reason, "path": shown, "errno": exc.errno},
         )
+
+
+def write_all(fd: int, data: bytes) -> None:
+    """Write every byte of `data` to `fd`; `os.write` may take fewer bytes than it is given.
+
+    A write that takes nothing would loop for ever, so it is an `OSError` (EIO) instead.
+    """
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError(errno.EIO, "a write took no bytes")
+        view = view[written:]
 
 
 def _bad_path(rel: str) -> InstallError:
