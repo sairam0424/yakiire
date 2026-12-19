@@ -3,8 +3,9 @@
 Plugin items are installed, updated and removed with the `claude plugin` CLI through the runner,
 as argv lists only. User items use `--scope user` / `-s user`; items declared by a repository use
 `local` with the scope root as cwd (D-S03-11), never `user`. Bare skills and `--mode skills-dir`
-plugins are a relative link under `.claude/skills` (the `SkillsDirAdapter` base). `--accept-command`
-is never passed. `installed_plugins.json` and `plugin list --json` are read by tolerant parsers:
+plugins are a relative link under `.claude/skills` (the `SkillsDirAdapter` base). The flag that
+skips the confirmation of a plugin command is never passed (`runner.FORBIDDEN_FLAG`).
+`installed_plugins.json` and `plugin list --json` are read by tolerant parsers:
 a link, a special file, a huge file or the wrong type gives nothing instead of an error.
 """
 

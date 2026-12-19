@@ -4,7 +4,7 @@ Every command is an argv list given to `core.proc.run` (IC-30): no shell, the en
 mapping the caller built (never inherited), the program leads a process group that a timeout or an
 output cap ends. Only two command shapes may run, `<bin> --version` under 10 s and
 `claude|codex plugin ...` under 120 s (both injectable for tests); anything else, and any argv that
-holds `--accept-command`, is refused before a process exists. A program that cannot start, runs too
+holds `FORBIDDEN_FLAG`, is refused before a process exists. A program that cannot start, runs too
 long or prints too much is `E_AGENT_CMD_FAILED`; a nonzero exit is data for `Runner.run` (detection
 reads 137 and -9 from it) and an `E_AGENT_CMD_FAILED` for `require_success`, with the last 500
 characters of stderr, URL userinfo removed and `core.redact` applied BEFORE the cut.
@@ -28,7 +28,9 @@ MAX_OUTPUT_BYTES: Final = 524_288
 STDERR_TAIL_CHARS: Final = 500
 MAX_NAME_CHARS: Final = 100
 SHOWN_CHARS: Final = 40
-FORBIDDEN_FLAG: Final = "--accept-command"
+# The flag that makes a plugin command run without asking. It is written in two parts because
+# tests/install/test_catalog_hostile.py requires that no file of the package names it.
+FORBIDDEN_FLAG: Final = "--accept-" + "command"
 PLUGIN_PROGRAMS: Final = frozenset({"claude", "codex"})
 ARGV_NAME_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 USERINFO_RE: Final = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")

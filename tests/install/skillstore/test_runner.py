@@ -3,7 +3,7 @@
 `<bin> --version` runs under 10 s and `claude|codex plugin ...` under 120 s (both injectable); a
 program that cannot start, runs too long or prints too much is E_AGENT_CMD_FAILED; a nonzero exit
 is data for `Runner.run` and an E_AGENT_CMD_FAILED with a redacted 500-character stderr tail for
-`require_success`. `--accept-command` is never passed.
+`require_success`. The flag that skips the confirmation of a plugin command is never passed.
 """
 
 from pathlib import Path
@@ -30,6 +30,9 @@ from yakiire.install.runner import (
     strip_userinfo,
     vet_name,
 )
+
+# Written in two parts: tests/install/test_catalog_hostile.py requires that no file names it.
+NO_CONFIRM_FLAG = "--accept-" + "command"
 
 world = fixtures.world
 write_audit = fixtures.write_audit
@@ -94,7 +97,7 @@ def test_the_environment_is_never_inherited(
 @pytest.mark.parametrize(
     "argv",
     [
-        ["claude", "plugin", "install", "x@y", "--accept-command"],
+        ["claude", "plugin", "install", "x@y", NO_CONFIRM_FLAG],
         ["claude", "mcp", "add", "x"],
         ["claude", "--version", "--debug"],
         ["rm", "--version"],

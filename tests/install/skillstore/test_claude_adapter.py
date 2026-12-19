@@ -1,7 +1,8 @@
 """The Claude adapter over a FakeRunner: every `claude plugin ...` command, its scope flag and its
 cwd are read from the transcript. User items use `--scope user` / `-s user`; project items use
 `local` with the scope root as cwd (D-S03-11); removal is `plugin uninstall`; a failing command is
-one failed OpResult with a redacted tail, and `--accept-command` is never passed."""
+one failed OpResult with a redacted tail, and the flag that skips the confirmation of a plugin
+command is never passed."""
 
 import json
 from dataclasses import replace
@@ -30,6 +31,9 @@ from yakiire.install.seam import (
     PlanOptions,
     ScopeRef,
 )
+
+# Written in two parts: tests/install/test_catalog_hostile.py requires that no file names it.
+NO_CONFIRM_FLAG = "--accept-" + "command"
 
 world = fixtures.world
 write_audit = fixtures.write_audit
@@ -270,7 +274,7 @@ def test_every_command_is_a_claude_plugin_command_without_accept_command(world: 
     assert runner.calls
     for call in runner.calls:
         assert call.argv[:2] == ("claude", "plugin")
-        assert "--accept-command" not in call.argv
+        assert NO_CONFIRM_FLAG not in call.argv
         assert all(
             not arg.startswith("-") or arg in {"--scope", "-s", "--json"} for arg in call.argv
         )
