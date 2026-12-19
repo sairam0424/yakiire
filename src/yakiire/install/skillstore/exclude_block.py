@@ -13,11 +13,14 @@ and that common dir is accepted only when it belongs to the scope root: it is th
 (`gitdir` and `commondir` agree and the admin folder sits in `<common>/worktrees`, or
 `core.worktree` resolves to it). A `.git` file that points at another repository is refused.
 The file must be a regular file of ours and at most 1 MiB (a bigger one is refused, never cut);
-it is rewritten through a temporary file and one `os.replace` in the same folder. The only
-write outside the jail.
+it is rewritten through a temporary file and one `os.replace` in the same folder: the temporary
+name carries a random token (a taken name is retried a few times, then refused), every byte is
+written (a short write is not the end) and the file is fsynced before the replace. The only write
+outside the jail.
 """
 
 import os
+import secrets
 import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -27,7 +30,7 @@ from typing import Final, Literal
 from yakiire.core import proc
 from yakiire.core.safeio import UnsafeFile, read_untrusted_text
 from yakiire.install.errors import InstallError, install_error
-from yakiire.install.fsjail import AuditSink
+from yakiire.install.fsjail import AuditSink, write_all
 from yakiire.install.roots import real
 
 BEGIN_MARKER: Final = "# BEGIN yakiire managed entries"
@@ -41,6 +44,8 @@ SMALL_FILE_BYTES: Final = 4096
 EXCLUDE_MAX_BYTES: Final = 1 << 20
 READ_CHUNK_BYTES: Final = 1 << 16
 FILE_MODE: Final = 0o644
+TEMP_TOKEN_BYTES: Final = 8
+TEMP_ATTEMPTS: Final = 8
 
 Runner = Callable[..., proc.RunResult]
 
@@ -268,12 +273,11 @@ def _require_info_dir(info_dir: Path) -> None:
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
-    temporary = path.with_name(f".yakiire-{os.getpid()}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = os.open(temporary, flags, FILE_MODE)
+    temporary, fd = _create_temporary(path)
     try:
         try:
-            os.write(fd, data)
+            write_all(fd, data)
+            os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(temporary, path)
@@ -281,6 +285,24 @@ def _atomic_write(path: Path, data: bytes) -> None:
         if os.path.lexists(temporary):
             os.unlink(temporary)
         raise
+
+
+def _create_temporary(path: Path) -> tuple[Path, int]:
+    """A new file beside `path`, created exclusively under a name that cannot meet a stale one.
+
+    A file left by an earlier run, or one planted, is never opened: its name is skipped and a new
+    token is drawn, up to TEMP_ATTEMPTS times, and then the write is refused.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    for _ in range(TEMP_ATTEMPTS):
+        temporary = path.with_name(f".yakiire-{secrets.token_hex(TEMP_TOKEN_BYTES)}.tmp")
+        try:
+            return temporary, os.open(temporary, flags, FILE_MODE)
+        except FileExistsError:
+            continue
+    raise _refuse(
+        "temp_exists", f"no free temporary name beside {path} after {TEMP_ATTEMPTS} tries"
+    )
 
 
 def _refuse(reason: str, text: str) -> InstallError:

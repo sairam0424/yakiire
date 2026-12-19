@@ -96,6 +96,7 @@ from tests.contracts.need_base import need_base
 from tests.contracts.owner_approved_edits import (
     APPROVED_TEST_EDITS,
     DECISION_ID,
+    HARDENING_TEST_EDITS,
     NEVER_ALLOWED_FILES,
     NEVER_ALLOWED_PREFIXES,
     TEST_EDITS,
@@ -120,8 +121,11 @@ GIT_TIMEOUT_S: Final = 30
 # The allow-list of paths under the guarded folders that the build may MODIFY (never delete), each
 # with its reason: the premise edits the owner approved for wave B1 (decisions OD1 and OD7) and the
 # late rows of the owner's answer of 12 December 2026, a read-only mapping. It was empty until
-# then: the stubs the plan names are all under src/.
-ALLOWED: Final[Mapping[str, str]] = APPROVED_TEST_EDITS
+# then: the stubs the plan names are all under src/. The three tests that judge step J5 of the
+# hardening wave changes (19 December 2026) are the last rows (`HARDENING_TEST_EDITS`).
+ALLOWED: Final[Mapping[str, str]] = MappingProxyType(
+    {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+)
 
 type Change = tuple[str, str]  # (status letter, path)
 
@@ -414,7 +418,7 @@ def test_no_test_and_no_workflow_was_deleted_or_modified(base: DiffBase) -> None
 
 
 def test_the_allow_list_is_exactly_the_edits_the_owner_approved() -> None:
-    assert ALLOWED == APPROVED_TEST_EDITS
+    assert ALLOWED == {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
     assert isinstance(ALLOWED, MappingProxyType), (
         "read-only: the guard cannot be widened at run time"
     )

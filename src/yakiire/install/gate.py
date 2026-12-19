@@ -8,8 +8,9 @@
   an incomplete scan counts as DO_NOT_INSTALL (D-S12-10), so does a level nobody knows or a
   scanner that fails. The scanned tree is the candidate tree itself, `yakiire-evals/` included,
   so `scanned_hash == source_sha256`, never the installed hash (D-X-8).
-* `--no-scan` is a loosening command, not a bypass: it is refused for the always-on, core and
-  domain tiers, and for any other tier it is an `ask` that only a human override can answer.
+* `--no-scan` is a loosening command, not a bypass: it is refused for every tier that is named
+  and is not `external` (an unknown spelling too), and for `external` it is an `ask` that only a
+  human override can answer. An item with no tier at all is refused too.
   An absent scanner is an allow with `W_UNSCANNED` (D-S03-24). Both compute the source hash in
   the installer (a symlink or special file is refused, as for a staged skill).
 * A revocation hook runs on every path, with the scanned or the installer hash, and a hit is a
@@ -39,8 +40,9 @@ DECISIONS: Final[tuple[Decision, ...]] = ("allow", "ask", "deny")
 
 UNSCANNED_WARNING: Final = "W_UNSCANNED"
 APPROVAL_OVERRIDE: Final = "override"
-# The tiers whose items `--no-scan` can never skip (S12: marketplace tiers rely on the scan).
-PROTECTED_TIERS: Final = frozenset({"always-on", "core", "domain"})
+# The one tier `--no-scan` may reach, and only as an override-only ask (S12: every other tier
+# relies on the scan). A tier named anything else, an unknown spelling included, is refused.
+NO_SCAN_TIER: Final = "external"
 SCANNED_LEVELS: Final = frozenset({"SAFE", "CAUTION"})
 KINDS: Final = frozenset({"skill", "plugin"})
 # The scanner modules whose absence means "no scanner"; a missing module below them is a break.
@@ -262,12 +264,12 @@ class ScanGate:
 
     def _unscanned(self, candidate: CandidateLike, *, flagged: bool) -> GateOutcome:
         tier = candidate.tier
-        if flagged and tier is not None and tier in PROTECTED_TIERS:
-            return _deny("no_scan_refused_for_tier", {"gate": "skipped", "tier": tier})
         digest = installer_source_hash(candidate)
         revoked = self._revocation(candidate, digest)
         if revoked is not None:
             return revoked
+        if flagged and tier != NO_SCAN_TIER:
+            return _deny("no_scan_refused_for_tier", {"gate": "skipped", "tier": tier})
         observed: dict[str, object] = {"gate": "skipped", "source_sha256": digest, "tier": tier}
         if flagged:
             return GateOutcome(
@@ -315,13 +317,20 @@ def _source_hash(candidate: CandidateLike, outcome: GateOutcome) -> str:
 
 
 def gate_all(
-    gate: InstallGate, candidates: Iterable[CandidateLike], asker: Asker | None = None
+    gate: InstallGate,
+    candidates: Iterable[CandidateLike],
+    asker: Asker | None = None,
+    *,
+    override: Asker | None = None,
 ) -> tuple[GatedItem, ...]:
     """Decide every candidate, then resolve the questions; raise E_SECURITY_GATE (exit 3) on a no.
 
     Pass 1 decides all candidates in order and raises at the first deny, so no question is asked
     once any item is denied. Pass 2 puts each `ask` to `asker`; without an asker (a run that
-    cannot ask) an `ask` is a refusal, and an asker that returns False is a refusal.
+    cannot ask) an `ask` is a refusal, and an asker that returns False is a refusal. When
+    `override` is given, an `ask` that only an override can answer goes to `override` and never
+    to `asker`, so a blanket yes (`--yes`) cannot approve a `--no-scan`; without `override`
+    such an `ask` is a refusal, like an `ask` without an asker.
     """
     decided: list[tuple[CandidateLike, GateOutcome]] = []
     for candidate in candidates:
@@ -332,14 +341,15 @@ def gate_all(
     gated: list[GatedItem] = []
     for candidate, outcome in decided:
         asked = outcome.decision == "ask"
-        if asked and asker is None:
+        answerer = override if outcome.requires_override else asker
+        if asked and answerer is None:
             raise _refusal(
                 candidate,
                 outcome,
                 "needs an approval a run that cannot ask does not have",
                 interactive=False,
             )
-        if asked and asker is not None and not asker(candidate, outcome):
+        if asked and answerer is not None and not answerer(candidate, outcome):
             raise _refusal(candidate, outcome, "was declined", interactive=True)
         gated.append(GatedItem(candidate, outcome, _source_hash(candidate, outcome), asked))
     return tuple(gated)
@@ -350,7 +360,9 @@ def gate_then_apply[T](
     candidates: Iterable[CandidateLike],
     apply: Callable[[GatedItem], T],
     asker: Asker | None = None,
+    *,
+    override: Asker | None = None,
 ) -> tuple[T, ...]:
     """`gate_all`, then `apply` each item in order: nothing is applied before every item passed."""
-    gated = gate_all(gate, candidates, asker)
+    gated = gate_all(gate, candidates, asker, override=override)
     return tuple(apply(item) for item in gated)

@@ -53,9 +53,12 @@ def make_folders(scope: Path, rel: str, mode: int = 0o700) -> Path:
 @pytest.mark.parametrize("where", ["scope_root", "intermediate"])
 @pytest.mark.parametrize("mode", [0o770, 0o775, 0o2775, 0o777])
 def test_a_folder_writable_by_its_group_or_by_others_is_refused(
-    tmp_path: Path, where: str, mode: int
+    tmp_path: Path, where: str, mode: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """M14: a mask of 0o002 would accept a folder that only the group may write."""
+    # A user-private group (gid equal to uid, Debian, Ubuntu, Fedora) may write its own folders
+    # (R-4); the folder's group is made foreign here so this refusal holds on every host.
+    monkeypatch.setattr(os, "getegid", lambda: os.geteuid() + 1)
     scope = make_scope(tmp_path)
     make_folders(scope, ".agents", 0o755)
     (scope if where == "scope_root" else scope / ".agents").chmod(mode)

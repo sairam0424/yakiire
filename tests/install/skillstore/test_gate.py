@@ -365,9 +365,9 @@ def test_gate_no_scan_on_an_external_item_asks_for_an_override(tmp_path: Path) -
     assert outcome.requires_override
 
 
-def test_gate_no_scan_on_an_unknown_tier_asks_too(tmp_path: Path) -> None:
+def test_gate_no_scan_on_an_unknown_tier_is_refused(tmp_path: Path) -> None:
     outcome = ScanGate(no_scan=True).decide(candidate(good_skill(tmp_path), tier=None))
-    assert (outcome.decision, outcome.reason) == ("ask", "no_scan_requires_approval")
+    assert (outcome.decision, outcome.reason) == ("deny", "no_scan_refused_for_tier")
 
 
 def test_gate_no_scan_warns_unscanned_and_carries_the_installer_hash(tmp_path: Path) -> None:
