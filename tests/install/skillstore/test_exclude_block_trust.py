@@ -30,7 +30,7 @@ pytestmark = [
 
 NAMES = ("slugify", "other")
 TOP = ("rev-parse", "--show-toplevel")
-COMMON = ("rev-parse", "--git-common-dir")
+COMMON = ("rev-parse", "--git-dir")
 ONE_MIB = 1 << 20
 LINE = b"foreign-pattern\n"
 

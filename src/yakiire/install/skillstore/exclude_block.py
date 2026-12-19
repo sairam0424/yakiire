@@ -131,13 +131,25 @@ def _locate(git: _Git, root: Path) -> tuple[Path, str] | None:
     toplevel = real(top)
     if not root.is_relative_to(toplevel):
         raise _refuse("toplevel", f"{toplevel} is not the scope root or a parent of it")
-    common_text = git.out(root, "rev-parse", "--git-common-dir")
-    if common_text is None:
+    git_dir_text = git.out(root, "rev-parse", "--git-dir")
+    if git_dir_text is None:
         raise _refuse("no_common_dir", "git did not report a common directory")
-    common = real(root / common_text)
+    common = _common_dir(real(root / git_dir_text))
     _verify_link_back(git, toplevel, common)
     relative = root.relative_to(toplevel).as_posix()
     return common / "info" / "exclude", "" if relative == "." else relative
+
+
+def _common_dir(git_dir: Path) -> Path:
+    """The folder `git_dir` shares: where its `commondir` file points, or itself without one.
+
+    This is what `git rev-parse --git-common-dir` prints, read the way git reads it, so that no
+    git option outside the `core.proc` allow-list is needed.
+    """
+    commondir = git_dir / "commondir"
+    if commondir.is_file():
+        return real(git_dir / _small_text(commondir))
+    return git_dir
 
 
 def _verify_link_back(git: _Git, toplevel: Path, common: Path) -> None:
@@ -159,9 +171,12 @@ def _verify_link_back(git: _Git, toplevel: Path, common: Path) -> None:
         in_worktrees = git_dir.parent == real(common / "worktrees")
         if real(linked) == real(dot_git) and shared == common and in_worktrees:
             return
-    elif git_dir == common:
-        worktree = git.out(toplevel, "config", "--file", str(git_dir / "config"), "core.worktree")
-        if worktree is not None and real(git_dir / worktree) == toplevel:
+    elif git_dir == common and git_dir != toplevel:
+        # With an explicit git dir and no `core.worktree`, git takes the working folder for the
+        # top, so the question is asked from the git dir: only a configured `core.worktree` can
+        # make the answer the folder that holds the `.git` file.
+        worktree = git.out(git_dir, f"--git-dir={git_dir}", "rev-parse", "--show-toplevel")
+        if worktree is not None and real(worktree) == toplevel:
             return
     raise _refuse("foreign_git_dir", f"{dot_git} points at {git_dir}, which is not linked back")
 
