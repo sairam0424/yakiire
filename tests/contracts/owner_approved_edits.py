@@ -199,4 +199,24 @@ HARDENING_SRC_EDITS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
+# The three existing tests that judge step J5 of the hardening wave changes (19 December 2026): the
+# owner's answer `Apply J4 and J5` covers the behaviour they pinned (R-6, a no-scan install never
+# skips the gate; R-4, the group-writable refusal no longer reads the host's group layout). They are
+# wave-2 files, so `LATE_TEST_EDITS` cannot hold them (its pins want a wave-A file) and
+# `APPROVED_TEST_EDITS` stays the two lists it pins. IC-20 and A2 read this mapping beside it; the
+# pins are in `test_judge_hardening_rows.py`.
+HARDENING_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "tests/install/skillstore/test_fsjail_trust.py": (
+            "OD10: owner-approved 19 December 2026, hardening step J5, finding R-4"
+        ),
+        "tests/install/skillstore/test_gate.py": (
+            "OD10: owner-approved 19 December 2026, hardening step J5, finding R-6"
+        ),
+        "tests/install/skillstore/test_gate_flow.py": (
+            "OD10: owner-approved 19 December 2026, hardening step J5, finding R-6"
+        ),
+    }
+)
+
 APPROVED_TEST_EDITS: Final[Mapping[str, str]] = MappingProxyType({**TEST_EDITS, **LATE_TEST_EDITS})

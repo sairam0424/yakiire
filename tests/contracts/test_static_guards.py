@@ -87,6 +87,7 @@ from tests.contracts.need_base import need_base, need_main_base
 from tests.contracts.owner_approved_edits import (
     APPROVED_TEST_EDITS,
     HARDENING_SRC_EDITS,
+    HARDENING_TEST_EDITS,
     NEVER_ALLOWED_FILES,
     SRC_EDITS,
 )
@@ -626,8 +627,10 @@ def allowed_modifications(base: DiffBase) -> frozenset[str]:
 
 def unexpected_since(repo: Path, base: DiffBase) -> tuple[Change, ...]:
     """The changes the guard blames since `base`: those that are on none of the allowed lists. A
-    test is excused only when the owner approved its modification (APPROVED_TEST_EDITS)."""
-    return unexpected_changes(repo, base.sha, allowed_modifications(base), APPROVED_TEST_EDITS)
+    test is excused only when the owner approved its modification (APPROVED_TEST_EDITS, and the
+    three tests of judge step J5, HARDENING_TEST_EDITS)."""
+    approved = {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+    return unexpected_changes(repo, base.sha, allowed_modifications(base), approved)
 
 
 FIXTURE_BASE_FILES: Final = (".gitattributes", "pyproject.toml", "uv.lock")  # the fixture's own
