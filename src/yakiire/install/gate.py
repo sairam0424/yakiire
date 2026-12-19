@@ -10,7 +10,7 @@
   so `scanned_hash == source_sha256`, never the installed hash (D-X-8).
 * `--no-scan` is a loosening command, not a bypass: it is refused for every tier that is named
   and is not `external` (an unknown spelling too), and for `external` it is an `ask` that only a
-  human override can answer. An item with no tier at all is still asked (pinned by tests).
+  human override can answer. An item with no tier at all is refused too.
   An absent scanner is an allow with `W_UNSCANNED` (D-S03-24). Both compute the source hash in
   the installer (a symlink or special file is refused, as for a staged skill).
 * A revocation hook runs on every path, with the scanned or the installer hash, and a hit is a
@@ -264,12 +264,12 @@ class ScanGate:
 
     def _unscanned(self, candidate: CandidateLike, *, flagged: bool) -> GateOutcome:
         tier = candidate.tier
-        if flagged and tier is not None and tier != NO_SCAN_TIER:
-            return _deny("no_scan_refused_for_tier", {"gate": "skipped", "tier": tier})
         digest = installer_source_hash(candidate)
         revoked = self._revocation(candidate, digest)
         if revoked is not None:
             return revoked
+        if flagged and tier != NO_SCAN_TIER:
+            return _deny("no_scan_refused_for_tier", {"gate": "skipped", "tier": tier})
         observed: dict[str, object] = {"gate": "skipped", "source_sha256": digest, "tier": tier}
         if flagged:
             return GateOutcome(
@@ -330,7 +330,7 @@ def gate_all(
     cannot ask) an `ask` is a refusal, and an asker that returns False is a refusal. When
     `override` is given, an `ask` that only an override can answer goes to `override` and never
     to `asker`, so a blanket yes (`--yes`) cannot approve a `--no-scan`; without `override`
-    `asker` answers every `ask`, as before.
+    such an `ask` is a refusal, like an `ask` without an asker.
     """
     decided: list[tuple[CandidateLike, GateOutcome]] = []
     for candidate in candidates:
@@ -341,7 +341,7 @@ def gate_all(
     gated: list[GatedItem] = []
     for candidate, outcome in decided:
         asked = outcome.decision == "ask"
-        answerer = override if outcome.requires_override and override is not None else asker
+        answerer = override if outcome.requires_override else asker
         if asked and answerer is None:
             raise _refusal(
                 candidate,
