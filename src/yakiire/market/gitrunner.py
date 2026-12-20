@@ -1,9 +1,11 @@
-"""The read operations of the git runner: `SubprocessGit` over `gitexec` (contracts C3, C5, C10).
+"""The git runner: `SubprocessGit` over `gitexec` (contracts C3, C5, C10).
 
 `SubprocessGit` answers the four read questions of the `GitRunner` port with real git:
-`rev_parse`, `show`, `ls_tree` and `diff_name_status`. It starts no process itself; every call goes
-through `GitExec`, the one module that reads `core.proc.run`. The write operations are added by a
-later unit.
+`rev_parse`, `show`, `ls_tree` and `diff_name_status`. The local write operations (`hash_object`,
+`write_tree`, `commit_tree`, `tag_commit`, `create_tag`) come from the `GitWriteOps` mixin of
+`gitwrite`, and `archive_to` hands the extraction to `gitarchive`. It starts no process itself;
+every call goes through `GitExec`, the one module that reads `core.proc.run`. There is no push and
+no fetch (milestone M1).
 
 Three rules hold for every operation:
 
@@ -28,9 +30,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, Literal
 
+from yakiire.market import gitarchive
 from yakiire.market.errors import GitError
-from yakiire.market.git_port import DiffEntry, TreeEntry, validate_ref, validate_repo_path
-from yakiire.market.gitexec import DEFAULT_LIMITS, GitExec, GitLimits
+from yakiire.market.git_port import (
+    ArchiveCaps,
+    ArchiveResult,
+    DiffEntry,
+    TreeEntry,
+    validate_ref,
+    validate_repo_path,
+)
+from yakiire.market.gitexec import DEFAULT_LIMITS, GitExec, GitLimits, default_git_env
+from yakiire.market.gitwrite import GitWriteOps
 
 __all__ = ["SubprocessGit"]
 
@@ -119,15 +130,15 @@ def _diff_entries(output: bytes) -> tuple[DiffEntry, ...]:
     return tuple(sorted(entries, key=lambda entry: entry.path))
 
 
-class SubprocessGit:
-    """The read operations of the `GitRunner` port, run with git against one bare repository.
+class SubprocessGit(GitWriteOps):
+    """The operations of the `GitRunner` port, run with git against one bare repository.
 
     `env`, `limits` and `cwd` are those of `GitExec`: the environment is built, never inherited
     (`env=None` takes HOME, PATH and GIT_CONFIG_GLOBAL from the real environment), `limits` caps the
     time and the output of one call, and `cwd` defaults to the repository folder.
     """
 
-    __slots__ = ("_exec",)
+    __slots__ = ("_cwd", "_env", "_exec", "_git_dir", "_limits")
 
     def __init__(
         self,
@@ -137,7 +148,11 @@ class SubprocessGit:
         limits: GitLimits = DEFAULT_LIMITS,
         cwd: Path | None = None,
     ) -> None:
-        self._exec = GitExec(git_dir, env=env, limits=limits, cwd=cwd)
+        self._git_dir = git_dir
+        self._env = dict(env) if env is not None else default_git_env()
+        self._limits = limits
+        self._cwd = cwd
+        self._exec = GitExec(git_dir, env=self._env, limits=limits, cwd=cwd)
 
     def _run_as(self, verb: str, args: Sequence[str]) -> bytes:
         """Run git, and name `verb` in the error when this operation needed a helper command."""
@@ -206,3 +221,21 @@ class SubprocessGit:
             ]
         )
         return _diff_entries(output)
+
+    def archive_to(self, ref: str, subpath: str, dest: Path, caps: ArchiveCaps) -> ArchiveResult:
+        """Extract the files below `subpath` of a ref into `dest`, within `caps`.
+
+        The work is `gitarchive.archive_to`. PROPOSAL: it runs on an exec built with
+        `archive_git_exec`, so the output limit of this call is the one the caps allow (a plugin
+        between the default 64 MiB output limit and the 100 MiB total cap is not refused as too
+        large), while the timeout, the environment and the working folder are those of this
+        runner.
+        """
+        archive_exec = gitarchive.archive_git_exec(
+            self._git_dir,
+            caps,
+            env=self._env,
+            timeout_s=self._limits.timeout_s,
+            cwd=self._cwd,
+        )
+        return gitarchive.archive_to(archive_exec, ref, subpath, dest, caps)
