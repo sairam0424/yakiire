@@ -192,6 +192,8 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
             cmd("", "lint check", "scan", "lint", "lint check --output"),
             code("yakiire-lint.toml", "settings.json"),
             opt("lint check", "--record"),
+            opt("scan skill", "--output", "--record", "--baseline", "--skillspector"),
+            opt("scan plugin", "--output", "--record", "--baseline", "--skillspector"),
         ),
     ),
     Entry(

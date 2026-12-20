@@ -194,8 +194,8 @@ README_CLAIMS: Final = (
     in_section(
         README,
         KEEPS,
-        "the `scan` commands write nothing at all",
-        "scan writes nothing",
+        "the `scan` commands write only what `--output` and `--record` name",
+        "scan writes only what it is asked to write",
     ),
 )
 

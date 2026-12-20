@@ -67,6 +67,32 @@ CLAIMS: Final = (
         "To keep a report without any of them, redirect standard output",
         "a scan report is kept by redirecting standard output",
     ),
+    Claim(
+        README,
+        "`lint check`, `scan skill` and `scan plugin` write a report file if you pass `--output`",
+        "the opening paragraph names the commands that can write a report",
+    ),
+    Claim(
+        README,
+        "counts only when the ledger of the state folder holds a verified approval for exactly "
+        "that file, that tier and the running ruleset",
+        "a baseline counts only with a verified approval",
+    ),
+    Claim(
+        README,
+        "not that it is the default folder",
+        "the home check proves ownership and privacy, not the default folder",
+    ),
+    Claim(
+        README,
+        "SkillSpector may send hashes of what it reads to the OSV service",
+        "the optional scanner may send hashes to OSV",
+    ),
+    Claim(
+        README,
+        "the `scan` commands write only what `--output` and `--record` name",
+        "scan writes only what it is asked to write",
+    ),
     Claim(README, "SCAN-AST-003", "a link the scan does not follow"),
     Claim(README, "different rules, on purpose", "lint and scan list a plugin's skills apart"),
     Claim(README, "matched in any letter case", "scan folds the case of the skills folder"),
