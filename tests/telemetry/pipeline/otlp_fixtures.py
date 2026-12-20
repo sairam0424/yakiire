@@ -90,3 +90,81 @@ def body_of(
             }
         ]
     }
+
+
+# --- the T2 body of S05 (spec lines 423 to 428), used by the record, body and store tests ---------
+
+T2_SCOPE = "com.anthropic.claude_code.events"
+T2_SESSION = "S1"
+T2_PROMPT = "P1"
+#: The `user.id` every T2 record carries. PROPOSAL: the spec names no value; a long id of its own
+#: keeps the alias scenario of T2 (a later body with `user.id=u-9`) independent of this body.
+T2_RECORD_USER_ID = "u-t2-record-5c3e91a7d40b"
+
+
+def _t2_common(sequence: int) -> list[tuple[str, object]]:
+    """The attributes each T2 record carries besides its event fields."""
+    return [
+        ("session.id", T2_SESSION),
+        ("prompt.id", T2_PROMPT),
+        ("event.sequence", sequence),
+        ("user.id", T2_RECORD_USER_ID),
+        ("terminal.type", "iTerm.app"),
+    ]
+
+
+def t2_body() -> dict[str, object]:
+    """The body of T2: resource `claude-code` 2.1.332 with `enduser.id=ur-1`, three records.
+
+    R-a `skill_activated` (seq 0, with both `event.timestamp` and `timeUnixNano`), R-b
+    `api_request` (seq 1, `cost_usd_micros` as the int64 string "221") and R-c `user_prompt` (seq 2,
+    carrying the sentinel as `prompt` and `prompt_text`). PROPOSAL: the spec gives the timestamps
+    of R-b and R-c only as "event.timestamp", so they are one and two seconds after R-a.
+    """
+    r_a = log_record(
+        "skill_activated",
+        _t2_common(0)
+        + [
+            ("skill.name", "alpha"),
+            ("invocation_trigger", "user-slash"),
+            ("skill.source", "projectSettings"),
+        ],
+        ts_iso="2026-11-26T10:00:00.000Z",
+        nano="1795687200000000000",
+    )
+    r_b = log_record(
+        "api_request",
+        _t2_common(1)
+        + [
+            ("model", "claude-haiku-5-5"),
+            ("cost_usd", 0.00022101),
+            ("cost_usd_micros", 221),
+            ("input_tokens", 4),
+            ("output_tokens", 66),
+            ("cache_read_tokens", 18431),
+            ("cache_creation_tokens", 18667),
+            ("request_id", "req-1"),
+            ("query_source", "sdk"),
+            ("skill.name", "alpha"),
+            ("anthropic.provider", "bedrock"),
+        ],
+        ts_iso="2026-11-26T10:00:01.000Z",
+    )
+    r_c = log_record(
+        "user_prompt",
+        _t2_common(2)
+        + [
+            ("prompt", SENTINEL),
+            ("prompt_text", SENTINEL),
+            ("prompt_length", 20),
+            ("command_name", "alpha"),
+            ("command_source", "custom"),
+        ],
+        ts_iso="2026-11-26T10:00:02.000Z",
+    )
+    resource = [
+        ("service.name", "claude-code"),
+        ("service.version", "2.1.332"),
+        ("enduser.id", USER_REF),
+    ]
+    return dict(body_of(resource, T2_SCOPE, [r_a, r_b, r_c]))
