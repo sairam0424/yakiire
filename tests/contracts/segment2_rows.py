@@ -13,8 +13,12 @@ How a tranche is added. A wave whose red run names an existing file with no row 
 the main loop (never a builder lane) then adds a tranche here and its pin there, as a separate
 judge commit in that wave's pull request, and the pull request body shows the rows. The pins are
 append-only: a tranche that is on `main` is never changed by a later pull request (the pin file
-checks that against the diff base). The owner's merge of the pull request is the approval. A row
-is the owner's answer to one file, never a pattern: no wildcard, no folder, no `conftest.py`, no
+checks that against the diff base), and the base commit of a tranche must be a commit that is on
+`main`. Nothing inside the test run can stop a pull request that edits the registry AND its pin
+file (both are rows of tranche T1): the barrier is the owner's review of the pull request, which
+lists every new row in its body (the same trust model as the OD9 rows of
+`owner_approved_edits.py`). The owner's merge of the pull request is the approval. A row is the
+owner's answer to one file, never a pattern: no wildcard, no folder, no `conftest.py`, no
 workflow, no fixture, no support module and no helper of the judge (`NEVER_ALLOWED_*`).
 
 The reason of a row begins `OD<n>: owner-approved <date>, tranche T<k>, ` and says what the answer

@@ -26,6 +26,7 @@ module in that run and stop it, where the test pins that it ends with 0.
 
 import ast
 import hashlib
+import os
 import re
 from collections.abc import Mapping, MutableMapping
 from importlib import import_module
@@ -48,7 +49,7 @@ from tests.contracts.guards_b import (
     tag_here,
     unexpected_changes,
 )
-from tests.contracts.need_base import need_base
+from tests.contracts.need_base import need_base, need_main_base
 from tests.contracts.owner_approved_edits import (
     APPROVED_TEST_EDITS,
     DECISION_ID,
@@ -70,6 +71,16 @@ type Blamed = list[tuple[str, str]]
 IC_20_MODULE: Final = "tests.contracts.test_ic_20_judge_not_weakened"
 A2_MODULE: Final = "tests.contracts.test_static_guards"
 THIS_FILE: Final = "tests/contracts/test_judge_segment2_rows.py"
+HARDENING_PIN_FILE: Final = "tests/contracts/test_judge_hardening_rows.py"
+# What the J4 and J5 pins hold. The registry row of that file lets a pull request edit it, so what
+# it pins is kept append-only against the diff base here.
+HARDENING_CONSTANTS: Final = (
+    "HARDENING_BASE",
+    "HARDENING_ROWS",
+    "HARDENING_DIGEST",
+    "J5_TESTS",
+    "J5_DIGEST",
+)
 REGISTRY_FILE: Final = "tests/contracts/segment2_rows.py"
 # The two files that J7 adds: they cannot exist at a tranche's base, so they must exist here.
 REGISTRY_FILES: Final = frozenset({REGISTRY_FILE, THIS_FILE})
@@ -121,16 +132,26 @@ def path_problems(path: str, folder: str) -> list[str]:
         problems.append("protected")
     if is_judge_file(path):
         problems.append("a file that configures how the tests run")
+    if posix.name == "__init__.py":
+        problems.append("a package init (pytest imports tests/__init__.py before any conftest)")
     return problems
+
+
+def parse_literals(text: str, names: tuple[str, ...]) -> dict[str, object]:
+    """The literal value of each module-level constant of `names` in the source `text`."""
+    found: dict[str, object] = {}
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.AnnAssign) and node.value is not None:
+            target = getattr(node.target, "id", "")
+            if target in names:
+                found[target] = ast.literal_eval(node.value)
+    return found
 
 
 def parse_pins(text: str) -> dict[str, dict[str, object]] | None:
     """The `PINS` literal of the source `text` of this file, or None when it has none."""
-    for node in ast.parse(text).body:
-        named = isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "PINS"
-        if named and isinstance(node, ast.AnnAssign) and node.value is not None:
-            return cast("dict[str, dict[str, object]]", ast.literal_eval(node.value))
-    return None
+    pins = parse_literals(text, ("PINS",)).get("PINS")
+    return None if pins is None else cast("dict[str, dict[str, object]]", pins)
 
 
 # --- the pins ---------------------------------------------------------------------------------
@@ -151,11 +172,37 @@ def test_the_rows_and_digests_of_a_tranche_are_the_ones_the_owner_approved(name:
 
 def test_the_pin_of_an_earlier_tranche_is_never_changed_by_a_later_pull_request() -> None:
     base = need_base(REPO_ROOT)
-    if not exists_at(REPO_ROOT, base.sha, THIS_FILE):
-        return  # the pull request that adds this file: there is no earlier pin to keep
-    earlier = parse_pins(git(REPO_ROOT, "show", f"{base.sha}:{THIS_FILE}")) or {}
+    if not exists_at(REPO_ROOT, base.sha, REGISTRY_FILE):
+        return  # the pull request that adds the registry: there is no earlier pin to keep
+    # The registry is on the diff base, so its pin file is too: a missing file is a failure.
+    earlier = parse_pins(git(REPO_ROOT, "show", f"{base.sha}:{THIS_FILE}"))
+    assert earlier is not None, f"{THIS_FILE} on {base.label} holds no PINS literal"
     changed = {name for name, pin in earlier.items() if PINS.get(name) != pin}
     assert changed == set(), f"a tranche that is on {base.label} was changed or dropped: {changed}"
+
+
+def test_the_constants_of_the_hardening_pin_are_never_changed_by_a_later_pull_request() -> None:
+    """The registry lets a pull request edit the J4/J5 pin file; the constants it pins stay."""
+    base = need_base(REPO_ROOT)
+    if not exists_at(REPO_ROOT, base.sha, HARDENING_PIN_FILE):
+        return  # the diff base is older than the hardening batch
+    earlier = parse_literals(
+        git(REPO_ROOT, "show", f"{base.sha}:{HARDENING_PIN_FILE}"), HARDENING_CONSTANTS
+    )
+    now = parse_literals(
+        (REPO_ROOT / HARDENING_PIN_FILE).read_text(encoding="utf-8"), HARDENING_CONSTANTS
+    )
+    assert set(earlier) == set(HARDENING_CONSTANTS), f"{HARDENING_PIN_FILE} on {base.label}"
+    assert now == earlier, f"a constant of {HARDENING_PIN_FILE} that is on {base.label} was changed"
+
+
+def test_the_constants_of_a_pin_file_are_read_from_a_source_text() -> None:
+    text = 'A: Final = 1\nB: Final = ("x", "y")\nC = 3\nD: Final = {"k": 2}\n'
+    assert parse_literals(text, ("A", "B", "C", "E")) == {"A": 1, "B": ("x", "y")}
+    own = parse_literals(
+        (REPO_ROOT / HARDENING_PIN_FILE).read_text(encoding="utf-8"), HARDENING_CONSTANTS
+    )
+    assert set(own) == set(HARDENING_CONSTANTS)
 
 
 def test_the_literal_of_the_pins_is_read_from_a_source_text() -> None:
@@ -173,6 +220,13 @@ def test_a_path_is_on_one_tranche_only() -> None:
         union((MappingProxyType({"tests/a.py": "x"}), MappingProxyType({"tests/a.py": "y"})))
     assert len(SEGMENT2_TEST_EDITS) == sum(len(t.tests) for t in TRANCHES)
     assert len(SEGMENT2_SRC_EDITS) == sum(len(t.src) for t in TRANCHES)
+
+
+def test_the_unions_are_exactly_the_rows_of_the_tranches() -> None:
+    assert dict(SEGMENT2_TEST_EDITS) == {p: r for t in TRANCHES for p, r in t.tests.items()}
+    assert dict(SEGMENT2_SRC_EDITS) == {p: r for t in TRANCHES for p, r in t.src.items()}
+    pinned_tests = {t.name: PINS[t.name]["test_digest"] for t in TRANCHES}
+    assert [digest(t.tests) for t in TRANCHES] == list(pinned_tests.values())
 
 
 def test_the_unions_are_read_only_mappings() -> None:
@@ -405,8 +459,61 @@ def test_the_guards_as_the_checkout_reads_them_accept_a_row_and_blame_another_te
     assert found == [("M", UNLISTED_TEST)]
 
 
-def test_the_tranche_commit_is_an_ancestor_of_this_checkout() -> None:
+def test_the_commit_of_a_tranche_is_on_main_and_not_a_commit_of_this_pull_request() -> None:
+    """A row is for an EXISTING file: its tranche commit must be an ancestor of the diff base."""
+    base = need_main_base(REPO_ROOT)
     for tranche in TRANCHES:
-        assert succeeds(REPO_ROOT, "merge-base", "--is-ancestor", tranche.base, "HEAD"), (
-            tranche.name
+        assert succeeds(REPO_ROOT, "merge-base", "--is-ancestor", tranche.base, base.sha), (
+            f"{tranche.name}: {tranche.base} is not on {base.label}"
         )
+
+
+@pytest.mark.git
+@pytest.mark.parametrize("name", sorted(SEGMENT2_TEST_EDITS))
+def test_a_row_is_blamed_when_its_file_became_a_link(tmp_path: Path, name: str) -> None:
+    repo = seed(tmp_path)
+    (repo / name).unlink()
+    os.symlink(UNLISTED_TEST.rsplit("/", 1)[-1], repo / name)
+    commit_all(repo, "link it")
+    assert blamed_by_a2(repo) == [("T", name)]
+
+
+@pytest.mark.git
+def test_a_registry_row_that_names_a_workflow_does_not_excuse_it(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    flow = ".github/workflows/ci.yml"
+    (repo / flow).parent.mkdir(parents=True, exist_ok=True)
+    (repo / flow).write_text("name: ci\n", encoding="utf-8")
+    commit_all(repo, "a workflow")
+    git(repo, "tag", "-f", TAG)
+    (repo / flow).write_text("name: other\n", encoding="utf-8")
+    commit_all(repo, "change it")
+    listed = {**approved_tests(), flow: "OD11: owner-approved 20 December 2026, tranche T1, no"}
+    ic_20 = import_module(IC_20_MODULE)
+    assert ic_20.unapproved_changes(ic_20.guarded_changes(repo, TAG), listed) == [("M", flow)]
+    assert [c.path for c in unexpected_changes(repo, TAG, frozenset(), listed)] == [flow]
+
+
+@pytest.mark.git
+def test_a_source_row_may_be_modified_and_never_deleted(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    for name in SEGMENT2_SRC_EDITS:
+        edit(repo, name)
+    commit_all(repo, "the source rows, modified")
+    assert blamed_by_a2(repo) == []
+    for name in SEGMENT2_SRC_EDITS:
+        git(repo, "rm", "-q", name)
+    commit_all(repo, "the source rows, deleted")
+    assert blamed_by_a2(repo) == sorted(("D", name) for name in SEGMENT2_SRC_EDITS)
+
+
+def test_a2_reads_the_source_rows_of_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no source row on tranche T1 the equality above cannot see the wiring: plant one."""
+    a2 = import_module(A2_MODULE)
+    planted_path = "src/yakiire/install/planted.py"
+    planted = MappingProxyType(
+        {planted_path: "OD11: owner-approved 20 December 2026, tranche T1, x"}
+    )
+    monkeypatch.setattr(a2, "SEGMENT2_SRC_EDITS", planted)
+    assert planted_path in a2.allowed_modifications(DiffBase(MAIN, "0" * 40))
+    assert planted_path not in a2.allowed_modifications(DiffBase(TAG, "0" * 40))
