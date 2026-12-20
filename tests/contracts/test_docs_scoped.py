@@ -71,6 +71,7 @@ LINT: Final = "Check a skill folder"
 SCAN: Final = "Scan a skill"
 CHANGELOG_LINT: Final = "- `yakiire lint check PATH...`:"
 CHANGELOG_SCAN: Final = "- `yakiire scan skill`, `yakiire scan plugin`"
+CHANGELOG_SKILLSPECTOR: Final = "- `--skillspector` adds the result"
 CHANGELOG_ERROR: Final = "- An exception that a command did not expect"
 CHANGELOG_REDACT: Final = "- `yakiire.core.redact`:"
 HOSTILE: Final = "What a hostile folder cannot make them do"
@@ -224,8 +225,17 @@ CHANGELOG_CLAIMS: Final = (
         CHANGELOG_SCAN,
         "Reads only: it never runs or imports what it reads, uses no network (unless you pass "
         "`--skillspector`), calls no model and writes nothing unless you pass `--output` or "
-        "`--record`.",
-        "scan reads and never runs, opens no connection of its own and writes only when asked",
+        "`--record` (with `--skillspector`, SkillSpector also writes its report to a private "
+        "temporary folder that is removed afterwards).",
+        "scan reads and never runs, opens no connection of its own and writes only when asked, "
+        "except for the temporary folder of SkillSpector",
+    ),
+    in_bullet(
+        CHANGELOG,
+        CHANGELOG_SKILLSPECTOR,
+        "SkillSpector writes its report to a private temporary folder, which is removed "
+        "afterwards.",
+        "the option that starts SkillSpector says where its report is written",
     ),
     in_bullet(
         CHANGELOG,
