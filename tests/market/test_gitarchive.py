@@ -423,3 +423,21 @@ def test_a_tar_that_differs_from_the_expected_paths_is_refused(
     assert str(raised.value) == "git archive failed (exit 0)"
     assert raised.value.detail == "archive differs from tree"
     assert not dest.exists()
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [Item("name", data=b"1"), Item("NAME/b", data=b"2")],
+        [Item("NAME/b", data=b"2"), Item("name", data=b"1")],
+        [Item("d/Name", data=b"1"), Item("D/NAME/b", data=b"2")],
+    ],
+    ids=["file-then-upper-folder", "upper-folder-then-file", "nested-by-case"],
+)
+def test_a_file_and_a_folder_with_the_same_name_by_case_are_refused(
+    tmp_path: Path, items: list[Item]
+) -> None:
+    dest = tmp_path / "out"
+    error = refused(make_tar(items), dest)
+    assert error.detail == "duplicate or conflicting member name"
+    assert not dest.exists()
