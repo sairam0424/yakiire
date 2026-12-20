@@ -42,11 +42,19 @@ PROPOSALS where the spec is silent, recorded in the unit notes:
 - the skill name is the `name` of the frontmatter, else the name of its folder, and the plugin part
   of `plugin:skill` is the manifest name, else the folder name; a missing description is empty;
 - a name is too long above 255 bytes (the limit of a file name), checked on the plugin folder, the
-  skill folders and the manifest name;
+  skill folders, the manifest name and the frontmatter name of a skill (detail `name`, path of its
+  SKILL.md);
 - a link in the plugin root counts as a folder and as a file for the code components, because it is
   never followed to find out which it is;
-- the version of a tag is strict `X.Y.Z` (D-S02-9) and the plugin name must be kebab case of at
-  most 64 characters (the layout rule); otherwise the record has no tag.
+- the version of a tag is strict `X.Y.Z` of integers without leading zeros (D-S02-9, the form of
+  `signals` and `git_port`) and the plugin name must be kebab case of at most 64 characters (the
+  layout rule); otherwise the record has no tag;
+- the `plugins` folder, the tier and area folders and the `.claude-plugin` folder are judged with
+  `lstat` like every folder below them: a link or a file in their place is not entered, and a
+  `.claude-plugin` that is not a real folder is `manifest-unreadable` with detail `not-regular`;
+- bytes of the SKILL.md prefix that are not UTF-8, or a NUL byte there, are a `skill-unreadable`
+  issue (detail `not-utf-8` or `nul-byte`); the skill then keeps its folder name and an empty
+  description.
 
 Every compiled regular expression here is named `_MK_*` (contract C4).
 """
@@ -58,10 +66,12 @@ import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 from yakiire.core.folderhash import MAX_FILE_BYTES, HashRefused, TreeManifest, tree_manifest
 from yakiire.core.skillfmt.errors import SkillIOError
+from yakiire.core.skillfmt.models import Stage1
 from yakiire.core.skillfmt.parser import SKILL_MD, read_stage1
 from yakiire.market.config_model import MarketConfig
 from yakiire.market.errors import LayoutError
@@ -99,7 +109,9 @@ _OPEN_FLAGS: Final = (
     | getattr(os, "O_CLOEXEC", 0)
     | getattr(os, "O_NONBLOCK", 0)
 )
-_MK_VERSION: Final = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
+_MK_VERSION: Final = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
+# The reasons of `read_stage1` that say the prefix of SKILL.md is not text, and their details.
+_UNREADABLE_REASONS: Final = MappingProxyType({"not_utf8": "not-utf-8", "nul_byte": "nul-byte"})
 
 
 class CoreFolderHasher:
@@ -123,19 +135,27 @@ class _Placement:
     rel: str
 
 
+def _real_folder(folder: str, rel: str) -> bool:
+    """Whether `folder` is a real folder: False when it is absent, a link or not a folder.
+
+    One that cannot be examined raises `LayoutError` that names the relative path.
+    """
+    try:
+        return stat.S_ISDIR(os.lstat(folder).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise LayoutError(f"cannot read the entry {rel}") from exc
+
+
 def _folder_names(folder: str, rel: str) -> list[str]:
     """The names of the real folders directly in `folder`, sorted; a link or a file is left out.
 
     A folder that is absent, is a link or is not a folder has none. One that cannot be listed
     raises `LayoutError` that names the relative path.
     """
-    try:
-        if not stat.S_ISDIR(os.lstat(folder).st_mode):
-            return []
-    except FileNotFoundError:
+    if not _real_folder(folder, rel):
         return []
-    except OSError as exc:
-        raise LayoutError(f"cannot read the entry {rel}") from exc
     try:
         with os.scandir(folder) as entries:
             return sorted(entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
@@ -145,6 +165,8 @@ def _folder_names(folder: str, rel: str) -> list[str]:
 
 def _placements(root: Path) -> Iterator[_Placement]:
     base = os.path.join(os.fspath(root), PLUGINS_DIR)
+    if not _real_folder(base, PLUGINS_DIR):
+        return
     for tier_name, tier in _FLAT_TIERS:
         rel = f"{PLUGINS_DIR}/{tier_name}"
         for name in _folder_names(os.path.join(base, tier_name), rel):
@@ -355,7 +377,7 @@ def _fields(data: Mapping[str, object], path: str) -> _Manifest:
     if not dependencies_ok:
         issues.append(DiscoveryIssue("manifest-invalid", path, "dependencies"))
     name = texts["name"]
-    if name is not None and len(name.encode("utf-8", "surrogatepass")) > _NAME_BYTES_MAX:
+    if name is not None and _utf8_too_long(name):
         issues.append(DiscoveryIssue("name-too-long", path, "name"))
     return _Manifest(
         data=data,
@@ -373,9 +395,29 @@ def _empty_manifest(issue: DiscoveryIssue | None) -> _Manifest:
     return _Manifest(None, None, None, None, None, (), (), () if issue is None else (issue,))
 
 
+def _manifest_folder_problem(folder: str) -> str:
+    """Why `.claude-plugin` cannot be read through (`missing`, `not-regular`, `io`), else empty.
+
+    `lstat` on a file does not resolve a link in the middle of its path, so the folder is judged
+    first: a link there would make the system read the manifest of some other tree.
+    """
+    try:
+        mode = os.lstat(folder).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except OSError:
+        return "io"
+    return "" if stat.S_ISDIR(mode) else "not-regular"
+
+
 def _load_manifest(plugin_abs: str, plugin_rel: str, max_bytes: int) -> _Manifest:
     rel = f"{plugin_rel}/{_MANIFEST_DIR}/{_MANIFEST_FILE}"
-    read = _read_regular(os.path.join(plugin_abs, _MANIFEST_DIR, _MANIFEST_FILE), max_bytes)
+    problem = _manifest_folder_problem(os.path.join(plugin_abs, _MANIFEST_DIR))
+    read = (
+        _Bytes(None, problem)
+        if problem
+        else _read_regular(os.path.join(plugin_abs, _MANIFEST_DIR, _MANIFEST_FILE), max_bytes)
+    )
     if read.data is None:
         if read.problem == "missing":
             return _empty_manifest(DiscoveryIssue("manifest-missing", rel, ""))
@@ -411,6 +453,11 @@ def _subfolders(folder: str) -> list[str]:
 
 def _too_long(name: str) -> bool:
     return len(os.fsencode(name)) > _NAME_BYTES_MAX
+
+
+def _utf8_too_long(text: str) -> bool:
+    """Whether the text, as UTF-8 bytes (a lone surrogate counts as three), is over 255."""
+    return len(text.encode("utf-8", "surrogatepass")) > _NAME_BYTES_MAX
 
 
 def _hash_of(
@@ -455,6 +502,18 @@ def _skill_file_state(skill_abs: str) -> tuple[str, bool]:
     return problem, has_scripts
 
 
+def _stage1_issues(stage1: Stage1, rel: str) -> list[DiscoveryIssue]:
+    """The issues of one prefix read: bytes that are not text, and a frontmatter name too long."""
+    found = [
+        DiscoveryIssue("skill-unreadable", rel, _UNREADABLE_REASONS[diagnostic.reason])
+        for diagnostic in stage1.diagnostics
+        if diagnostic.reason in _UNREADABLE_REASONS
+    ]
+    if stage1.name is not None and _utf8_too_long(stage1.name):
+        found.append(DiscoveryIssue("name-too-long", f"{rel}/{SKILL_MD}", "name"))
+    return found
+
+
 def _read_skill(
     plugin_abs: str, plugin_rel: str, plugin_label: str, dir_name: str, ports: Ports
 ) -> _SkillRead:
@@ -478,6 +537,7 @@ def _read_skill(
             name = stage1.name or dir_name
             description = stage1.description or ""
             when_to_use = stage1.when_to_use
+            issues.extend(_stage1_issues(stage1, rel))
         lines, line_problem = _count_lines(skill_md)
         if line_problem:
             issues.append(DiscoveryIssue("skill-unreadable", rel, line_problem))

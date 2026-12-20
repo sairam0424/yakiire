@@ -15,7 +15,9 @@ dependency forms, the huge SKILL.md).
 Mutation check: `os.stat` instead of `lstat` (a symlinked plugin is followed), a content hash
 without its `sha256:` prefix, a sort by name, a `HashRefused` that propagates, a listing size of
 `len(description)` only, and a line count taken from a decoded SKILL.md turn the tests named after
-each of them red.
+each of them red. So do, in the tests named after them, a `.claude-plugin` folder or a `plugins`
+folder that is a followed link, a tag version that allows leading zeros, a SKILL.md prefix that
+is not text and raises no issue, and a frontmatter name counted in characters, not bytes.
 """
 
 import json
@@ -271,6 +273,51 @@ def test_proposal_a_link_in_the_plugin_root_counts_as_a_folder_for_the_code_comp
     assert record.symlinks == ("hooks",)
 
 
+def test_a_linked_plugins_folder_is_not_entered_at_any_of_the_three_positions(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    make_plugin(outside, "always-on/stolen-a", "stolen-a", skills={"s": "Does s."})
+    make_plugin(outside, "core/stolen-c", "stolen-c")
+    make_plugin(outside, "domain/data/stolen-d", "stolen-d")
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "plugins").symlink_to(outside)
+    assert (root / "plugins" / "core" / "stolen-c").is_dir()
+    assert discover(root) == ()
+
+
+def test_a_manifest_folder_that_is_a_link_is_refused_and_nothing_behind_it_is_read(
+    checkout: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside-manifest"
+    outside.mkdir()
+    stolen = {"name": "stolen", "version": "9.9.9", "description": "OUTSIDE", "license": "MIT"}
+    (outside / "plugin.json").write_text(json.dumps(stolen), encoding="utf-8")
+    plugin = make_plugin(checkout, "plugins/core/via-link", "via-link")
+    shutil.rmtree(plugin / ".claude-plugin")
+    (plugin / ".claude-plugin").symlink_to(outside)
+    record = by_path(discover(checkout))["plugins/core/via-link"]
+    assert (record.name, record.version, record.description, record.license) == (None,) * 4
+    assert (record.tag, record.maintainers, record.dependencies) == (None, (), ())
+    assert issue_pairs(record) == (("manifest-unreadable", "not-regular"),)
+    assert record.issues[0].path == f"plugins/core/via-link/{MANIFEST_REL}"
+    assert record.symlinks == (".claude-plugin",)
+
+
+def test_proposal_a_manifest_folder_that_is_a_file_is_unreadable_and_an_absent_one_is_missing(
+    tmp_path: Path,
+) -> None:
+    as_file = make_plugin(tmp_path, "plugins/core/as-file", "as-file")
+    shutil.rmtree(as_file / ".claude-plugin")
+    (as_file / ".claude-plugin").write_text("{}", encoding="utf-8")
+    absent = make_plugin(tmp_path, "plugins/core/absent", "absent")
+    shutil.rmtree(absent / ".claude-plugin")
+    records = by_path(discover(tmp_path))
+    assert issue_pairs(records["plugins/core/as-file"]) == (("manifest-unreadable", "not-regular"),)
+    assert issue_pairs(records["plugins/core/absent"]) == (("manifest-missing", ""),)
+
+
 # --- order, repeatability, moves ----------------------------------------------------------------
 
 
@@ -406,6 +453,30 @@ def test_proposal_maintainers_dependencies_and_tags(tmp_path: Path) -> None:
     assert records["plugins/core/short"].tag is None
     assert records["plugins/core/short"].version == "1.0"
     assert records["plugins/core/one"].tag == "one--v1.0.0"
+
+
+@pytest.mark.parametrize(
+    ("version", "tag"),
+    [
+        ("0.0.0", "p--v0.0.0"),
+        ("10.20.30", "p--v10.20.30"),
+        ("123456789.0.0", "p--v123456789.0.0"),
+        ("01.0.0", None),
+        ("1.01.0", None),
+        ("1.0.01", None),
+        ("00.0.0", None),
+        ("1234567890.0.0", None),
+        ("1.0", None),
+        ("1.0.0.0", None),
+    ],
+)
+def test_proposal_the_tag_version_is_three_integers_without_leading_zeros(
+    tmp_path: Path, version: str, tag: str | None
+) -> None:
+    make_plugin(tmp_path, "plugins/core/p", "p", version=version)
+    (record,) = discover(tmp_path)
+    assert (record.version, record.tag) == (version, tag)
+    assert record.issues == ()
 
 
 # --- the hasher port ---------------------------------------------------------------------------
@@ -554,6 +625,73 @@ def test_the_listing_size_counts_the_qualified_name_and_the_when_to_use_text(
     assert skill.when_to_use == "Five."
     assert skill.listing_chars == 3 + 2 + 10 + 1 + 5
     assert record.listing_chars == skill.listing_chars
+
+
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (b"description: bad \xff\xfe bytes", "not-utf-8"),
+        (b"description: cut \xc3", "not-utf-8"),
+        (b"description: nul \x00 byte", "nul-byte"),
+    ],
+    ids=["not-utf-8", "lone-lead-byte", "nul-byte"],
+)
+def test_proposal_bytes_in_the_prefix_that_are_not_text_are_a_skill_unreadable_issue(
+    tmp_path: Path, raw: bytes, detail: str
+) -> None:
+    plugin = make_plugin(tmp_path, "plugins/core/p", "p")
+    skill_dir = plugin / "skills" / "folder"
+    skill_dir.mkdir(parents=True)
+    data = b"---\nname: other\n" + raw + b"\n---\nBody\n"
+    (skill_dir / SKILL_MD).write_bytes(data)
+    (record,) = discover(tmp_path)
+    (skill,) = record.skills
+    assert (skill.name, skill.description) == ("folder", "")
+    assert skill.lines == independent_line_count(data)
+    assert skill.content_hash is not None
+    assert issue_pairs(record) == (("skill-unreadable", detail),)
+    assert record.issues[0].path == "plugins/core/p/skills/folder"
+
+
+def test_a_character_cut_by_the_end_of_the_prefix_is_not_an_issue(tmp_path: Path) -> None:
+    plugin = make_plugin(tmp_path, "plugins/core/p", "p")
+    skill_dir = plugin / "skills" / "edge"
+    skill_dir.mkdir(parents=True)
+    head = b"---\nname: edge\ndescription: Edge case.\n---\n"
+    padding = b"a" * (STAGE1_READ_BYTES - len(head) - 1)
+    data = head + padding + "\u00e9".encode() + b"\nmore\n"
+    (skill_dir / SKILL_MD).write_bytes(data)
+    assert data[STAGE1_READ_BYTES - 1 : STAGE1_READ_BYTES + 1] == "\u00e9".encode()
+    (record,) = discover(tmp_path)
+    (skill,) = record.skills
+    assert (skill.name, skill.description) == ("edge", "Edge case.")
+    assert record.issues == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "too_long"),
+    [
+        ("a" * 255, False),
+        ("a" * 256, True),
+        ("\u00e9" * 127, False),
+        ("\u00e9" * 128, True),
+    ],
+    ids=["255-ascii", "256-ascii", "254-bytes", "256-bytes-in-128-characters"],
+)
+def test_proposal_a_frontmatter_skill_name_above_255_bytes_is_too_long(
+    tmp_path: Path, name: str, too_long: bool
+) -> None:
+    plugin = make_plugin(tmp_path, "plugins/core/p", "p")
+    skill_dir = plugin / "skills" / "folder"
+    skill_dir.mkdir(parents=True)
+    text = f"---\nname: {name}\ndescription: D.\n---\n"
+    (skill_dir / SKILL_MD).write_text(text, encoding="utf-8")
+    (record,) = discover(tmp_path)
+    (skill,) = record.skills
+    assert skill.name == name
+    assert issue_pairs(record) == ((("name-too-long", "name"),) if too_long else ())
+    if too_long:
+        assert record.issues[0].path == "plugins/core/p/skills/folder/SKILL.md"
 
 
 # --- scripts and code components --------------------------------------------------------------
