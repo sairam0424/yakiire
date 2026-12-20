@@ -1,5 +1,5 @@
-"""IC-10, `--json` is a flag everywhere, and only `scan skill` has options that write (priority
-not marked High in the plan; pinned as strictly as the others).
+"""IC-10, `--json` is a flag everywhere, and only `scan skill` and `scan plugin` have options
+that write (priority not marked High in the plan; pinned as strictly as the others).
 
 The contract text (PLAN.json, `rules_or_behaviours`, part D):
 
@@ -15,11 +15,11 @@ What is pinned:
 - for each of those commands, `--json out.json` is exit 2 and the file `out.json` is not created
   (where the command takes paths, `out.json` is read as one more path and refused; elsewhere it is
   an extra argument), and `--json=out.json` is exit 2 as well (a flag refuses a value);
-- `scan skill` has the options `--output`, `--record`, `--home`, `--baseline`, `--tier` and
-  `--skillspector`; no other command of `scan` has `--output`, `--record`, `--baseline`,
-  `--skillspector` or `--tier`, and asking one of them for one is exit 2 with `No such option`
-  and the name of the option: they read and print, so a report is kept by redirecting
-  standard output.
+- `scan skill` and `scan plugin` have the options `--output`, `--record`, `--home`, `--baseline`,
+  `--tier` and `--skillspector`; no other command of `scan` has `--output`, `--record`,
+  `--baseline`, `--skillspector` or `--tier`, and asking one of them for one is exit 2 with
+  `No such option` and the name of the option: they read and print, so a report is kept by
+  redirecting standard output.
 """
 
 from collections.abc import Iterator, Mapping
@@ -44,7 +44,7 @@ OUTPUT_NAME: Final = "out.json"
 ABSENT_ON_SCAN: Final = ("--output", "--record", "--baseline", "--skillspector", "--tier")
 SCAN_COMMANDS: Final = ("hash", "skill", "plugin", "text", "rules", "explain")
 OPTIONS_OF_SKILL: Final = (*ABSENT_ON_SCAN, "--home")
-WITH_THESE_OPTIONS: Final = ("skill",)
+WITH_THESE_OPTIONS: Final = ("skill", "plugin")
 WITHOUT_THEM: Final = tuple(name for name in SCAN_COMMANDS if name not in WITH_THESE_OPTIONS)
 PLAN_COMMANDS_WITH_JSON: Final = frozenset(
     {
@@ -184,7 +184,7 @@ def test_no_other_scan_command_declares_an_option_that_writes(name: str) -> None
 
 
 @pytest.mark.parametrize("name", WITH_THESE_OPTIONS)
-def test_scan_skill_declares_the_options_that_write(name: str) -> None:
+def test_scan_skill_and_plugin_declare_the_options_that_write(name: str) -> None:
     names = option_names(COMMANDS[("scan", name)])
     assert set(OPTIONS_OF_SKILL) <= names
     assert JSON_OPTION in names

@@ -153,13 +153,12 @@ def test_the_help_of_a_folder_command_lists_its_options_and_its_exit_codes(comma
     for expected in ("--fail-on", "caution", "do-not-install", "--format", "--json", "Exit status"):
         assert expected in shown, expected
     for option in OPTIONS_IT_HAS_NOT:
-        assert (option in shown) is (command == "skill"), option
+        assert option in shown, option
 
 
-@pytest.mark.parametrize("command", ["plugin", "text"])
 @pytest.mark.parametrize("option", OPTIONS_IT_HAS_NOT)
-def test_a_scan_command_has_no_writing_policy_or_baseline_option(command: str, option: str) -> None:
-    result = run(command, option, "x")
+def test_scan_text_has_no_writing_policy_or_baseline_option(option: str) -> None:
+    result = run("text", option, "x")
     assert result.exit_code == 2
     assert result.stdout == ""
     assert f"No such option: {option}" in flat(result.stderr)

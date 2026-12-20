@@ -13,6 +13,7 @@ a failing `prepare` or `finish` is exit 2.
 
 import json
 import os
+import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,10 +43,18 @@ from yakiire.security.extension import (
     Prepared,
     ScanExtras,
 )
-from yakiire.security.external import with_external
-from yakiire.security.models import RULESET_VERSION, Finding, ScanOptions, ScanResult
-from yakiire.security.report import report_json
-from yakiire.security.scanner import scan_skill
+from yakiire.security.external import with_external, with_external_plugin
+from yakiire.security.models import (
+    RULESET_VERSION,
+    Finding,
+    PluginScanResult,
+    Recommendation,
+    ScanOptions,
+    ScanResult,
+)
+from yakiire.security.plugin import combine
+from yakiire.security.report import plugin_json, report_json
+from yakiire.security.scanner import scan_plugin, scan_skill
 
 RUNNER: Final = CliRunner()
 SIX: Final = ("--output", "--record", "--home", "--baseline", "--tier", "--skillspector")
@@ -484,6 +493,261 @@ def test_a_failing_prepare_is_exit_2_before_any_scan(error: Exception, line: str
 def test_a_failing_finish_is_exit_2_with_an_error_line() -> None:
     fake = FakeExtension(finish_error=RuntimeError("boom"))
     result = invoke(["skill", str(F01_DIR), "--tier", "core"], holding(fake))
+    assert result.exit_code == 2
+    assert "error: internal error (RuntimeError)" in stderr_lines(result)
+    assert "boom" not in result.stderr
+
+
+# --- scan plugin: the same six options (unit G3b) -------------------------------------------------
+
+SKILL_NAMES: Final = ("alpha", "beta", "gamma")
+
+
+def three_skill_plugin(root: Path, *, bad_skill: bool = False) -> Path:
+    """A plugin with three skills; with `bad_skill` the last one is the curl-and-bash fixture."""
+    plugin = root / "three-skills"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    manifest = '{"name": "three", "version": "0.1.0"}\n'
+    (plugin / ".claude-plugin" / "plugin.json").write_text(manifest, encoding="utf-8")
+    for name in SKILL_NAMES:
+        folder = plugin / "skills" / name
+        if bad_skill and name == SKILL_NAMES[-1]:
+            shutil.copytree(F02_DIR, folder)
+            continue
+        folder.mkdir(parents=True)
+        text = f"---\nname: {name}\ndescription: Use when asked for {name}.\n---\n\n# {name}\n"
+        (folder / "SKILL.md").write_text(text, encoding="utf-8")
+    return plugin
+
+
+def asserted_dict(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return value
+
+
+def test_the_help_of_plugin_lists_the_six_options() -> None:
+    shown = flat(run("plugin", "--help").output)
+    for option in SIX:
+        assert option in shown, option
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [str(PLUGIN)],
+        [str(PLUGIN), "--json"],
+        ["--fail-on", "caution", str(PLUGIN)],
+        [str(PLUGIN), "", str(PLUGIN)],
+    ],
+)
+def test_plugin_with_every_option_off_has_the_real_bytes_and_never_enters_the_extension(
+    args: list[str],
+) -> None:
+    real = run("plugin", *args)
+    fake = FakeExtension()
+    for obj in (None, holding(fake)):
+        bare = invoke(["plugin", *args], obj)
+        assert (bare.stdout, bare.stderr, bare.exit_code) == (
+            real.stdout,
+            real.stderr,
+            real.exit_code,
+        )
+    assert fake.prepare_calls == []
+    assert fake.finish_calls == []
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_plugin_without_an_extension_each_option_is_exit_2_extension_unavailable(
+    name: str, tmp_path: Path
+) -> None:
+    nothing_loaded: tuple[object, ...] = (None, {})
+    for obj in nothing_loaded:
+        result = invoke(["plugin", str(PLUGIN), *option_args(name, tmp_path)], obj)
+        assert result.exit_code == 2
+        assert "extension_unavailable" in result.stderr
+        assert result.stdout == ""
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_plugin_home_alone_and_baseline_without_tier_are_exit_2_before_the_seam() -> None:
+    fake = FakeExtension()
+    for args, line in ((["--home", "h"], HOME_NEEDS), (["--baseline", "b.json"], NEEDS_TIER)):
+        for obj in (None, holding(fake)):
+            result = invoke(["plugin", str(PLUGIN), *args], obj)
+            assert result.exit_code == 2
+            assert result.stdout == ""
+            assert line in stderr_lines(result)
+            assert "extension_unavailable" not in result.stderr
+    assert fake.prepare_calls == []
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_plugin_each_option_reaches_the_extension_once_with_the_right_extras(
+    name: str, tmp_path: Path
+) -> None:
+    fake = FakeExtension()
+    result = invoke(["plugin", str(PLUGIN), *option_args(name, tmp_path)], holding(fake))
+    plain = run("plugin", str(PLUGIN))
+    assert result.exit_code == 0, result.stderr
+    assert fake.prepare_calls == [(expected_extras(name, tmp_path), RULESET_VERSION)]
+    (call,) = fake.finish_calls
+    assert call.extras == expected_extras(name, tmp_path)
+    assert call.prepared is fake.prepared
+    assert call.target_kind == "plugin"
+    assert call.folders == (Path(os.path.realpath(PLUGIN)),)
+    assert len(call.results) == 2
+    assert call.exit_code == 0
+    assert result.stdout == ("" if name == "output" else plain.stdout)
+    assert call.rendered == (plain.stdout if name == "output" else "")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("extra", [[], ["--json"]], ids=["text", "json"])
+def test_plugin_with_output_the_extension_gets_what_standard_output_would_hold(
+    extra: list[str], tmp_path: Path
+) -> None:
+    paths = [str(PLUGIN), str(three_skill_plugin(tmp_path, bad_skill=True))]
+    fake = FakeExtension()
+    result = invoke(["plugin", *paths, *extra, "--output", str(tmp_path / "r.txt")], holding(fake))
+    plain = run("plugin", *paths, *extra)
+    assert result.stdout == ""
+    assert fake.finish_calls[0].rendered == plain.stdout
+    assert result.exit_code == plain.exit_code == 1
+    assert fake.finish_calls[0].folders == tuple(Path(os.path.realpath(each)) for each in paths)
+
+
+def test_plugin_the_prepared_tier_and_baseline_reach_the_scan(tmp_path: Path) -> None:
+    folder = three_skill_plugin(tmp_path, bad_skill=True)
+    held = [each for each in scan_plugin(folder).plugin.findings if each.rule_id == "SCAN-DOC-001"]
+    baseline = baseline_of(*held)
+    fake = FakeExtension(make_prepared(tier="domain", baseline=baseline, sha="a" * 64))
+    result = invoke(["plugin", str(folder), "--json", "--tier", "domain"], holding(fake))
+    expected = plugin_json(scan_plugin(folder, ScanOptions(tier="domain", baseline=baseline)))
+    assert held
+    assert result.stdout == f"{expected}\n"
+    assert result.stdout != run("plugin", str(folder), "--json").stdout
+
+
+def test_plugin_the_outside_verdict_is_asked_once_and_only_the_tree_result_carries_it(
+    tmp_path: Path,
+) -> None:
+    folder = three_skill_plugin(tmp_path)
+    outside = Outside(verdict("DO_NOT_INSTALL"))
+    fake = FakeExtension(make_prepared(external=outside))
+    result = invoke(["plugin", str(folder), "--json", "--skillspector"], holding(fake))
+    expected = with_external_plugin(scan_plugin(folder), outside.verdict)
+    (call,) = fake.finish_calls
+    assert outside.targets == [Path(folder)]
+    assert result.stdout == f"{plugin_json(expected)}\n"
+    assert result.exit_code == 1
+    assert len(call.results) == 1 + len(SKILL_NAMES)
+    assert [each.to_dict() for each in call.results] == [
+        each.to_dict() for each in (expected.plugin, *expected.skills)
+    ]
+    assert call.results[0].external is not None
+    assert all(each.external is None for each in call.results[1:])
+    (document,) = json_lines(result)
+    tree = asserted_dict(asserted_dict(document["plugin"])["external"])
+    assert asserted_dict(tree["skillspector"])["recommendation"] == "DO_NOT_INSTALL"
+    skills = document["skills"]
+    assert isinstance(skills, list)
+    assert [asserted_dict(each)["external"] for each in skills] == [{"skillspector": None}] * 3
+
+
+def test_plugin_the_outside_verdict_is_asked_once_for_each_distinct_plugin(
+    tmp_path: Path,
+) -> None:
+    folder = three_skill_plugin(tmp_path)
+    outside = Outside(verdict("CAUTION", exit_code=0))
+    fake = FakeExtension(make_prepared(external=outside))
+    args = ["plugin", str(PLUGIN), str(folder), str(PLUGIN), "--skillspector"]
+    invoke(args, holding(fake))
+    (call,) = fake.finish_calls
+    assert outside.targets == [Path(PLUGIN), Path(folder)]
+    assert len(call.results) == 2 + 1 + len(SKILL_NAMES)
+    assert call.folders == (Path(os.path.realpath(PLUGIN)), Path(os.path.realpath(folder)))
+
+
+@pytest.mark.parametrize(
+    ("outside_says", "bad_skill", "fail_on", "merged"),
+    [
+        ("CAUTION", False, "caution", "CAUTION"),
+        ("SAFE", True, "do-not-install", "DO_NOT_INSTALL"),
+        ("CAUTION", True, "do-not-install", "DO_NOT_INSTALL"),
+        ("DO_NOT_INSTALL", False, "do-not-install", "DO_NOT_INSTALL"),
+    ],
+)
+def test_plugin_the_merged_recommendation_is_the_worst_of_all_and_decides_the_exit(
+    outside_says: str, bad_skill: bool, fail_on: str, merged: str, tmp_path: Path
+) -> None:
+    folder = three_skill_plugin(tmp_path, bad_skill=bad_skill)
+    outside = Outside(verdict(outside_says, exit_code=0))
+    fake = FakeExtension(make_prepared(external=outside))
+    args = ["plugin", str(folder), "--json", "--fail-on", fail_on, "--skillspector"]
+    result = invoke(args, holding(fake))
+    (document,) = json_lines(result)
+    assert document["recommendation"] == merged
+    assert result.exit_code == 1
+    assert run("plugin", str(folder), "--fail-on", fail_on).exit_code == (1 if bad_skill else 0)
+
+
+def test_plugin_the_recommendation_of_the_whole_plugin_counts_not_that_of_its_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mixed = combine(scan_plugin(PLUGIN).plugin, [scan_skill(F02_DIR)])
+    assert mixed.plugin.risk.recommendation is Recommendation.SAFE
+    assert mixed.recommendation is Recommendation.DO_NOT_INSTALL
+    seen: list[ScanOptions] = []
+
+    def stand_in(root: str | Path, opts: ScanOptions) -> PluginScanResult:
+        seen.append(opts)
+        return mixed
+
+    monkeypatch.setattr("yakiire.security.scanner.scan_plugin", stand_in)
+    fake = FakeExtension(make_prepared(tier="core", external=Outside(verdict("SAFE", exit_code=0))))
+    result = invoke(["plugin", str(PLUGIN), "--tier", "core", "--skillspector"], holding(fake))
+    assert result.exit_code == 1
+    assert [(each.tier, each.baseline) for each in seen] == [("core", None)]
+
+
+def test_plugin_the_exit_code_and_the_notes_are_those_of_the_extension(tmp_path: Path) -> None:
+    folder = partial_skill(tmp_path)
+    assert run("plugin", str(folder)).exit_code == 3
+    fake = FakeExtension(
+        make_prepared(notes=("reason: baseline_stale",)), finish_notes=("note: recorded run r1",)
+    )
+    result = invoke(["plugin", str(folder), "--tier", "core"], holding(fake))
+    assert result.exit_code == 3
+    assert stderr_lines(result) == ["reason: baseline_stale", "note: recorded run r1", PARTIAL_NOTE]
+    lifted = invoke(
+        ["plugin", str(PLUGIN), "--tier", "core"], holding(FakeExtension(finish_code=3))
+    )
+    failed = invoke(
+        ["plugin", str(PLUGIN), "--tier", "core"], holding(FakeExtension(finish_code=1))
+    )
+    assert (lifted.exit_code, failed.exit_code) == (3, 1)
+    assert PARTIAL_NOTE not in lifted.stderr
+
+
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (RuntimeError("boom"), "error: internal error (RuntimeError)"),
+        (ExtensionUnavailable(), "extension_unavailable"),
+    ],
+)
+def test_plugin_a_failing_prepare_is_exit_2_before_any_scan(error: Exception, line: str) -> None:
+    fake = FakeExtension(prepare_error=error)
+    result = invoke(["plugin", str(PLUGIN), "--tier", "core"], holding(fake))
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert line in result.stderr
+    assert fake.finish_calls == []
+
+
+def test_plugin_a_failing_finish_is_exit_2_with_an_error_line() -> None:
+    fake = FakeExtension(finish_error=RuntimeError("boom"))
+    result = invoke(["plugin", str(PLUGIN), "--tier", "core"], holding(fake))
     assert result.exit_code == 2
     assert "error: internal error (RuntimeError)" in stderr_lines(result)
     assert "boom" not in result.stderr

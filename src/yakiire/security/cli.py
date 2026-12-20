@@ -3,12 +3,12 @@
 `yakiire scan hash` stays in cli.py. `register_scan_commands` attaches the commands of this
 package to the same group after it, in this order: `skill`, `plugin`, `text`, `rules`, `explain`.
 All of them are static: they never run or import what they read and call no model. `scan skill`
-alone takes the six options that reach beyond reading (`--output`, `--record`, `--home`,
-`--baseline`, `--tier` and `--skillspector`); the work behind them is done by the extension that
-the root command puts in `ctx.obj` (see `yakiire.security.extension`), so this module writes
-nothing and imports nothing of it at module level, and a command given none of the six never
-enters it. Heavy modules (the scanner, the report, the regexes) are imported inside the command
-that needs them, so `import yakiire.cli` stays as cheap as it was.
+and `scan plugin` alone take the six options that reach beyond reading (`--output`, `--record`,
+`--home`, `--baseline`, `--tier` and `--skillspector`); the work behind them is done by the
+extension that the root command puts in `ctx.obj` (see `yakiire.security.extension`), so this
+module writes nothing and imports nothing of it at module level, and a command given none of the
+six never enters it. Heavy modules (the scanner, the report, the regexes) are imported inside the
+command that needs them, so `import yakiire.cli` stays as cheap as it was.
 
 Standard output holds the results and standard error every note and error. A path that cannot be
 scanned prints `error: ...`, the other paths are still scanned, and the exit code is 2; the codes
@@ -72,9 +72,10 @@ SKILL_HELP: Final = (
 )
 PLUGIN_HELP: Final = (
     "Scan plugin folders: the whole tree as a plugin, and each skills/NAME folder as a skill."
-    f"\n\n{STATIC_NOTE}\n\nThe recommendation is the worst of the tree and its skills, and the "
-    "scan is complete only when all of them are. One report for each distinct folder, in the "
-    f"order given: text, or with --json one line of JSON each.\n\n{EXIT_NOTE}"
+    f"\n\n{STATIC_NOTE} {FOLDER_NOTE}\n\nThe recommendation is the worst of the tree and its "
+    "skills, and the scan is complete only when all of them are. One report for each distinct "
+    f"folder, in the order given: text, or with --json one line of JSON each.\n\n{EXIT_NOTE} "
+    f"{FOLDER_EXIT_NOTE}"
 )
 TEXT_HELP: Final = (
     "Scan a text with the eight text rules: standard input, or FILE when one is given."
@@ -220,12 +221,28 @@ def skill_command(
 
 
 def plugin_command(
+    ctx: typer.Context,
     paths: PathsArgument,
     fmt: FormatOption = None,
     as_json: JsonOption = False,
     fail_on: FailOnOption = FailOn.DO_NOT_INSTALL,
+    output: OutputOption = None,
+    record: RecordOption = False,
+    home: HomeOption = None,
+    baseline: BaselineOption = None,
+    tier: TierOption = None,
+    skillspector: SkillspectorOption = False,
 ) -> None:
-    _scan_paths(paths, resolve_format(fmt, as_json), fail_on, _scan_plugin_path, kind="plugin")
+    extras = _extras(output, record, home, baseline, tier, skillspector)
+    _scan_paths(
+        paths,
+        resolve_format(fmt, as_json),
+        fail_on,
+        _scan_plugin_path,
+        kind="plugin",
+        extras=extras,
+        obj=ctx.obj,
+    )
 
 
 def _extras(

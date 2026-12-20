@@ -59,10 +59,12 @@ DESCRIPTIONS: Final = {
             "Scan plugin folders: the whole tree as a plugin, and each skills/NAME folder as a "
             "skill.",
             STATIC,
+            FOLDER_NOTE,
             "The recommendation is the worst of the tree and its skills, and the scan is "
             "complete only when all of them are.",
             ORDER_OF_REPORTS,
             EXIT_OF_FOLDERS,
+            EXIT_OF_SKILL_MORE,
         ]
     ),
     "text": " ".join(
@@ -108,7 +110,7 @@ SKILL_OPTION_ROWS: Final = [
 ]
 TABLE_ROWS: Final = {
     "skill": [FOLDERS_ARGUMENT, FAIL_ON_OPTION, *SKILL_OPTION_ROWS],
-    "plugin": [FOLDERS_ARGUMENT, FAIL_ON_OPTION],
+    "plugin": [FOLDERS_ARGUMENT, FAIL_ON_OPTION, *SKILL_OPTION_ROWS],
     "text": [
         r"FILE \S+ A text file; with none, standard input is read\. Options",
         r"--surface \S+ Where the text comes from: instruction \(prose\) or code\. "

@@ -21,7 +21,7 @@ PROPOSED: Final = (
     "(~/.yakiire by default)."
 )
 WRITING_OPTIONS: Final = ("--output", "--record", "--baseline", "--tier", "--skillspector")
-SCAN_COMMANDS: Final = ("hash", "plugin", "text", "rules", "explain")
+SCAN_COMMANDS: Final = ("hash", "text", "rules", "explain")
 FIXTURE_SKILL: Final = "tests/fixtures/skills/plug-skill"
 FIXTURE_SCAN: Final = "tests/fixtures/security/f02-curlbash"
 
@@ -43,8 +43,9 @@ def test_no_scan_command_has_an_option_that_writes_or_stores(command: str) -> No
     assert not set(WRITING_OPTIONS) & option_names("scan", command), command
 
 
-def test_scan_skill_has_the_options_that_write_or_store() -> None:
-    assert set(WRITING_OPTIONS) <= option_names("scan", "skill")
+@pytest.mark.parametrize("command", ("skill", "plugin"))
+def test_scan_skill_and_plugin_have_the_options_that_write_or_store(command: str) -> None:
+    assert set(WRITING_OPTIONS) <= option_names("scan", command)
 
 
 @pytest.mark.parametrize(
