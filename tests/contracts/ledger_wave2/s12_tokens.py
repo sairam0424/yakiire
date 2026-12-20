@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, literal, of, opt, path
+from tests.contracts.test_docs_ledger_checks import cmd, code, literal, of, opt, path, val
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.security.baseline import TIERS as SCAN_TIERS
 
@@ -50,10 +50,109 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     ),
 )
 
+EXTERNAL_FIELD: Final = literal(
+    "a field path of the JSON report that a reader reaches by its keys; "
+    "test_docs_report_field and the exit-table tests read the report itself",
+    "external.skillspector",
+)
+
+CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
+    Entry(
+        "- `scan skill` and `scan plu",
+        (
+            cmd("", "scan skill", "scan plugin"),
+            val("scan skill", "--output FILE", "--home DIR", "--baseline FILE"),
+            opt(
+                "scan skill", "--record", "--tier", "--skillspector", "--output", "--json", "--home"
+            ),
+            opt(
+                "scan plugin",
+                "--record",
+                "--tier",
+                "--skillspector",
+                "--output",
+                "--json",
+                "--home",
+            ),
+            path("$YAKIIRE_HOME", "~/.yakiire"),
+        ),
+    ),
+    Entry(
+        "- A baseline (`--baseline`)",
+        (
+            opt("scan skill", "--baseline", "--tier"),
+            opt("scan plugin", "--baseline", "--tier"),
+            of(frozenset(SCAN_TIERS), "domain", "external", "core", "always-on"),
+            code(
+                "baseline_ignored_for_tier",
+                "baseline_unapproved",
+                "baseline_stale",
+                "ledger_tampered",
+            ),
+        ),
+    ),
+    Entry(
+        "- `--skillspector` adds the",
+        (
+            cmd("", "scan plugin"),
+            opt("scan skill", "--skillspector", "--json"),
+            opt("scan plugin", "--skillspector", "--json"),
+            EXTERNAL_FIELD,
+            code("scan_status", "scanner.skillspector.enabled", "scanner.skillspector.osv_ack"),
+        ),
+    ),
+    Entry(
+        "- Proposal: `--home` on its",
+        (
+            opt("scan skill", "--home", "--record", "--baseline", "--skillspector", "--tier"),
+            opt("scan plugin", "--home", "--record", "--baseline", "--skillspector", "--tier"),
+        ),
+    ),
+    Entry(
+        "- Proposal: a SkillSpector r",
+        (
+            EXTERNAL_FIELD,
+            opt("scan skill", "--json"),
+            code("error", "skillspector_not_found", "skillspector_timeout"),
+        ),
+    ),
+    Entry(
+        "- Proposal: the notes that t",
+        (
+            code(
+                "reason: baseline_ignored_for_tier",
+                "reason: baseline_stale",
+                "reason: baseline_unapproved",
+                "reason: ledger_tampered",
+                "note: report written to",
+                "note: recorded run",
+                "reason: partial_coverage",
+            ),
+        ),
+    ),
+    Entry(
+        "- Proposal: how a baseline i",
+        (
+            code(
+                "baseline",
+                "baseline:",
+                "baseline_sha256",
+                "tier",
+                "ruleset_version",
+                "entries",
+                "reason",
+                "scan",
+            ),
+            opt("scan skill", "--record", "--tier"),
+            opt("scan plugin", "--record", "--tier"),
+        ),
+    ),
+)
+
 TOKENS: Final[Mapping[str, tuple[Entry, ...]]] = MappingProxyType(
     {
         "README.md": README_TOKENS,
-        "CHANGELOG.md": (),
+        "CHANGELOG.md": CHANGELOG_TOKENS,
         "SECURITY.md": (),
     }
 )
