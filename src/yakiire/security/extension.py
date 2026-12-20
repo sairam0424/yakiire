@@ -68,6 +68,11 @@ def _is_whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_member(value: object, allowed: frozenset[str]) -> bool:
+    """True if `value` is a string in `allowed`; any other type, even an unhashable one, is not."""
+    return isinstance(value, str) and value in allowed
+
+
 def _require_text(value: object, where: str, *, low: int, high: int) -> None:
     if not isinstance(value, str):
         raise ValueError(f"{where} must be text")
@@ -112,7 +117,7 @@ class ExternalIssue:
 
     def __post_init__(self) -> None:
         _require_text(self.rule, "rule", low=1, high=MAX_RULE_CHARS)
-        if self.severity not in SEVERITIES:
+        if not _is_member(self.severity, SEVERITIES):
             raise ValueError("severity must be one of critical, high, medium, low, info")
         _require_text(self.file, "file", low=0, high=MAX_FILE_CHARS)
         if not _is_whole(self.line) or self.line < 0:
@@ -151,7 +156,7 @@ class ExternalVerdict:
             raise ValueError("status must be ok or error")
 
     def _check_ok(self) -> None:
-        if self.recommendation not in RECOMMENDATIONS:
+        if not _is_member(self.recommendation, RECOMMENDATIONS):
             raise ValueError("recommendation must be SAFE, CAUTION or DO_NOT_INSTALL")
         if self.reason is not None:
             raise ValueError("an ok verdict has no reason")
@@ -161,7 +166,7 @@ class ExternalVerdict:
             raise ValueError(f"issues must be a tuple of at most {MAX_ISSUES}")
         if not all(isinstance(issue, ExternalIssue) for issue in self.issues):
             raise ValueError("every issue must be an ExternalIssue")
-        if self.severity is not None and self.severity not in SEVERITIES:
+        if self.severity is not None and not _is_member(self.severity, SEVERITIES):
             raise ValueError("severity must be one of critical, high, medium, low, info")
         if self.score is not None and (not _is_whole(self.score) or self.score < 0):
             raise ValueError("score must be a whole number of at least 0")

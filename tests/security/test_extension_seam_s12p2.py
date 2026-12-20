@@ -8,15 +8,17 @@ it must refuse (unscrubbed external text, an unknown severity or recommendation,
 token, too many issues, a floor or an exit code outside its set) and is frozen.
 """
 
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
 from yakiire.core.errors import YakiireError
+from yakiire.core.terminal import printable
 from yakiire.security.baseline import Baseline
 from yakiire.security.errors import SecurityError
 from yakiire.security.extension import (
@@ -43,6 +45,14 @@ SURROGATE: Final = "\ud800"
 UNAVAILABLE_MESSAGE: Final = (
     "extension_unavailable: the scan extension is not loaded (the root command did not run)"
 )
+# What a parsed report can hand the adapter in place of a string: none of these can be hashed, so a
+# membership test against a set raises TypeError unless the type is checked first.
+UNHASHABLE: Final[tuple[object, ...]] = ([], ["high"], {}, {"a": 1}, {"high"}, bytearray(b"SAFE"))
+BACKSLASH: Final = ord("\\")
+
+
+def _kind(value: object) -> str:
+    return type(value).__name__
 
 
 class Conforming:
@@ -80,40 +90,40 @@ class NotCallable:
     finish = "y"
 
 
-def issue(**changes: object) -> ExternalIssue:
-    values: dict[str, object] = {
+def issue(**changes: Any) -> ExternalIssue:
+    values: dict[str, Any] = {
         "rule": "R-1",
         "severity": "high",
         "file": "SKILL.md",
         "line": 3,
         "message": "a finding",
     }
-    return ExternalIssue(**{**values, **changes})  # type: ignore[arg-type]
+    return ExternalIssue(**{**values, **changes})
 
 
-def ok_verdict(**changes: object) -> ExternalVerdict:
-    values: dict[str, object] = {
+def ok_verdict(**changes: Any) -> ExternalVerdict:
+    values: dict[str, Any] = {
         "name": "skillspector",
         "status": "ok",
         "recommendation": "CAUTION",
         "reason": None,
         "exit": 0,
     }
-    return ExternalVerdict(**{**values, **changes})  # type: ignore[arg-type]
+    return ExternalVerdict(**{**values, **changes})
 
 
-def error_verdict(**changes: object) -> ExternalVerdict:
-    values: dict[str, object] = {
+def error_verdict(**changes: Any) -> ExternalVerdict:
+    values: dict[str, Any] = {
         "name": "skillspector",
         "status": "error",
         "recommendation": None,
         "reason": "skillspector_timeout",
     }
-    return ExternalVerdict(**{**values, **changes})  # type: ignore[arg-type]
+    return ExternalVerdict(**{**values, **changes})
 
 
-def prepared(**changes: object) -> Prepared:
-    values: dict[str, object] = {
+def prepared(**changes: Any) -> Prepared:
+    values: dict[str, Any] = {
         "tier": None,
         "baseline": None,
         "baseline_sha256": None,
@@ -121,7 +131,7 @@ def prepared(**changes: object) -> Prepared:
         "notes": (),
         "exit_floor": 0,
     }
-    return Prepared(**{**values, **changes})  # type: ignore[arg-type]
+    return Prepared(**{**values, **changes})
 
 
 # --- the key, the types, the display test -------------------------------------------------------
@@ -432,9 +442,9 @@ def test_an_error_verdict_refuses_every_field_but_its_reason(changes: dict[str, 
 
 
 @pytest.mark.parametrize("status", ["done", "OK", "", None])
-def test_a_verdict_refuses_a_status_that_is_not_ok_or_error(status: object) -> None:
+def test_a_verdict_refuses_a_status_that_is_not_ok_or_error(status: Any) -> None:
     with pytest.raises(ValueError):
-        ExternalVerdict("skillspector", status, None, None)  # type: ignore[arg-type]
+        ExternalVerdict("skillspector", status, None, None)
 
 
 # --- Prepared -----------------------------------------------------------------------------------
@@ -507,9 +517,9 @@ def test_a_finished_value_takes_an_exit_code_from_zero_to_three(code: int) -> No
 
 
 @pytest.mark.parametrize("code", [4, -1, 255, True, None, 1.0])
-def test_a_finished_value_refuses_any_other_exit_code(code: object) -> None:
+def test_a_finished_value_refuses_any_other_exit_code(code: Any) -> None:
     with pytest.raises(ValueError):
-        Finished((), code)  # type: ignore[arg-type]
+        Finished((), code)
 
 
 @pytest.mark.parametrize("bad", [ESC, RLO, "a\nb"])
@@ -548,3 +558,109 @@ def test_every_value_type_has_slots_and_no_dict(name: str) -> None:
 def test_every_value_type_can_be_hashed(name: str) -> None:
     value, _ = VALUES[name]
     assert isinstance(hash(value), int)
+
+
+# --- a value that cannot be hashed is a ValueError, like every other refusal --------------------
+# The SkillSpector adapter builds these values from parsed JSON inside a function that must never
+# raise for a runtime failure and guards only against ValueError; a TypeError would escape it.
+
+
+@pytest.mark.parametrize("bad", UNHASHABLE, ids=_kind)
+@pytest.mark.parametrize("field", ["rule", "severity", "file", "line", "message"])
+def test_an_issue_refuses_a_value_that_cannot_be_hashed_with_a_value_error(
+    field: str, bad: object
+) -> None:
+    with pytest.raises(ValueError):
+        issue(**{field: bad})
+
+
+@pytest.mark.parametrize("bad", UNHASHABLE, ids=_kind)
+@pytest.mark.parametrize(
+    "field",
+    [
+        "name",
+        "status",
+        "recommendation",
+        "reason",
+        "issues",
+        "version",
+        "score",
+        "severity",
+        "exit",
+    ],
+)
+def test_an_ok_verdict_refuses_a_value_that_cannot_be_hashed_with_a_value_error(
+    field: str, bad: object
+) -> None:
+    with pytest.raises(ValueError):
+        ok_verdict(**{field: bad})
+
+
+@pytest.mark.parametrize("bad", UNHASHABLE, ids=_kind)
+@pytest.mark.parametrize(
+    "field",
+    [
+        "name",
+        "status",
+        "reason",
+        "recommendation",
+        "issues",
+        "version",
+        "score",
+        "severity",
+        "exit",
+    ],
+)
+def test_an_error_verdict_refuses_a_value_that_cannot_be_hashed_with_a_value_error(
+    field: str, bad: object
+) -> None:
+    with pytest.raises(ValueError):
+        error_verdict(**{field: bad})
+
+
+@pytest.mark.parametrize("bad", UNHASHABLE, ids=_kind)
+@pytest.mark.parametrize("field", ["exit_floor", "notes", "external", "baseline_sha256"])
+def test_a_prepared_value_refuses_a_value_that_cannot_be_hashed_with_a_value_error(
+    field: str, bad: object
+) -> None:
+    baseline = Baseline("1.0.0", ())
+    with pytest.raises(ValueError):
+        prepared(baseline=baseline, **{field: bad})
+
+
+@pytest.mark.parametrize("bad", UNHASHABLE, ids=_kind)
+def test_a_prepared_value_refuses_a_note_that_cannot_be_hashed_with_a_value_error(
+    bad: object,
+) -> None:
+    with pytest.raises(ValueError):
+        prepared(notes=(bad,))
+
+
+@pytest.mark.parametrize("bad", UNHASHABLE, ids=_kind)
+def test_a_finished_value_refuses_an_exit_code_or_notes_that_cannot_be_hashed(bad: Any) -> None:
+    with pytest.raises(ValueError):
+        Finished((), bad)
+    with pytest.raises(ValueError):
+        Finished(bad, 0)
+    with pytest.raises(ValueError):
+        Finished((bad,), 0)
+
+
+# --- the display test against the terminal's own escape --------------------------------------
+
+
+def test_is_display_safe_agrees_with_what_printable_leaves_alone_for_every_code_point() -> None:
+    # printable() doubles a backslash so a name cannot pose as an escape. That is its own rule, not
+    # a verdict about display safety, so U+005C is the one code point left out of the comparison.
+    disagreements = [
+        f"U+{point:04X}"
+        for point in range(sys.maxunicode + 1)
+        if point != BACKSLASH
+        and is_display_safe(chr(point)) != (printable(chr(point)) == chr(point))
+    ]
+    assert disagreements == []
+
+
+def test_the_one_code_point_the_comparison_leaves_out_is_the_backslash() -> None:
+    assert is_display_safe("\\")
+    assert printable("\\") != "\\"
