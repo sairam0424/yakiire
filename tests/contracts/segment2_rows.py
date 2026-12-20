@@ -97,7 +97,38 @@ T1: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1,)
+# Tranche T2 (20 December 2026): wave 1 of segment 2 wires `scan skill` and `scan plugin` to the
+# supply-chain library (--output, --record, --home, --baseline, --tier, --skillspector). Three doc
+# tests have no row of their own and pin sentences that the wave makes false: the README sentence
+# that the scan writes nothing and has none of those options, the README bullet that says the
+# SkillSpector field is always null, and the CHANGELOG sentence that lists a baseline, stored scan
+# results and the SkillSpector adapter as not built. The owner answered "Add the three rows
+# (Recommended)" on 20 December 2026. The base is main as the owner merged PR #33.
+T2: Final = Tranche(
+    name="T2",
+    base="9dd252a2c47d998541b2f5afde509ad0ec32fcb0",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/test_docs_b1_final.py": (
+                "OD12: owner-approved 20 December 2026, tranche T2, wave 1: the CHANGELOG "
+                "sentence that lists a baseline, stored scan results and the SkillSpector "
+                "adapter as not built"
+            ),
+            "tests/contracts/test_docs_report_field.py": (
+                "OD12: owner-approved 20 December 2026, tranche T2, wave 1: the README bullet "
+                "that says the external.skillspector field is always null"
+            ),
+            "tests/contracts/test_docs_scoped.py": (
+                "OD12: owner-approved 20 December 2026, tranche T2, wave 1: the README and "
+                "CHANGELOG sentences that say the scan writes nothing and has no --output, "
+                "--record, --baseline or --tier"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))
