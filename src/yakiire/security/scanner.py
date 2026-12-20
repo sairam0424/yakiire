@@ -51,6 +51,7 @@ from typing import Final
 from yakiire.core.displaypath import display_path
 from yakiire.core.mcpsurfaces import MAX_MANIFEST_BYTES
 from yakiire.core.safeio import UnsafeFile, read_untrusted_prefix
+from yakiire.security.baseline import suppressed_set
 from yakiire.security.classify import HEAD_BYTES, FileClass, classify
 from yakiire.security.errors import ScanInputError, ScanInternalError
 from yakiire.security.features import (
@@ -73,6 +74,7 @@ from yakiire.security.frontmatter import Frontmatter, read_frontmatter
 from yakiire.security.models import (
     DEFAULT_TIME_BUDGET_S,
     MAX_FINDINGS,
+    RULESET_VERSION,
     Completeness,
     Finding,
     PluginScanResult,
@@ -294,7 +296,7 @@ def _scan_listed(root: Path | str, ctx: ScanContext, listing: Listing) -> ScanRe
     collector = _Collector(tree, classes)
     collector.run(stopped_at)
     findings, reasons = collector.derive()
-    scored = score_findings(findings)
+    scored = score_findings(findings, _suppressed_by(ctx.opts))
     shown = tuple(_shown(each) for each in scored.findings)
     completeness = _completeness(tree, collector, reasons)
     band = scored.band
@@ -306,7 +308,16 @@ def _scan_listed(root: Path | str, ctx: ScanContext, listing: Listing) -> ScanRe
         scored.max_issue_severity,
     )
     features = build_features(FeatureInputs(classes, tuple(collector.facts), shown))
-    return ScanResult(_target(tree, collector.name), features, risk, completeness, shown)
+    target = _target(tree, collector.name)
+    return ScanResult(target, features, risk, completeness, shown, ctx.opts.tier)
+
+
+def _suppressed_by(opts: ScanOptions) -> frozenset[str]:
+    """The fingerprints the baseline of `opts` suppresses: none when no tier is set, so a baseline
+    given without a tier is ignored; otherwise what `suppressed_set` says for that tier."""
+    if opts.tier is None:
+        return frozenset()
+    return suppressed_set(opts.baseline, tier=opts.tier, ruleset_version=RULESET_VERSION)
 
 
 def _classify(tree: _Tree) -> tuple[dict[str, FileClass], str | None]:
