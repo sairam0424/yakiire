@@ -1,0 +1,145 @@
+"""SECURITY.md says what a scan writes, starts and trusts now that `scan` has options.
+
+The scan used to write nothing at all, and the policy said so in three places. `scan skill` and
+`scan plugin` now take `--output`, `--record`, `--home`, `--baseline`, `--tier` and
+`--skillspector`, so "the scan writes nothing" is true only by default. What is pinned here:
+
+* every sentence of SECURITY.md that says `scan` writes nothing says under what condition;
+* the vulnerability list covers the baseline, the optional scanner and the state folder;
+* the section on data says what each option writes, reads and starts, and which one starts a
+  program, and the process bullet names SkillSpector next to `claude`;
+* the limits say that a baseline counts only with a verified approval, name the tiers that ignore
+  it (read from the code), say that the chain of the ledger has no key, and say what the adapter
+  of SkillSpector is trusted with and that the program may send data to OSV;
+* the sentence about what the scan stores says that a recorded run stores more.
+
+The ledger tests tie each inline code token of these sentences to the code; this file ties what
+the sentences promise.
+"""
+
+from typing import Final
+
+import pytest
+
+from tests.contracts.test_docs_support import read_doc, section, squash
+from yakiire.security.baseline import BASELINE_IGNORED_TIERS, TIERS
+
+SECURITY: Final = "SECURITY.md"
+VULNERABILITY: Final = "What counts as a vulnerability"
+DATA: Final = "What yakiire does with your data"
+LIMITS: Final = "Known limits (these are documented behaviour, not bugs)"
+WRITES_NOTHING: Final = "`scan` writes nothing"
+CONDITION: Final = "unless you pass"
+OPTIONS_START: Final = "- `scan skill` and `scan plugin` write and send only what you ask for."
+PROCESS_START: Final = "- yakiire starts no outside program"
+VULNERABILITY_START: Final = "- `yakiire scan` letting a baseline suppress"
+BASELINE_START: Final = "- **A scan baseline is only as trustworthy as the state folder.**"
+ADAPTER_START: Final = (
+    "- **SkillSpector is a program of its own, and it is off until you turn it on"
+)
+
+
+def _bullet(title: str, start: str) -> str:
+    """The text of the one bullet of the section `title` that starts with `start`, squashed."""
+    lines = [
+        line for line in section(read_doc(SECURITY), title).splitlines() if line.startswith(start)
+    ]
+    assert len(lines) == 1, f"{len(lines)} bullets of {title!r} start with {start!r}"
+    return squash(lines[0])
+
+
+def test_every_sentence_that_says_scan_writes_nothing_gives_the_condition() -> None:
+    sentences = squash(read_doc(SECURITY)).split(". ")
+    saying = [sentence for sentence in sentences if WRITES_NOTHING in sentence]
+    assert len(saying) >= 2, "the two places that say what a scan writes are gone"
+    unqualified = [sentence for sentence in saying if CONDITION not in sentence]
+    assert not unqualified, unqualified
+
+
+def test_the_vulnerability_list_covers_the_scan_options() -> None:
+    listed = squash(section(read_doc(SECURITY), VULNERABILITY))
+    assert (
+        "writing anything that `lint` or `yakiire scan` was not asked to write with `--output` "
+        "or `--record`" in listed
+    )
+    bullet = _bullet(VULNERABILITY, VULNERABILITY_START)
+    assert "without a verified approval in the ledger of the state folder" in bullet
+    assert "starting SkillSpector without `--skillspector`" in bullet
+    assert "a state folder that is not yours or that group or others can use" in bullet
+
+
+@pytest.mark.parametrize(
+    "needle",
+    (
+        "`--output` writes the report to the file you name instead of standard output",
+        "a link or a folder as the destination is refused before the scan runs",
+        "`--record` stores the run in `yakiire.db` in the state folder",
+        "with `--tier` it also appends a scan event to the ledger of that folder",
+        "has to be yours and private",
+        "only `--record` creates a state folder that is missing",
+        "not that it is your default folder",
+        "`--skillspector` is the only option that starts a program",
+    ),
+)
+def test_the_data_section_says_what_each_scan_option_does(needle: str) -> None:
+    assert needle in _bullet(DATA, OPTIONS_START)
+
+
+def test_the_process_bullet_names_skillspector_next_to_claude() -> None:
+    bullet = _bullet(DATA, PROCESS_START)
+    assert (
+        "`skillspector` when you pass `--skillspector` to `scan skill` or `scan plugin`" in bullet
+    )
+    assert bullet.index("`skillspector`") < bullet.index("and `claude` when you pass")
+
+
+def test_the_baseline_limit_names_the_tiers_that_ignore_the_file() -> None:
+    bullet = _bullet(LIMITS, BASELINE_START)
+    ignoring, _, counting = bullet.partition("ignore the file")
+    assert counting, "the bullet no longer says which tiers ignore the file"
+    for tier in BASELINE_IGNORED_TIERS:
+        assert f"`{tier}`" in ignoring
+        assert f"`{tier}`" not in counting
+    for tier in set(TIERS) - set(BASELINE_IGNORED_TIERS):
+        assert f"`{tier}`" in counting
+        assert f"`{tier}`" not in ignoring
+
+
+@pytest.mark.parametrize(
+    "needle",
+    (
+        "holds a baseline event for the hash of that exact file",
+        "the scan says `baseline_unapproved`",
+        "The chain has no key.",
+        "recomputing every hash and every mirror line, and that forges an approval",
+        "not that it is your default folder",
+        "No command records an approval yet, so for now a baseline suppresses nothing.",
+    ),
+)
+def test_the_baseline_limit_says_what_an_approval_is_worth(needle: str) -> None:
+    assert needle in _bullet(LIMITS, BASELINE_START)
+
+
+@pytest.mark.parametrize(
+    "needle",
+    (
+        "only through its own process helper (`core.proc`)",
+        "a fixed argument list that keeps its language model off",
+        "the variables `PATH` and `HOME` of your environment and no other",
+        "a private working folder that is removed afterwards",
+        "may send hashes and the names of the dependencies it finds to the OSV service",
+        "yakiire neither sees nor limits that",
+        "whoever can write its `config.yaml` can turn the scanner on",
+        "never lower them",
+        "without the flag it never runs, whatever the config says",
+    ),
+)
+def test_the_adapter_limit_says_what_skillspector_is_trusted_with(needle: str) -> None:
+    assert needle in _bullet(LIMITS, ADAPTER_START)
+
+
+def test_the_secrets_limit_says_a_recorded_run_stores_more() -> None:
+    text = squash(read_doc(SECURITY))
+    assert "and without `--record` the scan stores nothing." in text
+    assert "and the scan stores nothing." not in text
+    assert "or a database that `--record` wrote, can test guesses" in text

@@ -9,7 +9,16 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, literal, of, opt, path, val
+from tests.contracts.test_docs_ledger_checks import (
+    cmd,
+    code,
+    literal,
+    module,
+    of,
+    opt,
+    path,
+    val,
+)
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.security.baseline import TIERS as SCAN_TIERS
 
@@ -153,10 +162,76 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     ),
 )
 
+SECURITY_SCAN_OPTIONS: Final = (
+    "--output",
+    "--record",
+    "--home",
+    "--tier",
+    "--baseline",
+    "--skillspector",
+)
+
+SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
+    Entry(
+        "- `yakiire scan` letting a b",
+        (
+            cmd("", "yakiire scan"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
+            code("scanner.skillspector.enabled", "scanner.skillspector.osv_ack", "config.yaml"),
+        ),
+    ),
+    Entry(
+        "- `scan skill` and `scan plu",
+        (
+            cmd("", "scan skill", "scan plugin"),
+            opt("scan skill", *SECURITY_SCAN_OPTIONS),
+            opt("scan plugin", *SECURITY_SCAN_OPTIONS),
+            code("yakiire.db", "config.yaml"),
+            path("$YAKIIRE_HOME", "~/.yakiire"),
+        ),
+    ),
+    Entry(
+        "- **A scan baseline is only",
+        (
+            opt("scan skill", "--baseline", "--tier", "--home"),
+            opt("scan plugin", "--baseline", "--tier", "--home"),
+            of(frozenset(SCAN_TIERS), "always-on", "core", "domain", "external"),
+            code(
+                "baseline_ignored_for_tier",
+                "baseline_unapproved",
+                "baseline_stale",
+                "ledger_tampered",
+                "config.yaml",
+            ),
+        ),
+    ),
+    Entry(
+        "- **SkillSpector is a progra",
+        (
+            module("core.proc"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
+            code(
+                "scanner.skillspector.enabled",
+                "scanner.skillspector.osv_ack",
+                "config.yaml",
+                "osv_ack",
+                "PATH",
+                "HOME",
+                "skillspector",
+                "scan_status",
+                "skillspector_not_found",
+                "skillspector_timeout",
+            ),
+        ),
+    ),
+)
+
 TOKENS: Final[Mapping[str, tuple[Entry, ...]]] = MappingProxyType(
     {
         "README.md": README_TOKENS,
         "CHANGELOG.md": CHANGELOG_TOKENS,
-        "SECURITY.md": (),
+        "SECURITY.md": SECURITY_TOKENS,
     }
 )

@@ -299,8 +299,9 @@ SECURITY_CLAIMS: Final = (
     in_section(
         SECURITY,
         HOSTILE,
-        "`scan` writes nothing. `lint` writes only to the path you give with `--output` and to "
-        "the state folder with `--record`",
+        "`scan` writes nothing unless you pass `--output` or `--record`, and then only what "
+        "they name. `lint` writes only to the path you give with `--output` and to the state "
+        "folder with `--record`",
         "what is written",
     ),
     in_section(

@@ -42,6 +42,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "yakiire lint", "yakiire scan", "lint"),
             opt("lint check", "--output", "--record"),
+            opt("scan skill", "--output", "--record"),
+            opt("scan plugin", "--output", "--record"),
         ),
     ),
     Entry(
@@ -70,6 +72,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "lint check", "scan", "lint"),
             code("yakiire-lint.toml", "claude", "settings.json", "yakiire.db"),
             opt("lint check", "--claude-validate", "--output", "--record", "--home"),
+            opt("scan skill", "--output", "--record", "--skillspector"),
+            opt("scan plugin", "--output", "--record", "--skillspector"),
             path("$YAKIIRE_HOME", "~/.yakiire"),
         ),
     ),
@@ -101,6 +105,10 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             ),
             opt("telemetry hooks", "--exe"),
             cmd("", "lint check --claude-validate"),
+            cmd("", "scan skill", "scan plugin"),
+            code("skillspector"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
             external(
                 "the command of Claude Code that --claude-validate starts",
                 "claude plugin validate <plugin root> --json",
@@ -157,6 +165,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "scan", "lint"),
             opt("lint check", "--output", "--record"),
+            opt("scan skill", "--output", "--record"),
+            opt("scan plugin", "--output", "--record"),
         ),
     ),
     Entry(
@@ -525,6 +535,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             exists("/"),
             code("password=", "AKIA", "<redacted>"),
             literal("a secret prefix or key name that the rules match", "token:", "xoxb-"),
+            opt("scan skill", "--record"),
+            opt("scan plugin", "--record"),
         ),
     ),
     Entry(
