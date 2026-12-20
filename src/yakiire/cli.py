@@ -27,16 +27,18 @@ def _show_version(value: bool) -> None:
 app = typer.Typer(
     help=(
         "Find out which Claude Code skills you actually use, and which you never do. "
-        "Reads your own session files; nothing leaves the machine."
+        "Reads your own session files; nothing leaves the machine unless you pass --skillspector "
+        "to scan skill or scan plugin, which may send hashes to OSV."
     ),
     no_args_is_help=True,
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
     epilog=(
-        "top, unused and scan only read. lint also only reads unless you pass --output or "
-        "--record. The experimental hook collector (yakiire telemetry init, enable, disable, "
-        "hooks, status) is the only part that writes without being asked, and only to its own "
-        "state folder (~/.yakiire by default)."
+        "top, unused and scan only read, and lint also only reads, unless you pass --output or "
+        "--record to lint check, scan skill or scan plugin. "
+        "The experimental hook collector (yakiire telemetry init, enable, disable, hooks, status) "
+        "is the only part that writes without being asked, and only to its own state folder "
+        "(~/.yakiire by default)."
     ),
 )
 scan_app = typer.Typer(help="Checks on a skill folder.", no_args_is_help=True)
@@ -44,6 +46,7 @@ scan_app = typer.Typer(help="Checks on a skill folder.", no_args_is_help=True)
 
 @app.callback()
 def _root(
+    ctx: typer.Context,
     version: Annotated[
         bool,
         typer.Option(
@@ -51,7 +54,18 @@ def _root(
         ),
     ] = False,
 ) -> None:
-    pass
+    """Put the scan extension in `ctx.obj`, for `scan` only.
+
+    Click runs this callback before it builds the context of the sub-command, and that context
+    copies `ctx.obj`, so `scan skill` and `scan plugin` find the extension there. The bridge is
+    imported here and nowhere else: `import yakiire.cli` and every other command load no module
+    of `yakiire.supplychain`. `--version` and `--help` end the program before this runs, and a
+    shell-completion run (`resilient_parsing`) is left alone.
+    """
+    if ctx.invoked_subcommand == "scan" and not ctx.resilient_parsing:
+        from yakiire.supplychain.bridge import context_for
+
+        ctx.obj = context_for(ctx.obj)
 
 
 app.add_typer(telemetry_app, name="telemetry")
