@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 RULESET = "1.0.0"
 NEVER_READ = {"YAKIIRE_HOME": "relative/never/read"}
 BASELINE_NAME = "baseline.json"
+# `--skillspector` needs a home whose config enables the scanner (step 4, W1-N6b)
+ENABLING_CONFIG = "scanner:\n  skillspector:\n    enabled: true\n    osv_ack: true\n"
 
 
 def _home(tmp_path: Path, name: str = "home", mode: int = 0o700) -> Path:
@@ -275,6 +277,7 @@ def test_a_read_with_an_open_home_is_refused(tmp_path: Path, option: str) -> Non
 
 def test_a_read_with_a_safe_home_changes_nothing(tmp_path: Path) -> None:
     home = _home(tmp_path)
+    (home / "config.yaml").write_text(ENABLING_CONFIG)
     before = _listing(tmp_path)
 
     prepared = _prepare(_extension(), skillspector=True, home=home)
@@ -311,6 +314,7 @@ def test_the_home_option_beats_yakiire_home(tmp_path: Path) -> None:
 
 def test_yakiire_home_is_the_home_when_the_option_is_not_given(tmp_path: Path) -> None:
     home = _home(tmp_path)
+    (home / "config.yaml").write_text(ENABLING_CONFIG)
     missing = tmp_path / "missing"
 
     found = _prepare(_extension({"YAKIIRE_HOME": str(home)}), skillspector=True)
