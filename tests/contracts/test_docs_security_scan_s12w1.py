@@ -4,7 +4,9 @@ The scan used to write nothing at all, and the policy said so in three places. `
 `scan plugin` now take `--output`, `--record`, `--home`, `--baseline`, `--tier` and
 `--skillspector`, so "the scan writes nothing" is true only by default. What is pinned here:
 
-* every sentence of SECURITY.md that says `scan` writes nothing says under what condition;
+* every sentence of SECURITY.md that says `scan` writes nothing says under what condition (a
+  report with `--output`, a run with `--record`) and says that SkillSpector, which `--skillspector`
+  starts, also writes its report to a private temporary folder;
 * the vulnerability list covers the baseline, the optional scanner and the state folder;
 * the section on data says what each option writes, reads and starts, and which one starts a
   program, and the process bullet names SkillSpector next to `claude`;
@@ -29,7 +31,14 @@ VULNERABILITY: Final = "What counts as a vulnerability"
 DATA: Final = "What yakiire does with your data"
 LIMITS: Final = "Known limits (these are documented behaviour, not bugs)"
 WRITES_NOTHING: Final = "`scan` writes nothing"
-CONDITION: Final = "unless you pass"
+CONDITION: Final = "unless you pass `--output` or `--record`"
+SKILLSPECTOR_REPORT: Final = (
+    "(with `--skillspector`, SkillSpector also writes its report to a private temporary folder "
+    "that is removed afterwards)"
+)
+READING_START: Final = "- `lint check` and the `scan` commands read the folders you name"
+HOSTILE: Final = "What a hostile folder cannot make them do"
+WRITE_START: Final = "- **Make them write anywhere.**"
 OPTIONS_START: Final = "- `scan skill` and `scan plugin` write and send only what you ask for."
 PROCESS_START: Final = "- yakiire starts no outside program"
 VULNERABILITY_START: Final = "- `yakiire scan` letting a baseline suppress"
@@ -56,11 +65,37 @@ def test_every_sentence_that_says_scan_writes_nothing_gives_the_condition() -> N
     assert not unqualified, unqualified
 
 
+def test_every_sentence_that_says_scan_writes_nothing_names_the_skillspector_report() -> None:
+    sentences = squash(read_doc(SECURITY)).split(". ")
+    saying = [sentence for sentence in sentences if WRITES_NOTHING in sentence]
+    assert len(saying) >= 2, "the two places that say what a scan writes are gone"
+    silent = [sentence for sentence in saying if SKILLSPECTOR_REPORT not in sentence]
+    assert not silent, silent
+
+
+def test_the_reading_bullet_gives_both_conditions_of_the_scan() -> None:
+    bullet = _bullet(DATA, READING_START)
+    assert (
+        f"{WRITES_NOTHING} {CONDITION} {SKILLSPECTOR_REPORT}, and starts no program and makes no "
+        "network connection unless you pass `--skillspector`; the next bullet says what these "
+        "options do." in bullet
+    )
+
+
+def test_the_hostile_folder_section_gives_the_condition_and_the_report() -> None:
+    bullet = _bullet(HOSTILE, WRITE_START)
+    assert (
+        f"{WRITES_NOTHING} {CONDITION}, and then only what they name {SKILLSPECTOR_REPORT}."
+        in bullet
+    )
+
+
 def test_the_vulnerability_list_covers_the_scan_options() -> None:
     listed = squash(section(read_doc(SECURITY), VULNERABILITY))
     assert (
         "writing anything that `lint` or `yakiire scan` was not asked to write with `--output` "
-        "or `--record`" in listed
+        "or `--record` (the private temporary report of SkillSpector with `--skillspector` aside)"
+        in listed
     )
     bullet = _bullet(VULNERABILITY, VULNERABILITY_START)
     assert "without a verified approval in the ledger of the state folder" in bullet
@@ -87,6 +122,7 @@ def test_the_data_section_says_what_each_scan_option_does(needle: str) -> None:
 
 def test_the_process_bullet_names_skillspector_next_to_claude() -> None:
     bullet = _bullet(DATA, PROCESS_START)
+    assert "`claude` is Claude Code's own program and what it does is not under" in bullet
     assert (
         "`skillspector` when you pass `--skillspector` to `scan skill` or `scan plugin`" in bullet
     )
@@ -110,6 +146,8 @@ def test_the_baseline_limit_names_the_tiers_that_ignore_the_file() -> None:
     (
         "holds a baseline event for the hash of that exact file",
         "the scan says `baseline_unapproved`",
+        "It detects a row that was changed while the hashes after it were not recomputed, and "
+        "a mirror file that does not match the database, but it cannot stop someone",
         "The chain has no key.",
         "recomputing every hash and every mirror line, and that forges an approval",
         "not that it is your default folder",

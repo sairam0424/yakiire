@@ -42,8 +42,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "yakiire lint", "yakiire scan", "lint"),
             opt("lint check", "--output", "--record"),
-            opt("scan skill", "--output", "--record"),
-            opt("scan plugin", "--output", "--record"),
+            opt("scan skill", "--output", "--record", "--skillspector"),
+            opt("scan plugin", "--output", "--record", "--skillspector"),
         ),
     ),
     Entry(
@@ -165,8 +165,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         (
             cmd("", "scan", "lint"),
             opt("lint check", "--output", "--record"),
-            opt("scan skill", "--output", "--record"),
-            opt("scan plugin", "--output", "--record"),
+            opt("scan skill", "--output", "--record", "--skillspector"),
+            opt("scan plugin", "--output", "--record", "--skillspector"),
         ),
     ),
     Entry(

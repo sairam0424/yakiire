@@ -300,8 +300,9 @@ SECURITY_CLAIMS: Final = (
         SECURITY,
         HOSTILE,
         "`scan` writes nothing unless you pass `--output` or `--record`, and then only what "
-        "they name. `lint` writes only to the path you give with `--output` and to the state "
-        "folder with `--record`",
+        "they name (with `--skillspector`, SkillSpector also writes its report to a private "
+        "temporary folder that is removed afterwards). `lint` writes only to the path you give "
+        "with `--output` and to the state folder with `--record`",
         "what is written",
     ),
     in_section(
