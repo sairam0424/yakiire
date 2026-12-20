@@ -18,8 +18,9 @@ end. Raw user ids live only in memory: they are turned into pseudonyms before an
 
 PROPOSALS (spec silent): the unknown event names are capped again here (`cap_unknown`) although the
 decoder caps them; a `session.ended` record sets `ended_at` to its own `ts` and `end_reason` to its
-`reason` attribute when that is text; `ingest` re-raises every failure after the rollback, the
-mapping of a locked database to `StoreBusy` belongs to a later unit.
+`reason` attribute when that is text; `ingest` re-raises every failure after the rollback, and a
+busy or locked database (SQLite result code 5 or 6, or the words "database is locked" or "database
+is busy") becomes `StoreBusy` with `retry_after` 2, chained to the SQLite error (U12b).
 
 No network, no process start, no log output: an error text names an event or an attribute key at
 most, never a value.
@@ -42,6 +43,7 @@ from yakiire.telemetry.pipeline_types import (
     DecodeResult,
     IngestSummary,
     LogRecord,
+    StoreBusy,
     cap_unknown,
 )
 from yakiire.telemetry.pseudonym import pseudonymize
@@ -68,6 +70,10 @@ _FILE_MODE: Final[int] = 0o600
 _SIDECARS: Final[tuple[str, ...]] = ("", "-wal", "-shm")
 _API_REQUEST: Final[str] = "api_request"
 _SESSION_ENDED: Final[str] = "session.ended"
+_PRIMARY_CODE_MASK: Final[int] = (
+    0xFF  # an extended result code keeps its primary code in the low byte
+)
+_BUSY_CODES: Final[frozenset[int]] = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 _NO_TRUNCATE_FLAGS: Final[int] = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
 _CHMOD_FLAGS: Final[int] = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -173,6 +179,19 @@ def _database_path(conn: sqlite3.Connection) -> Path | None:
     return None
 
 
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    """True for SQLite's busy or locked errors (primary result code 5 or 6, extended codes too).
+
+    The message is the fallback for a build that reports no code. "no such table" and every other
+    operational error stay unchanged.
+    """
+    code = exc.sqlite_errorcode
+    if code is not None and (code & _PRIMARY_CODE_MASK) in _BUSY_CODES:
+        return True
+    text = str(exc).lower()
+    return "database is locked" in text or "database is busy" in text
+
+
 def _ended(rec: LogRecord) -> tuple[str | None, str | None]:
     """`(ended_at, end_reason)` a record contributes to its session."""
     if rec.event_name != _SESSION_ENDED:
@@ -195,16 +214,26 @@ class TelemetryStore:
         """Write one batch in one transaction and return what it did.
 
         A `channel` outside `CHANNELS` is a `ValueError` before any write. Any failure rolls back
-        every row, the `tel_batch` row included, and is raised again.
+        every row, the `tel_batch` row included, and is raised again after the rollback. A SQLite
+        "busy" or "locked" error (raised by `BEGIN IMMEDIATE`, by a write past the busy timeout or
+        by the commit) becomes `StoreBusy`, never a raw `sqlite3.OperationalError`; a
+        `PrivacyViolation` and every other error is raised unchanged.
         """
         if channel not in CHANNELS:
             raise ValueError(f"channel must be one of {', '.join(CHANNELS)}")
         received_at = format_utc_ms(self._clock.now_ms())
         batch_id = self._ids.new()
-        self._conn.execute("BEGIN IMMEDIATE")
         try:
+            self._conn.execute("BEGIN IMMEDIATE")
             summary = self._write_batch(result, channel, batch_id, received_at)
             self._conn.commit()
+        except sqlite3.OperationalError as exc:
+            self._conn.rollback()
+            if _is_busy(exc):
+                raise StoreBusy(
+                    f"the telemetry database is busy, retry after {StoreBusy.retry_after} seconds"
+                ) from exc
+            raise
         except BaseException:
             self._conn.rollback()
             raise
