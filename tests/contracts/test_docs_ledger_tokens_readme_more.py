@@ -9,7 +9,6 @@ from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
 from tests.contracts.test_docs_ledger_checks import (
-    absent,
     chars,
     cmd,
     code,
@@ -401,10 +400,11 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Not built yet:** an inst",
         (
-            absent("", "scan --record", "scan --output"),
+            opt("scan skill", "--home", "--json", "--skillspector"),
             cmd("", "scan", "lint"),
             literal(
-                "a report field that is always null; test_docs_report_field runs it",
+                "a report field that is null without --skillspector; test_docs_report_field "
+                "runs it",
                 "external.skillspector",
             ),
             code("null"),

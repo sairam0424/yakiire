@@ -1,10 +1,10 @@
 """The `external` field of the scan report, as the README names it.
 
-The README lists what is not built yet and says of the adapter for the third-party scanner
-SkillSpector that a field of the report is always `null`. The field that is `null` is
-`external.skillspector`; `external` itself is an object, and a reader who tests `external is
-None` is wrong. The report is read from a real run on a committed fixture, and the README names
-each key of the object the way a reader reaches it.
+The README lists what is not built yet and says of the entry for the third-party scanner
+SkillSpector that it is `null` unless the scan ran with `--skillspector`. The field that is `null`
+is `external.skillspector`; `external` itself is an object, and a reader who tests `external is
+None` is wrong. The report is read from a real run on a committed fixture (a run without the
+option), and the README names each key of the object the way a reader reaches it.
 """
 
 import json
@@ -20,6 +20,7 @@ from tests.support.paths import FIXTURES, REPO_ROOT
 FIXTURE: Final = (FIXTURES / "security" / "f01-clean").relative_to(REPO_ROOT)
 NOT_BUILT_YET: Final = "- **Not built yet:**"
 WRONG_WORDS: Final = "its `external` field is always `null`"
+OLD_CLAIM: Final = "field is always `null` for now"
 
 
 def _external(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, object]:
@@ -45,8 +46,9 @@ def test_the_readme_names_each_null_entry_of_the_external_field_by_its_path(
         in_bullet(
             README,
             NOT_BUILT_YET,
-            f"its `external.{key}` field is always `null` for now",
-            f"the report field of the adapter that is not built: external.{key}",
+            f"The entry `external.{key}` of the `--json` report is `null` unless the scan ran "
+            "with `--skillspector`.",
+            f"the report entry of the adapter that a scan runs only on request: external.{key}",
         )
         for key in keys
     )
@@ -55,3 +57,9 @@ def test_the_readme_names_each_null_entry_of_the_external_field_by_its_path(
 
 def test_the_readme_does_not_call_the_whole_external_field_null() -> None:
     assert WRONG_WORDS not in squash(read_doc(README))
+
+
+def test_the_readme_no_longer_says_that_the_adapter_is_not_built() -> None:
+    text = squash(read_doc(README))
+    assert OLD_CLAIM not in text
+    assert "an adapter that would add" not in text

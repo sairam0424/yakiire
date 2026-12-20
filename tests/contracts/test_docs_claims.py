@@ -44,10 +44,9 @@ EIGHT_FORMS: Final = (
     "a double-quoted value of `allowed-tools`",
 )
 DEFERRED: Final = (
-    "baseline",
-    "SkillSpector",
-    "security events",
-    "scan --record",
+    "install gate",
+    "records or withdraws the approval of a baseline",
+    "is the default folder",
     "confidence interval",
 )
 CLAIMS: Final = (

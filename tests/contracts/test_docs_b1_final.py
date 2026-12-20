@@ -401,9 +401,10 @@ def test_the_changelog_no_longer_lists_the_statistics_helpers_as_not_built() -> 
     claim = in_bullet(
         CHANGELOG,
         "Listed in [SECURITY.md]",
-        "What is not built yet (an install gate, storing scan results, a baseline, an adapter "
-        "for SkillSpector, a command that reports a confidence interval) is listed in the "
-        'README under "Limits you should know".',
+        "What is not built yet (an install gate, a command that records or withdraws the "
+        "approval of a baseline, a check that the state folder you name is the default folder, a "
+        "command that reports a confidence interval) is listed in the README under "
+        '"Limits you should know".',
         "the list of what is not built yet, in the paragraph of known limits",
     )
     assert check((claim,)) == []

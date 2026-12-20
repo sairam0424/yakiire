@@ -380,8 +380,6 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB, has", t.LINT_READ_MIB),
     prose("input from [one] that runs", R_DET),
-    # line 266
-    prose("of the [third]-party scanner SkillSpector", R_ORDINARY),
     # line 284
     tie("and exits [0] within 5", t.EXIT_OK),
     tie("0 within [5] seconds: it", t.HOOK_SECONDS),
