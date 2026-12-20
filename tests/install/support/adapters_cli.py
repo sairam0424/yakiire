@@ -82,6 +82,16 @@ def make_deps(
     return deps, factory, recorder
 
 
+# Plain, wide help: a runner that forces colour (GitHub Actions does) makes Rich split `--args` into
+# `-` and `-args` between escape codes, and a narrow terminal wraps a flag across two lines.
+PLAIN_HELP_ENV: Final[Mapping[str, str | None]] = {
+    "FORCE_COLOR": None,
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "COLUMNS": "200",
+}
+
+
 def invoke(app: typer.Typer, argv: Sequence[str]) -> Result:
     """Run `argv` through the app; stdout and stderr are kept apart on the result."""
-    return CliRunner().invoke(app, list(argv))
+    return CliRunner().invoke(app, list(argv), env=dict(PLAIN_HELP_ENV))
