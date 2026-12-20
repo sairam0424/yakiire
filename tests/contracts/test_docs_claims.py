@@ -93,6 +93,16 @@ CLAIMS: Final = (
         "the `scan` commands write only what `--output` and `--record` name",
         "scan writes only what it is asked to write",
     ),
+    Claim(
+        README,
+        "that gives other users any permission",
+        "a state folder with any permission for group or others is refused",
+    ),
+    Claim(
+        README,
+        "a baseline file that cannot be read or is not valid, `--home` on its own",
+        "the exit table names an invalid baseline file and a --home that nothing uses",
+    ),
     Claim(README, "SCAN-AST-003", "a link the scan does not follow"),
     Claim(README, "different rules, on purpose", "lint and scan list a plugin's skills apart"),
     Claim(README, "matched in any letter case", "scan folds the case of the skills folder"),

@@ -75,6 +75,8 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
             code("PATH"),
             exists("."),
             printed("error: internal error (TypeName)"),
+            opt("scan skill", "--home", "--record", "--baseline", "--skillspector"),
+            opt("scan plugin", "--home", "--record", "--baseline", "--skillspector"),
         ),
     ),
     Entry(
