@@ -1,4 +1,4 @@
-"""The `mcp` command group, part 1: `call`, `list` and `search` over injected dependencies.
+"""The `mcp` command group: `call`, `list`, `search` and `register` over injected dependencies.
 
 `build_mcp_app(deps)` returns the Typer group; `mcp_app` is that group over `default_deps()`. The
 group is exposed and NOT registered: `yakiire.cli` does not import this module, and nothing else
@@ -27,6 +27,14 @@ status; any other exception prints only `error: E_GATEWAY_INTERNAL: unexpected <
 exits with that code's status. No traceback, no exception text and no token ever reaches either
 stream.
 
+`register --agent A [--scope user|project] [--dry-run]` has no `--force` (CLI.md lists none; the
+library keyword stays for tests). It builds the scope from the injected roots (a project scope
+without a project root is `E_PATH_ESCAPE`), the server entry from the settings (the token is
+only ever a variable NAME, and `env()` is never read), then hands both to `register_agent`.
+stdout is the snippet followed by one `note: <text>` line per note; a Cursor merge puts a first
+line `merged|unchanged|would merge: <path>`. A refused Cursor merge prints the snippet on stdout,
+one `refused: <reason>` line on stderr and exits 1 (PROPOSAL); the file stays as it was.
+
 PROPOSALS (each a one-line reversal): `list` without a server prints the server names, with one
 its tools; a tool line is `name` (or `server/name` in a search), then a tab and the description
 only when the description is not empty; `--json` output uses the same compact ASCII form as
@@ -44,6 +52,7 @@ from typing import Annotated, Any, Final
 
 import typer
 
+from yakiire.core.errors import ConfigError
 from yakiire.core.terminal import printable
 from yakiire.install import exitmap
 from yakiire.install.errors import InstallError, install_error
@@ -56,17 +65,20 @@ from yakiire.install.mcp.gateway import (
     McpSettings,
     require_gateway_url,
 )
+from yakiire.install.mcp.register import RegisterOutcome, register_agent, server_record
 from yakiire.install.mcp.summary import DEFAULT_PREVIEW_CHARS
 from yakiire.install.mcp.token import resolve_token
 from yakiire.install.mcp.tools import DEFAULT_SEARCH_LIMIT, mcp_list, mcp_search, server_names
-from yakiire.install.roots import Roots, default_roots
+from yakiire.install.roots import Roots, Scope, default_roots
 from yakiire.install.runner import CommandRunner, Runner
-from yakiire.install.seam import ToolInfo
+from yakiire.install.seam import AGENT_IDS, AgentId, ScopeRef, ToolInfo
 
 __all__ = ["DEFAULT_TIMEOUT_S", "McpCliDeps", "build_mcp_app", "default_deps", "mcp_app"]
 
 DEFAULT_TIMEOUT_S: Final = 60.0
 _TAB: Final = "\t"
+_CURSOR_HEADERS: Final = {"merged": "merged", "noop": "unchanged", "printed": "would merge"}
+_DRY_RUN_COMMAND_NOTE: Final = "dry run: the command was not run"
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +250,70 @@ def _run_search(
         typer.echo(f"next-cursor: {page.next_cursor}")
 
 
+def _parse_agent(value: str) -> AgentId:
+    for agent_id in AGENT_IDS:
+        if agent_id == value:
+            return agent_id
+    raise install_error(
+        "E_GATEWAY_BAD_ARGS",
+        "unknown agent: choose one of " + ", ".join(AGENT_IDS),
+        {"reason": "unknown_agent"},
+    )
+
+
+def _parse_scope(value: str) -> Scope:
+    if value == "user":
+        return "user"
+    if value == "project":
+        return "project"
+    raise install_error(
+        "E_GATEWAY_BAD_ARGS",
+        "unknown scope: choose user or project",
+        {"reason": "unknown_scope"},
+    )
+
+
+def _scope_ref(roots: Roots, scope: Scope) -> ScopeRef:
+    try:
+        return ScopeRef(scope, roots.scope_root(scope))
+    except ConfigError:
+        raise install_error(
+            "E_PATH_ESCAPE",
+            "the scope root is not the root of the requested scope",
+            {"reason": "scope_root"},
+        ) from None
+
+
+def _report_lines(outcome: RegisterOutcome, *, dry_run: bool) -> list[str]:
+    """The stdout of a register that did not refuse: an optional Cursor header, the snippet, the
+    notes. The snippet is built from the vetted URL and variable name, so it is printed as it is."""
+    lines: list[str] = []
+    header = _CURSOR_HEADERS.get(outcome.action)
+    if outcome.agent == "cursor" and outcome.path is not None and header is not None:
+        lines.append(f"{header}: {printable(str(outcome.path))}")
+    lines.append(outcome.snippet)
+    notes = (*outcome.notes, _DRY_RUN_COMMAND_NOTE) if dry_run and outcome.argv else outcome.notes
+    lines.extend(f"note: {note}" for note in notes)
+    return lines
+
+
+def _run_register(deps: McpCliDeps, agent_value: str, scope_value: str, dry_run: bool) -> None:
+    agent = _parse_agent(agent_value)
+    scope = _parse_scope(scope_value)
+    server = server_record(deps.load_settings())
+    roots = deps.roots()
+    outcome = register_agent(
+        agent, deps.runner(), server, _scope_ref(roots, scope), roots, dry_run=dry_run
+    )
+    if outcome.action == "refused":
+        typer.echo(outcome.snippet)
+        for note in outcome.notes:
+            typer.echo(note, err=True)
+        raise typer.Exit(exitmap.EXIT_FAILURE)
+    for line in _report_lines(outcome, dry_run=dry_run):
+        typer.echo(line)
+
+
 _ServerArg = Annotated[str, typer.Argument(help="The gateway server name.")]
 _ToolArg = Annotated[str, typer.Argument(help="The tool name on that server.")]
 _ListServerArg = Annotated[
@@ -248,9 +324,9 @@ _JsonOpt = Annotated[bool, typer.Option("--json", help="Print machine-readable J
 
 
 def build_mcp_app(deps: McpCliDeps) -> typer.Typer:
-    """The `mcp` group (call, list, search) over `deps`; nothing is read until a command runs."""
+    """The `mcp` group (call, list, search, register) over `deps`; a command reads when it runs."""
     app = typer.Typer(
-        help="Call, list and search the tools of the MCP gateway.",
+        help="Call, list and search the tools of the MCP gateway, or register it with an agent.",
         no_args_is_help=True,
         add_completion=False,
         context_settings={"help_option_names": ["-h", "--help"]},
@@ -311,6 +387,18 @@ def build_mcp_app(deps: McpCliDeps) -> typer.Typer:
         as_json: _JsonOpt = False,
     ) -> None:
         _guarded(lambda: _run_search(deps, query, server, limit, cursor, as_json))
+
+    @app.command("register", help="Register the gateway with one agent, or print how to.")
+    def register_command(
+        agent: Annotated[
+            str, typer.Option("--agent", help="One of: " + ", ".join(AGENT_IDS) + ".")
+        ],
+        scope: Annotated[str, typer.Option("--scope", help="user or project.")] = "user",
+        dry_run: Annotated[
+            bool, typer.Option("--dry-run", help="Show what would run or change; write nothing.")
+        ] = False,
+    ) -> None:
+        _guarded(lambda: _run_register(deps, agent, scope, dry_run))
 
     return app
 

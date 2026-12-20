@@ -391,9 +391,9 @@ def test_the_help_text_names_every_flag_and_the_defaults(world: TempWorld) -> No
     assert all(flag in search_help for flag in ["--server", "--limit", "--cursor", "--json", "20"])
 
 
-def test_the_group_is_a_typer_app_with_call_list_and_search(world: TempWorld) -> None:
+def test_the_group_is_a_typer_app_with_call_list_search_and_register(world: TempWorld) -> None:
     deps, _factory, _recorder = make_deps(world, FakeGateway())
     names = {command.name for command in build_mcp_app(deps).registered_commands}
-    assert names == {"call", "list", "search"}
+    assert names == {"call", "list", "search", "register"}
     assert isinstance(mcp_app, typer.Typer)
     assert {command.name for command in mcp_app.registered_commands} >= {"call", "list", "search"}
