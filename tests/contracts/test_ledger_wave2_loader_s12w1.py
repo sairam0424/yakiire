@@ -5,7 +5,8 @@ the four lanes (s02, s03, s05, s12) and hands their rows for one document to `te
 which splices them after the rows it already has. What is pinned here:
 
 - a document that no module has rows for gets nothing;
-- a module that is not on disk is skipped (it is not an import error);
+- a module that is not on disk is skipped (it is not an import error), but a lane whose parent
+  package or module is on disk and fails on some OTHER missing import is not skipped: it raises;
 - a module that is on disk is read, its rows reach the right document only, in the order of the
   modules;
 - a module that exposes something else than a mapping of row tuples fails loudly;
@@ -42,6 +43,9 @@ FAKE_ONE: Final = "yakiire_fake_ledger_lane_one"
 FAKE_TWO: Final = "yakiire_fake_ledger_lane_two"
 ABSENT_LANE: Final = "tests.contracts.ledger_wave2.s99_tokens"
 ABSENT_PARENT: Final = "yakiire_no_such_package_for_the_ledger.s12_tokens"
+BROKEN_PARENT: Final = "yakiire_ledger_lane_with_a_broken_parent"
+BROKEN_MODULE_PARENT: Final = "yakiire_ledger_lane_with_a_broken_module"
+MISSING_DEPENDENCY: Final = "yakiire_no_such_dependency_xyz"
 
 
 def entry(anchor: str) -> Entry:
@@ -113,6 +117,32 @@ def test_a_module_that_find_spec_cannot_find_is_skipped_not_an_import_error() ->
 
 def test_a_module_whose_parent_package_is_missing_is_skipped_as_well() -> None:
     assert wave2_tokens("README.md", modules=(ABSENT_PARENT,)) == ()
+
+
+def test_a_parent_package_that_fails_on_another_missing_import_is_not_skipped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    package = tmp_path / BROKEN_PARENT
+    package.mkdir()
+    (package / "__init__.py").write_text(f"import {MISSING_DEPENDENCY}\n", encoding="utf-8")
+    (package / "s12_tokens.py").write_text("TOKENS = {}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with pytest.raises(ModuleNotFoundError) as caught:
+        wave2_tokens("README.md", modules=(f"{BROKEN_PARENT}.s12_tokens",))
+    assert caught.value.name == MISSING_DEPENDENCY
+
+
+def test_a_module_that_is_on_disk_and_misses_a_dependency_of_its_own_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    package = tmp_path / BROKEN_MODULE_PARENT
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "s12_tokens.py").write_text(f"import {MISSING_DEPENDENCY}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with pytest.raises(ModuleNotFoundError) as caught:
+        wave2_tokens("README.md", modules=(f"{BROKEN_MODULE_PARENT}.s12_tokens",))
+    assert caught.value.name == MISSING_DEPENDENCY
 
 
 def test_an_absent_module_does_not_hide_a_present_one(monkeypatch: pytest.MonkeyPatch) -> None:
