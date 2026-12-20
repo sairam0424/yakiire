@@ -496,15 +496,21 @@ def test_a_registry_row_that_names_a_workflow_does_not_excuse_it(tmp_path: Path)
 
 @pytest.mark.git
 def test_a_source_row_may_be_modified_and_never_deleted(tmp_path: Path) -> None:
+    """Tranche T1 has no source row, so the guard logic is run with a planted one."""
+    planted = "src/yakiire/install/planted.py"
     repo = seed(tmp_path)
-    for name in SEGMENT2_SRC_EDITS:
-        edit(repo, name)
-    commit_all(repo, "the source rows, modified")
-    assert blamed_by_a2(repo) == []
-    for name in SEGMENT2_SRC_EDITS:
-        git(repo, "rm", "-q", name)
-    commit_all(repo, "the source rows, deleted")
-    assert blamed_by_a2(repo) == sorted(("D", name) for name in SEGMENT2_SRC_EDITS)
+    (repo / planted).parent.mkdir(parents=True, exist_ok=True)
+    (repo / planted).write_text("x = 1\n", encoding="utf-8")
+    commit_all(repo, "the planted file")
+    git(repo, "tag", "-f", TAG)
+    allowed = frozenset({planted})
+    edit(repo, planted)
+    commit_all(repo, "the source row, modified")
+    assert unexpected_changes(repo, TAG, allowed, approved_tests()) == ()
+    git(repo, "rm", "-q", planted)
+    commit_all(repo, "the source row, deleted")
+    found = unexpected_changes(repo, TAG, allowed, approved_tests())
+    assert [(c.status, c.path) for c in found] == [("D", planted)]
 
 
 def test_a2_reads_the_source_rows_of_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
