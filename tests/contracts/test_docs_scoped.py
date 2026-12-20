@@ -222,9 +222,10 @@ CHANGELOG_CLAIMS: Final = (
     in_bullet(
         CHANGELOG,
         CHANGELOG_SCAN,
-        "Reads only: it never runs or imports what it reads, uses no network, calls no model and "
-        "writes nothing unless you pass `--output` or `--record`.",
-        "scan reads and never runs, opens no connection and writes only when asked",
+        "Reads only: it never runs or imports what it reads, uses no network (unless you pass "
+        "`--skillspector`), calls no model and writes nothing unless you pass `--output` or "
+        "`--record`.",
+        "scan reads and never runs, opens no connection of its own and writes only when asked",
     ),
     in_bullet(
         CHANGELOG,

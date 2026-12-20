@@ -117,6 +117,10 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "- Proposal: a baseline that",
+        (of(frozenset(SCAN_TIERS), "domain", "external", "core", "always-on"),),
+    ),
+    Entry(
         "- Proposal: the notes that t",
         (
             code(
