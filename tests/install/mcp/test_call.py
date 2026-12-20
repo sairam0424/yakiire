@@ -17,7 +17,7 @@ from typing import Any, Final
 import pytest
 
 from tests.install.support import fixtures
-from tests.install.support.adapters_gateway import FakeGateway, tool_result
+from tests.install.support.adapters_gateway import FakeGateway, RecordingEvents, tool_result
 from yakiire.core.canonical_json import canonical_json
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.layers import McpConfig
@@ -596,3 +596,108 @@ def test_to_json_has_exactly_the_eight_keys_in_spec_order(tmp_path: Path) -> Non
     assert shown["file"] == str(summary.file)
     assert json.loads(json.dumps(shown)) == shown
     assert os.path.isabs(str(shown["file"]))
+
+
+# A result or an argument map can be nested deeper than the JSON codec of the runtime can walk.
+# A hostile tool server controls that depth, so every step of `mcp_call` has to stay total: a clean
+# refusal before the file exists, or a summary after it (never a raw RecursionError after the file
+# and the audit event were made). The depths are written out: 990 and 3000 are inside what the
+# parser and the encoder accept but past what the lazy pure-Python preview encoder can walk, and
+# 100_000 is past every limit the codec has.
+DEEP_DEPTHS: Final = (990, 3000)
+FAR_TOO_DEEP: Final = 100_000
+
+
+def nested_text(depth: int) -> str:
+    """The JSON text of `depth` arrays inside each other, built without recursion."""
+    return "[" * depth + "]" * depth
+
+
+def nested_list(depth: int) -> list[object]:
+    value: list[object] = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def assert_kept_whole(summary: McpCallSummary, events: RecordingEvents) -> None:
+    """The file is there and matches the summary, and the audit event ran exactly once."""
+    assert summary.file.is_file()
+    assert summary.sha256 == hashlib.sha256(summary.file.read_bytes()).hexdigest()
+    assert summary.bytes == summary.file.stat().st_size
+    assert [call["ok"] for call in events.calls] == [True]
+    assert summary.truncated is True
+    assert len(summary.preview) <= 240
+
+
+def assert_refused_cleanly(error: InstallError, state: Path, events: RecordingEvents) -> None:
+    """A body the codec cannot read is an upstream error with no file and no event."""
+    assert (error.code, error.details["reason"]) == ("E_GATEWAY_UPSTREAM", "bad_result_body")
+    assert not state.exists()
+    assert events.calls == []
+
+
+@pytest.mark.parametrize("depth", DEEP_DEPTHS)
+def test_a_deeply_nested_structured_result_still_gives_a_summary(
+    tmp_path: Path, depth: int
+) -> None:
+    state = tmp_path / "state"
+    events = RecordingEvents()
+    text = '{"structuredContent":' + nested_text(depth) + "}"
+    try:
+        summary = run(FakeGateway(results=[body(text)]), state, events=events)
+    except InstallError as error:
+        assert_refused_cleanly(error, state, events)
+        return
+    assert_kept_whole(summary, events)
+    assert summary.shape.to_json() == {"type": "array", "length": 1}
+
+
+@pytest.mark.parametrize("depth", DEEP_DEPTHS)
+def test_a_select_path_that_lands_on_a_deeply_nested_value_still_gives_a_summary(
+    tmp_path: Path, depth: int
+) -> None:
+    state = tmp_path / "state"
+    events = RecordingEvents()
+    text = '{"structuredContent":{"inner":' + nested_text(depth) + ',"other":1}}'
+    try:
+        summary = run(FakeGateway(results=[body(text)]), state, events=events, select="inner")
+    except InstallError as error:
+        assert_refused_cleanly(error, state, events)
+        return
+    assert_kept_whole(summary, events)
+    assert summary.shape.keys == ("inner", "other")
+
+
+def test_a_text_that_is_json_nested_past_the_parser_depth_is_kept_as_text(tmp_path: Path) -> None:
+    events = RecordingEvents()
+    text = nested_text(FAR_TOO_DEEP)
+    summary = run(FakeGateway(results=[tool_result(text=text)]), tmp_path / "state", events=events)
+    assert_kept_whole(summary, events)
+    assert summary.shape.to_json() == {"type": "text", "chars": 2 * FAR_TOO_DEEP}
+    assert summary.preview == "[" * 240
+
+
+def test_a_body_nested_past_the_parser_depth_is_an_upstream_error(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    events = RecordingEvents()
+    text = '{"structuredContent":' + nested_text(FAR_TOO_DEEP) + "}"
+    error = refusal(
+        FakeGateway(results=[body(text)]),
+        state,
+        "E_GATEWAY_UPSTREAM",
+        "bad_result_body",
+        events=events,
+    )
+    assert error.exit_code == EXIT_UPSTREAM
+    assert_refused_cleanly(error, state, events)
+
+
+def test_arguments_nested_past_the_encoder_depth_are_refused_before_the_call(
+    tmp_path: Path,
+) -> None:
+    client = FakeGateway(results=[tool_result(structured=ROWS)])
+    args = {"k": nested_list(FAR_TOO_DEEP)}
+    error = refusal(client, tmp_path / "state", "E_GATEWAY_BAD_ARGS", "args_not_json", args=args)
+    assert error.exit_code == EXIT_USAGE
+    assert client.calls == []

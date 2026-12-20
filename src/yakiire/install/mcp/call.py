@@ -246,10 +246,18 @@ def _preview(
     source: object, content: list[object] | None, select: str | None, chars: int
 ) -> tuple[str, bool]:
     if select is not None:
-        return preview_of(select_path(source, select), chars)
-    text = _first_text(content)
-    # preview_of encodes any value lazily, so a huge structured-only result is not written out twice
-    return preview_of(source if text is None else text, chars)
+        shown = select_path(source, select)
+    else:
+        text = _first_text(content)
+        shown = source if text is None else text
+    try:
+        # preview_of encodes lazily, so a huge structured-only result is not written out twice
+        return preview_of(shown, chars)
+    except RecursionError:
+        # The result is nested deeper than the pure-Python encoder can walk, though the parser and
+        # the file encoder took it. The call went through and its file and audit event exist, so
+        # it must still return: an empty preview, flagged as cut. (`shape_of` never recurses.)
+        return "", True
 
 
 def _write(path: Path, data: bytes) -> tuple[int, str]:
