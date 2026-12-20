@@ -45,6 +45,7 @@ from tests.contracts.owner_approved_edits import (
     NEVER_ALLOWED_PREFIXES,
     SRC_EDITS,
 )
+from tests.contracts.segment2_rows import SEGMENT2_TEST_EDITS
 from tests.support.paths import REPO_ROOT
 
 type Blamed = list[tuple[str, str]]
@@ -135,7 +136,11 @@ def test_no_j5_row_is_a_path_that_may_never_be_allowed() -> None:
 
 def test_the_guards_read_the_j5_rows_beside_the_approved_list() -> None:
     ic_20 = import_module(IC_20_MODULE)
-    assert dict(ic_20.ALLOWED) == {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+    assert dict(ic_20.ALLOWED) == {
+        **APPROVED_TEST_EDITS,
+        **HARDENING_TEST_EDITS,
+        **SEGMENT2_TEST_EDITS,
+    }
     assert set(HARDENING_TEST_EDITS) <= set(ic_20.ALLOWED)
     assert not set(HARDENING_TEST_EDITS) & set(APPROVED_TEST_EDITS)
 
