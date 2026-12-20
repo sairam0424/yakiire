@@ -5,14 +5,23 @@ an exception to raise. `results` is the queue `call_tool` answers from, one entr
 `ToolResult` to return or an exception to raise. A call with the queue empty fails loudly, so a
 test never passes on an answer nobody scripted. `hang=True` makes `call_tool` wait forever (it is
 cancelled by `asyncio.wait_for`), for the timeout paths.
+
+`FakeGatewayFactory` is the `GatewayClientFactory` that hands out one client and records every
+`(url, token)` it was asked for (its repr never shows a token). `RecordingEvents` is the
+`CallEvents` that records the keywords of every `mcp_call` exactly as passed, so an extra keyword
+shows up in `calls`.
+
+`ToolResult.content_json` is the JSON text of one object with an optional `content` list and an
+optional `structuredContent` value (a PROPOSAL of this lane: the seam leaves the text open, and
+the gateway client wave must emit this shape).
 """
 
 import asyncio
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from yakiire.install.seam import ToolInfo, ToolResult
+from yakiire.install.seam import GatewayClient, ToolInfo, ToolResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,3 +84,42 @@ def tool_result(
         is_error=is_error,
         content_json=json.dumps(document, ensure_ascii=False, separators=(",", ":")),
     )
+
+
+class FakeGatewayFactory:
+    """A `GatewayClientFactory` over one fixed client; `calls` is every `(url, token)` it got."""
+
+    def __init__(self, client: GatewayClient) -> None:
+        self._client = client
+        self.calls: list[tuple[str, str | None]] = []
+
+    def __call__(self, url: str, token: str | None) -> GatewayClient:
+        self.calls.append((url, token))
+        return self._client
+
+    def __repr__(self) -> str:
+        return f"FakeGatewayFactory(calls={len(self.calls)})"
+
+
+class RecordingEvents:
+    """A `CallEvents` that records the keywords of each call as they were passed.
+
+    `probe` runs inside the call (a test uses it to look at the disk at that moment) and its
+    answers are kept in `probed`. `error` is raised after the call is recorded.
+    """
+
+    def __init__(
+        self, *, probe: Callable[[], object] | None = None, error: Exception | None = None
+    ) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.probed: list[object] = []
+        self._probe = probe
+        self._error = error
+
+    def mcp_call(self, **keywords: object) -> str:
+        self.calls.append(dict(keywords))
+        if self._probe is not None:
+            self.probed.append(self._probe())
+        if self._error is not None:
+            raise self._error
+        return "evt_fake"
