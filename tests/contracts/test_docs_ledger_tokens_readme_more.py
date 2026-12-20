@@ -401,6 +401,7 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "- **Not built yet:** an inst",
         (
             opt("scan skill", "--home", "--json", "--skillspector"),
+            opt("scan plugin", "--home", "--json", "--skillspector"),
             cmd("", "scan", "lint"),
             literal(
                 "a report field that is null without --skillspector; test_docs_report_field "
