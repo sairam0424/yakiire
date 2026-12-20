@@ -102,19 +102,24 @@ T2_PROMPT = "P1"
 T2_RECORD_USER_ID = "u-t2-record-5c3e91a7d40b"
 
 
-def _t2_common(sequence: int) -> list[tuple[str, object]]:
+def _t2_common(sequence: int, user_id: str) -> list[tuple[str, object]]:
     """The attributes each T2 record carries besides its event fields."""
     return [
         ("session.id", T2_SESSION),
         ("prompt.id", T2_PROMPT),
         ("event.sequence", sequence),
-        ("user.id", T2_RECORD_USER_ID),
+        ("user.id", user_id),
         ("terminal.type", "iTerm.app"),
     ]
 
 
-def t2_body() -> dict[str, object]:
+def t2_body(
+    *, resource_user_id: str = USER_REF, record_user_id: str = T2_RECORD_USER_ID
+) -> dict[str, object]:
     """The body of T2: resource `claude-code` 2.1.332 with `enduser.id=ur-1`, three records.
+
+    The two keyword arguments change only the raw ids (the resource `enduser.id` and the `user.id`
+    of the three records); the canary tests use them to run the same body with unique long ids.
 
     R-a `skill_activated` (seq 0, with both `event.timestamp` and `timeUnixNano`), R-b
     `api_request` (seq 1, `cost_usd_micros` as the int64 string "221") and R-c `user_prompt` (seq 2,
@@ -123,7 +128,7 @@ def t2_body() -> dict[str, object]:
     """
     r_a = log_record(
         "skill_activated",
-        _t2_common(0)
+        _t2_common(0, record_user_id)
         + [
             ("skill.name", "alpha"),
             ("invocation_trigger", "user-slash"),
@@ -134,7 +139,7 @@ def t2_body() -> dict[str, object]:
     )
     r_b = log_record(
         "api_request",
-        _t2_common(1)
+        _t2_common(1, record_user_id)
         + [
             ("model", "claude-haiku-5-5"),
             ("cost_usd", 0.00022101),
@@ -152,7 +157,7 @@ def t2_body() -> dict[str, object]:
     )
     r_c = log_record(
         "user_prompt",
-        _t2_common(2)
+        _t2_common(2, record_user_id)
         + [
             ("prompt", SENTINEL),
             ("prompt_text", SENTINEL),
@@ -165,6 +170,6 @@ def t2_body() -> dict[str, object]:
     resource = [
         ("service.name", "claude-code"),
         ("service.version", "2.1.332"),
-        ("enduser.id", USER_REF),
+        ("enduser.id", resource_user_id),
     ]
     return dict(body_of(resource, T2_SCOPE, [r_a, r_b, r_c]))

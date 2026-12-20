@@ -16,6 +16,11 @@ row, the session merge, and the alias reconcile (the stored user key is read bef
 upsert and the resolved key after it). `model_first` is refreshed for every touched session at the
 end. Raw user ids live only in memory: they are turned into pseudonyms before any SQL runs.
 
+`record_install_event` and `record_skill_version` (module `store_feeds`) write one install event or
+one skill version each, in their own `BEGIN IMMEDIATE` transaction with the same busy mapping as
+`ingest`; both return False for a row that is already there. The install event takes the raw
+`user_ref` and stores its pseudonym, so the stored `user_key` joins `tel_session.user_key`.
+
 PROPOSALS (spec silent): the unknown event names are capped again here (`cap_unknown`) although the
 decoder caps them; a `session.ended` record sets `ended_at` to its own `ts` and `end_reason` to its
 `reason` attribute when that is text; `ingest` re-raises every failure after the rollback, and a
@@ -31,8 +36,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import Final, TypeVar
 
 from yakiire.core.clock import Clock, format_utc_ms
 from yakiire.core.db import BUSY_TIMEOUT_MS, MEMORY, open_db
@@ -42,11 +48,14 @@ from yakiire.telemetry.pipeline_types import (
     CHANNELS,
     DecodeResult,
     IngestSummary,
+    InstallEvent,
     LogRecord,
+    SkillVersion,
     StoreBusy,
     cap_unknown,
 )
 from yakiire.telemetry.pseudonym import pseudonymize
+from yakiire.telemetry.store_feeds import insert_install_event, insert_skill_version
 from yakiire.telemetry.store_rows import assert_clean, insert_api_request, insert_event
 from yakiire.telemetry.store_session import (
     link_user_aliases,
@@ -74,6 +83,7 @@ _PRIMARY_CODE_MASK: Final[int] = (
     0xFF  # an extended result code keeps its primary code in the low byte
 )
 _BUSY_CODES: Final[frozenset[int]] = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+_T = TypeVar("_T")
 _NO_TRUNCATE_FLAGS: Final[int] = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
 _CHMOD_FLAGS: Final[int] = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -223,9 +233,35 @@ class TelemetryStore:
             raise ValueError(f"channel must be one of {', '.join(CHANNELS)}")
         received_at = format_utc_ms(self._clock.now_ms())
         batch_id = self._ids.new()
+        return self._transact(lambda: self._write_batch(result, channel, batch_id, received_at))
+
+    def record_install_event(self, ev: InstallEvent) -> bool:
+        """Store one install event in its own transaction; False when its `event_key` is known.
+
+        The raw `ev.user_ref` is pseudonymized with the store key, so the stored `user_key` is the
+        same string `tel_session.user_key` holds for that user. An action outside install, update
+        and remove, or an empty `user_ref`, is a `ValueError` and nothing is written. A busy
+        database is `StoreBusy`, as for `ingest`.
+        """
+        user_key = pseudonymize(ev.user_ref, self._key)
+        return self._transact(
+            lambda: insert_install_event(self._conn, ev, self._ids.new(), user_key)
+        )
+
+    def record_skill_version(self, sv: SkillVersion) -> bool:
+        """Store one skill version in its own transaction; False when (skill, version) is known."""
+        return self._transact(lambda: insert_skill_version(self._conn, sv, self._ids.new()))
+
+    def _transact(self, write: Callable[[], _T]) -> _T:
+        """Run `write` inside ONE `BEGIN IMMEDIATE` transaction and commit it.
+
+        Any failure rolls back and is raised again; a busy or locked database (raised by the
+        `BEGIN`, by a write past the busy timeout or by the commit) becomes `StoreBusy`. The files
+        of the database are set to 0600 after a commit.
+        """
         try:
             self._conn.execute("BEGIN IMMEDIATE")
-            summary = self._write_batch(result, channel, batch_id, received_at)
+            outcome = write()
             self._conn.commit()
         except sqlite3.OperationalError as exc:
             self._conn.rollback()
@@ -240,7 +276,7 @@ class TelemetryStore:
         database = _database_path(self._conn)
         if database is not None:
             tighten_modes(database)
-        return summary
+        return outcome
 
     def _write_batch(
         self, result: DecodeResult, channel: str, batch_id: str, received_at: str
