@@ -8,7 +8,6 @@ from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
 from tests.contracts.test_docs_ledger_checks import (
-    absent,
     cmd,
     code,
     escape,
@@ -515,7 +514,6 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 "time_budget",
                 "hash_refused",
             ),
-            absent("scan skill", "--output", "--record", "--baseline", "--tier"),
             cmd("", "scan hash"),
             printed("complete no: ..."),
         ),

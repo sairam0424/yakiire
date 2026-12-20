@@ -62,7 +62,11 @@ CLAIMS: Final = (
     Claim(README, f"(`{PARTIAL_NOTE}` on standard error)", "the stderr line of exit 3"),
     Claim(README, INTERNAL_ERROR, "the line of an unexpected exception"),
     Claim(README, "yakiire-lint.toml", "the file that sets the lint defaults"),
-    Claim(README, "no `--output`, `--record`, `--baseline` or `--tier`", "scan writes nothing"),
+    Claim(
+        README,
+        "To keep a report without any of them, redirect standard output",
+        "a scan report is kept by redirecting standard output",
+    ),
     Claim(README, "SCAN-AST-003", "a link the scan does not follow"),
     Claim(README, "different rules, on purpose", "lint and scan list a plugin's skills apart"),
     Claim(README, "matched in any letter case", "scan folds the case of the skills folder"),

@@ -131,9 +131,19 @@ README_CLAIMS: Final = (
         README,
         SCAN,
         "The scan never runs or imports what it reads, and never compiles it either; it uses no "
-        "network and calls no model. It writes nothing: there is no `--output`, `--record`, "
-        "`--baseline` or `--tier`; to keep a report, redirect standard output.",
-        "scan reads and never runs, opens no connection and writes nothing",
+        "network and calls no model.",
+        "scan reads and never runs and opens no connection",
+    ),
+    in_section(
+        README,
+        SCAN,
+        "It writes nothing unless you ask it to: --output FILE writes the report to a private "
+        "file instead of standard output, --record stores the run in the database of the state "
+        "folder, --home DIR names that folder (with --record, --baseline or --skillspector), "
+        "--baseline FILE together with --tier says which accepted findings count (a baseline "
+        "needs --tier), and --skillspector adds the result of the optional scanner "
+        "SkillSpector. To keep a report without any of them, redirect standard output.",
+        "scan writes only when asked, and a report is kept by redirecting standard output",
     ),
     in_section(
         README,
@@ -213,8 +223,8 @@ CHANGELOG_CLAIMS: Final = (
         CHANGELOG,
         CHANGELOG_SCAN,
         "Reads only: it never runs or imports what it reads, uses no network, calls no model and "
-        "writes nothing (there is no `--output`, `--record`, `--baseline` or `--tier`).",
-        "scan reads and never runs, opens no connection and writes nothing",
+        "writes nothing unless you ask it to.",
+        "scan reads and never runs, opens no connection and writes only when asked",
     ),
     in_bullet(
         CHANGELOG,

@@ -138,7 +138,6 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             of(t.RISK_CLASSES, "R0", "R3"),
             opt("scan skill", "--json", "--fail-on"),
             path("yakiire.security.scan-report/1"),
-            absent("scan skill", "--output", "--record", "--baseline", "--tier"),
             val("scan skill", "--fail-on caution|do-not-install"),
             code("reason: partial_coverage", "PATH", "file_too_large"),
             rule("SCAN-AST-003", "SCAN-AST-004"),

@@ -398,7 +398,6 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "- **Not built yet:** an inst",
         (
             absent("", "scan --record", "scan --output"),
-            absent("scan skill", "--tier"),
             cmd("", "scan", "lint"),
             literal(
                 "a report field that is always null; test_docs_report_field runs it",
