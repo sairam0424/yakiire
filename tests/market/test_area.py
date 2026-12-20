@@ -99,8 +99,10 @@ def test_the_market_min_retired_list_is_empty() -> None:
 
 def test_the_records_are_frozen_and_hashable() -> None:
     spec = area.parse_area(area_text(), directory_name="data")
+    field = "name"
     with pytest.raises(AttributeError):
-        spec.name = "other"  # type: ignore[misc]
+        setattr(spec, field, "other")
+    assert spec.name == "data"
     assert hash(spec) == hash(area.parse_area(area_text(), directory_name="data"))
     assert errors.exit_code_of(ConfigError("x")) == 2
 
