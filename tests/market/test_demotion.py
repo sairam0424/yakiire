@@ -302,7 +302,7 @@ def test_spec_d2_a_skill_only_absorbed_or_hurt_on_the_supported_model_fires() ->
     _verify(_d2((_skill("run-query", {SUPPORTED: HURTS}),)), True)
 
 
-D2_CASES: Final = (
+D2_CASES: Final[tuple[tuple[str, dict[str, AblationVerdict], Tier, bool], ...]] = (
     ("absorbed-only", {SUPPORTED: ABSORBED}, Tier.CORE, True),
     ("hurts-only", {SUPPORTED: HURTS}, Tier.CORE, True),
     ("none-only", {SUPPORTED: NONE}, Tier.CORE, False),
