@@ -323,3 +323,103 @@ def test_archive_output_limit_is_total_plus_1024_per_member_and_10240() -> None:
     )
     assert archive_output_limit(ArchiveCaps()) == 104_857_600 + 1024 * 10_002 + 10_240
     assert archive_output_limit(ArchiveCaps(max_files=0, max_total_bytes=0)) == 2048 + 10240
+
+
+# --- names that are one file on a case-insensitive or normalizing filesystem -------------------
+
+COMPOSED = "caf\u00e9.md"
+DECOMPOSED = "cafe\u0301.md"
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [Item("A.md", data=b"1"), Item("a.md", data=b"2")],
+        [Item("docs", DIR), Item("DOCS", DIR)],
+        [Item("sub/X.md", data=b"1"), Item("SUB/x.md", data=b"2")],
+        [Item("Name", data=b"1"), Item("name/b", data=b"2")],
+        [Item("name", SYM, linkname="x"), Item("NAME", data=b"2")],
+        [Item(COMPOSED, data=b"1"), Item(DECOMPOSED, data=b"2")],
+        [Item("\u00c9.md", data=b"1"), Item("e\u0301.md", data=b"2")],
+        [Item(f"d/{COMPOSED}", data=b"1"), Item(f"D/{DECOMPOSED}", data=b"2")],
+    ],
+    ids=[
+        "case-pair",
+        "case-folders",
+        "case-in-folder",
+        "file-then-folder-by-case",
+        "link-then-file-by-case",
+        "composed-and-decomposed",
+        "upper-composed-and-lower-decomposed",
+        "both-in-a-folder",
+    ],
+)
+def test_names_that_are_one_file_on_a_caseless_or_normalizing_filesystem_are_refused(
+    tmp_path: Path, items: list[Item]
+) -> None:
+    dest = tmp_path / "out"
+    error = refused(make_tar(items), dest)
+    assert error.detail == "duplicate or conflicting member name"
+    assert not dest.exists()
+
+
+def test_names_that_differ_beyond_case_and_normalization_are_accepted(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    data = make_tar(
+        [
+            Item("x/A.md", data=b"1"),
+            Item("y/a.md", data=b"22"),
+            Item("A_md", data=b"333"),
+            Item(COMPOSED.replace("caf", "cab"), data=b"4444"),
+            Item(DECOMPOSED, data=b"55555"),
+        ]
+    )
+    result = extract_tar(data, dest, ArchiveCaps())
+    assert (result.files, result.bytes) == (5, 15)
+
+
+# --- the names the tree listing says the archive must hold -------------------------------------
+
+TREE_ITEMS = [
+    Item("sub", DIR, mode=EXEC_MODE),
+    Item("sub/a.txt", data=b"a"),
+    Item("link", SYM, linkname="sub/a.txt"),
+    Item("b.txt", data=b"bb"),
+]
+TREE_PATHS = frozenset({"sub/a.txt", "link", "b.txt"})
+
+
+def test_a_tar_that_holds_exactly_the_expected_paths_is_extracted(tmp_path: Path) -> None:
+    dest = tmp_path / "out"
+    result = extract_tar(make_tar(TREE_ITEMS), dest, ArchiveCaps(), expected_paths=TREE_PATHS)
+    assert result == ArchiveResult(files=2, bytes=3, symlinks=("link",))
+    assert (dest / "sub" / "a.txt").read_bytes() == b"a"
+    assert not (dest / "link").exists() and not (dest / "link").is_symlink()
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        TREE_PATHS | {"hidden.sh"},
+        TREE_PATHS - {"b.txt"},
+        TREE_PATHS - {"link"},
+        TREE_PATHS | {"sub"},
+        frozenset(),
+    ],
+    ids=[
+        "a-path-the-tar-lacks",
+        "a-file-the-tree-lacks",
+        "a-link-the-tree-lacks",
+        "a-folder",
+        "none",
+    ],
+)
+def test_a_tar_that_differs_from_the_expected_paths_is_refused(
+    tmp_path: Path, expected: frozenset[str]
+) -> None:
+    dest = tmp_path / "out"
+    with pytest.raises(GitError) as raised:
+        extract_tar(make_tar(TREE_ITEMS), dest, ArchiveCaps(), expected_paths=expected)
+    assert str(raised.value) == "git archive failed (exit 0)"
+    assert raised.value.detail == "archive differs from tree"
+    assert not dest.exists()

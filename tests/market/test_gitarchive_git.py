@@ -21,6 +21,8 @@ Repositories come from `tests/market/support/gitrepo.py`; git is started by `cor
 
 import re
 import stat
+import tempfile
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,9 +31,9 @@ import pytest
 from tests.market import oracles
 from tests.market.support import adrhash, fixtures, gitrepo
 from yakiire.market.errors import GitError
-from yakiire.market.git_port import ArchiveCaps, GitRefusal
-from yakiire.market.gitarchive import archive_output_limit, archive_to
-from yakiire.market.gitexec import GitExec, GitLimits
+from yakiire.market.git_port import ArchiveCaps, ArchiveResult, GitRefusal
+from yakiire.market.gitarchive import archive_git_exec, archive_output_limit, archive_to
+from yakiire.market.gitexec import DEFAULT_MAX_OUTPUT_BYTES, GitExec, GitLimits
 
 no_network = fixtures.no_network
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -223,3 +225,114 @@ def test_a_missing_ref_or_folder_is_a_git_failure_that_does_not_name_it(
     assert re.fullmatch(r"git archive failed \(exit \d+\)", str(raised.value))
     assert ref not in str(raised.value) and subpath not in str(raised.value)
     assert not dest.exists()
+
+
+# --- the archive must hold what the tree holds (export-ignore) ---------------------------------
+
+SYMLINK_MODE = "120000"
+GITLINK_MODE = "160000"
+FILE_MODE = "100644"
+FAKE_SUBMODULE_COMMIT = "1" * 40
+
+
+def blob_id(repo: gitrepo.Repo, data: bytes) -> str:
+    stored = gitrepo.git_ok(repo, ["hash-object", "-w", "--stdin", "--no-filters"], stdin=data)
+    return stored.decode("ascii").strip()
+
+
+def commit_modes(repo: gitrepo.Repo, entries: Mapping[str, tuple[str, str]]) -> str:
+    """Commit a tree of `path -> (mode, object id)`, so a link or a submodule entry can be made."""
+    index = {"GIT_INDEX_FILE": str(Path(tempfile.mkdtemp(dir=repo.scratch)) / "index")}
+    gitrepo.git_ok(repo, ["read-tree", "--empty"], env_extra=index)
+    for path, (mode, oid) in sorted(entries.items()):
+        cacheinfo = f"{mode},{oid},{path}"
+        gitrepo.git_ok(repo, ["update-index", "--add", "--cacheinfo", cacheinfo], env_extra=index)
+    tree = gitrepo.git_ok(repo, ["write-tree"], env_extra=index).decode("ascii").strip()
+    stamp = gitrepo.timestamp_text(WHEN)
+    identity = {
+        "GIT_AUTHOR_NAME": gitrepo.AUTHOR_NAME,
+        "GIT_AUTHOR_EMAIL": gitrepo.AUTHOR_EMAIL,
+        "GIT_AUTHOR_DATE": stamp,
+        "GIT_COMMITTER_NAME": gitrepo.AUTHOR_NAME,
+        "GIT_COMMITTER_EMAIL": gitrepo.AUTHOR_EMAIL,
+        "GIT_COMMITTER_DATE": stamp,
+    }
+    args = ["commit-tree", "-m", "modes", "--end-of-options", tree]
+    commit = gitrepo.git_ok(repo, args, env_extra=identity).decode("ascii").strip()
+    gitrepo.write_ref(repo, f"refs/heads/{gitrepo.BRANCH}", commit)
+    return commit
+
+
+@pytest.mark.git
+@pytest.mark.parametrize(
+    ("attributes", "hidden"),
+    [("hidden.sh export-ignore\n", "hidden.sh"), ("skip export-ignore\n", "skip/inner.txt")],
+    ids=["a-file", "a-folder"],
+)
+def test_a_path_that_export_ignore_would_drop_is_refused(
+    tmp_path: Path, attributes: str, hidden: str
+) -> None:
+    repo = gitrepo.make_repo(tmp_path)
+    files = {"p/.gitattributes": attributes.encode(), "p/ok.txt": b"ok\n", f"p/{hidden}": b"x\n"}
+    gitrepo.commit_files(repo, files, "ignore", WHEN)
+    dest = tmp_path / "out"
+    with pytest.raises(GitError) as raised:
+        archive_to(exec_for(repo), "main", "p", dest, ArchiveCaps())
+    assert str(raised.value) == "git archive failed (exit 0)"
+    assert raised.value.detail == "archive differs from tree"
+    assert hidden not in str(raised.value)
+    assert not dest.exists()
+
+
+@pytest.mark.git
+def test_a_gitattributes_file_that_drops_nothing_extracts_whole(tmp_path: Path) -> None:
+    repo = gitrepo.make_repo(tmp_path)
+    files = {"p/.gitattributes": b"*.txt text\n", "p/ok.txt": b"ok\n", "p/sub/deep.txt": b"d\n"}
+    gitrepo.commit_files(repo, files, "plain", WHEN)
+    dest = tmp_path / "out"
+    result = archive_to(exec_for(repo), "main", "p", dest, ArchiveCaps())
+    assert result.files == len(files)
+    assert files_below(dest) == {
+        ".gitattributes": b"*.txt text\n",
+        "ok.txt": b"ok\n",
+        "sub/deep.txt": b"d\n",
+    }
+
+
+@pytest.mark.git
+def test_a_link_counts_as_a_tree_path_and_a_submodule_entry_does_not(tmp_path: Path) -> None:
+    repo = gitrepo.make_repo(tmp_path)
+    commit_modes(
+        repo,
+        {
+            "p/ok.txt": (FILE_MODE, blob_id(repo, b"ok\n")),
+            "p/link": (SYMLINK_MODE, blob_id(repo, b"ok.txt")),
+            "p/vendor": (GITLINK_MODE, FAKE_SUBMODULE_COMMIT),
+        },
+    )
+    dest = tmp_path / "out"
+    result = archive_to(exec_for(repo), "main", "p", dest, ArchiveCaps())
+    assert result == ArchiveResult(files=1, bytes=len(b"ok\n"), symlinks=("link",))
+    assert files_below(dest) == {"ok.txt": b"ok\n"}
+    assert not (dest / "link").is_symlink() and not (dest / "link").exists()
+
+
+# --- an archive between the exec's default output limit and the total cap -----------------------
+
+
+@pytest.mark.git
+def test_a_plugin_over_the_default_output_limit_extracts_through_archive_git_exec(
+    tmp_path: Path,
+) -> None:
+    count, size = 5, 14 * 1024 * 1024
+    assert count * size > DEFAULT_MAX_OUTPUT_BYTES
+    repo = gitrepo.make_repo(tmp_path)
+    files = {f"p/blob{index}.bin": bytes([index + 1]) * size for index in range(count)}
+    gitrepo.commit_files(repo, files, "big", WHEN)
+    caps = ArchiveCaps()
+    assert count * size <= caps.max_total_bytes
+    git = archive_git_exec(repo.git_dir, caps, env=repo.env)
+    dest = tmp_path / "out"
+    result = archive_to(git, "main", "p", dest, caps)
+    assert (result.files, result.bytes) == (count, count * size)
+    assert (dest / "blob4.bin").stat().st_size == size
