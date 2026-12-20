@@ -80,9 +80,18 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `yakiire doctor` reads `co",
         (
-            cmd("", "yakiire doctor", "doctor"),
-            code("config.yaml", "yakiire.db", "settings.json", "$YAKIIRE_HOME"),
+            cmd("", "yakiire doctor", "doctor", "scan"),
+            code(
+                "config.yaml",
+                "yakiire.db",
+                "settings.json",
+                "$YAKIIRE_HOME",
+                "scanner.skillspector.enabled",
+                "scanner.skillspector.osv_ack",
+            ),
             opt("doctor", "--home"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
             path("~/.yakiire"),
             of(DOCTOR_STATUS, "warn"),
         ),

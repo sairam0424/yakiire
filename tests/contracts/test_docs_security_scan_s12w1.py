@@ -13,7 +13,10 @@ The scan used to write nothing at all, and the policy said so in three places. `
 * the limits say that a baseline counts only with a verified approval, name the tiers that ignore
   it (read from the code), say that the chain of the ledger has no key, and say what the adapter
   of SkillSpector is trusted with and that the program may send data to OSV;
-* the sentence about what the scan stores says that a recorded run stores more.
+* the sentence about what the scan stores says that a recorded run stores more;
+* the `doctor` bullet no longer says that no switch of `config.yaml` does anything: the two
+  switches of SkillSpector decide whether `--skillspector` may start it (checked against the code),
+  and the other switches still do nothing.
 
 The ledger tests tie each inline code token of these sentences to the code; this file ties what
 the sentences promise.
@@ -24,7 +27,9 @@ from typing import Final
 import pytest
 
 from tests.contracts.test_docs_support import read_doc, section, squash
+from yakiire.core.settings import ScannerSettings, Settings, SkillSpectorSettings
 from yakiire.security.baseline import BASELINE_IGNORED_TIERS, TIERS
+from yakiire.supplychain.skillspector import is_enabled
 
 SECURITY: Final = "SECURITY.md"
 VULNERABILITY: Final = "What counts as a vulnerability"
@@ -45,6 +50,13 @@ VULNERABILITY_START: Final = "- `yakiire scan` letting a baseline suppress"
 BASELINE_START: Final = "- **A scan baseline is only as trustworthy as the state folder.**"
 ADAPTER_START: Final = (
     "- **SkillSpector is a program of its own, and it is off until you turn it on"
+)
+DOCTOR_START: Final = "- `yakiire doctor` reads `config.yaml`"
+SWITCHES_STALE: Final = "none of them does anything yet"
+SWITCHES_TRUE: Final = (
+    "(only `scanner.skillspector.enabled` and `scanner.skillspector.osv_ack` do anything yet: "
+    "with `--skillspector` they decide whether `scan` may start SkillSpector, and the other "
+    "switches still do nothing)"
 )
 
 
@@ -181,3 +193,28 @@ def test_the_secrets_limit_says_a_recorded_run_stores_more() -> None:
     assert "and without `--record` the scan stores nothing." in text
     assert "and the scan stores nothing." not in text
     assert "or a database that `--record` wrote, can test guesses" in text
+
+
+def test_no_sentence_says_that_no_switch_of_the_config_does_anything() -> None:
+    assert SWITCHES_STALE not in squash(read_doc(SECURITY))
+
+
+def test_the_doctor_bullet_says_which_switches_of_the_config_do_something() -> None:
+    bullet = _bullet(DATA, DOCTOR_START)
+    assert SWITCHES_STALE not in bullet
+    assert (
+        "because the switches it holds are meant to widen what yakiire may do " + SWITCHES_TRUE
+        in bullet
+    )
+
+
+@pytest.mark.parametrize(
+    ("enabled", "osv_ack", "starts"),
+    ((False, False, False), (True, False, False), (False, True, False), (True, True, True)),
+)
+def test_the_two_switches_the_doctor_bullet_names_decide_whether_skillspector_may_start(
+    enabled: bool, osv_ack: bool, starts: bool
+) -> None:
+    skillspector = SkillSpectorSettings(enabled=enabled, osv_ack=osv_ack)
+    settings = Settings(scanner=ScannerSettings(skillspector=skillspector))
+    assert is_enabled(settings) is starts
