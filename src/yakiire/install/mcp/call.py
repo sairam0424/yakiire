@@ -248,9 +248,8 @@ def _preview(
     if select is not None:
         return preview_of(select_path(source, select), chars)
     text = _first_text(content)
-    if text is None:
-        text = canonical_json(source).decode("utf-8")
-    return preview_of(text, chars)
+    # preview_of encodes any value lazily, so a huge structured-only result is not written out twice
+    return preview_of(source if text is None else text, chars)
 
 
 def _write(path: Path, data: bytes) -> tuple[int, str]:

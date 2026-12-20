@@ -31,7 +31,6 @@ from yakiire.install.mcp.call import (
     mcp_call,
 )
 from yakiire.install.mcp.gateway import GatewayClient, McpSettings
-from yakiire.install.mcp.summary import preview_of
 from yakiire.install.seam import ToolResult
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
@@ -44,6 +43,13 @@ CFG: Final = McpConfig(gateway_url=GOOD_URL)
 ULID: Final = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 CANARY: Final = "canaryword"
 ROWS: Final = {"rows": [{"id": 1}, {"id": 2}], "total": 2}
+SECRET: Final = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+LONG_SECRET: Final = "ABSK" + "a" * 200
+MASK: Final = "<redacted>"
+# The frozen limits, written as plain numbers so changing one in call.py turns a test red.
+LIMIT_RESULT_BYTES: Final = 33_554_432
+LIMIT_TIMEOUT_S: Final = 600.0
+LIMIT_NAME_CHARS: Final = 128
 EXIT_FAILURE: Final = 1
 EXIT_USAGE: Final = 2
 EXIT_DENIED: Final = 3
@@ -261,15 +267,64 @@ def test_content_without_text_falls_back_to_the_content_list(tmp_path: Path) -> 
     assert run(FakeGateway(results=[image]), tmp_path / "s2").shape.length == 1
 
 
-def test_the_preview_is_cut_after_redaction_and_flagged(tmp_path: Path) -> None:
-    text = "word " * 100
-    client = FakeGateway(results=[tool_result(text=text)])
+def test_the_preview_is_collapsed_cut_and_flagged(tmp_path: Path) -> None:
+    client = FakeGateway(results=[tool_result(text="word " * 100)])
     summary = run(client, tmp_path / "state", preview_chars=12)
-    assert (summary.preview, summary.truncated) == preview_of(text, 12)
-    assert len(summary.preview) == 12
+    assert summary.preview == "word word wo"
     assert summary.truncated is True
     short = run(FakeGateway(results=[tool_result(text="ok")]), tmp_path / "s2")
     assert (short.preview, short.truncated) == ("ok", False)
+
+
+def kept_in_the_file_only(summary: McpCallSummary, secret: str) -> None:
+    """The result file keeps the secret; nothing the summary prints holds any piece of it."""
+    assert secret in summary.file.read_text(encoding="utf-8")
+    printed = json.dumps(summary.to_json())
+    for piece in (secret, secret[:8], secret[-8:]):
+        assert piece not in summary.preview
+        assert piece not in printed
+
+
+@pytest.mark.parametrize("secret", [SECRET, LONG_SECRET])
+def test_a_secret_in_the_first_text_is_masked_in_the_preview(tmp_path: Path, secret: str) -> None:
+    client = FakeGateway(results=[tool_result(text=["key " + secret + " tail", "second"])])
+    summary = run(client, tmp_path / "state")
+    assert summary.preview == f"key {MASK} tail"
+    assert summary.truncated is False
+    kept_in_the_file_only(summary, secret)
+
+
+@pytest.mark.parametrize("offset", range(25, 46))
+def test_a_secret_that_straddles_the_preview_cut_leaves_no_fragment(
+    tmp_path: Path, offset: int
+) -> None:
+    text = "a" * offset + " " + SECRET + " tail"
+    client = FakeGateway(results=[tool_result(text=text)])
+    summary = run(client, tmp_path / "state", preview_chars=40)
+    assert summary.truncated is True
+    assert len(summary.preview) <= 40
+    assert "gh" + "p_" not in summary.preview
+    kept_in_the_file_only(summary, SECRET)
+
+
+def test_a_secret_in_a_structured_only_result_is_masked_in_the_preview(tmp_path: Path) -> None:
+    client = FakeGateway(results=[tool_result(structured={"k": SECRET, "n": 1})])
+    summary = run(client, tmp_path / "state")
+    assert MASK in summary.preview
+    kept_in_the_file_only(summary, SECRET)
+
+
+def test_a_select_path_that_lands_on_a_secret_is_masked_in_the_preview(tmp_path: Path) -> None:
+    client = FakeGateway(results=[tool_result(structured={"deep": {"v": [SECRET]}})])
+    summary = run(client, tmp_path / "state", select="deep.v.0")
+    assert summary.preview == MASK
+    kept_in_the_file_only(summary, SECRET)
+
+
+def test_the_frozen_limits_are_pinned_by_plain_numbers() -> None:
+    assert RESULT_MAX_BYTES == LIMIT_RESULT_BYTES
+    assert TIMEOUT_MAX_S == LIMIT_TIMEOUT_S
+    assert NAME_MAX_CHARS == LIMIT_NAME_CHARS
 
 
 @pytest.mark.parametrize("chars", [-1, 4097])
@@ -323,20 +378,20 @@ def padded_body(total: int) -> ToolResult:
 
 
 def test_a_result_of_exactly_the_limit_is_kept(tmp_path: Path) -> None:
-    summary = run(FakeGateway(results=[padded_body(RESULT_MAX_BYTES)]), tmp_path / "state")
-    assert summary.bytes == RESULT_MAX_BYTES == summary.file.stat().st_size
+    summary = run(FakeGateway(results=[padded_body(LIMIT_RESULT_BYTES)]), tmp_path / "state")
+    assert summary.bytes == LIMIT_RESULT_BYTES == summary.file.stat().st_size
     assert summary.truncated is True
 
 
 def test_a_result_one_byte_over_the_limit_is_refused_with_nothing_written(tmp_path: Path) -> None:
     state = tmp_path / "state"
-    client = FakeGateway(results=[padded_body(RESULT_MAX_BYTES + 1)])
+    client = FakeGateway(results=[padded_body(LIMIT_RESULT_BYTES + 1)])
     error = refusal(client, state, "E_GATEWAY_TOO_LARGE", "result_too_large")
     assert error.exit_code == EXIT_FAILURE
     assert not state.exists()
     out = tmp_path / "chosen.json"
     refusal(
-        FakeGateway(results=[padded_body(RESULT_MAX_BYTES + 1)]),
+        FakeGateway(results=[padded_body(LIMIT_RESULT_BYTES + 1)]),
         state,
         "E_GATEWAY_TOO_LARGE",
         out=out,
@@ -407,7 +462,7 @@ def test_cancellation_and_interrupt_are_not_caught(tmp_path: Path, raised: BaseE
 
 @pytest.mark.parametrize(
     "name",
-    ["", "x" * (NAME_MAX_CHARS + 1), "a\nb", "a\x00b", "a\x7fb", "a\x85b", "a\ud800b"],
+    ["", "x" * (LIMIT_NAME_CHARS + 1), "a\nb", "a\x00b", "a\x7fb", "a\x85b", "a\ud800b"],
 )
 @pytest.mark.parametrize("which", ["server", "tool"])
 def test_a_bad_name_is_refused_before_the_client_is_used(
@@ -420,7 +475,7 @@ def test_a_bad_name_is_refused_before_the_client_is_used(
 
 
 def test_a_name_of_the_longest_length_is_accepted(tmp_path: Path) -> None:
-    name = "x" * NAME_MAX_CHARS
+    name = "x" * LIMIT_NAME_CHARS
     client = FakeGateway(results=[tool_result(structured=ROWS)])
     run(client, tmp_path / "state", server=name, tool=name)
     assert [(call.server, call.tool) for call in client.calls] == [(name, name)]
@@ -452,7 +507,9 @@ def test_arguments_that_are_not_json_are_refused_before_the_call(
     assert client.calls == []
 
 
-@pytest.mark.parametrize("timeout", [0, -1, 0.0, TIMEOUT_MAX_S + 0.001, float("nan"), float("inf")])
+@pytest.mark.parametrize(
+    "timeout", [0, -1, 0.0, LIMIT_TIMEOUT_S + 0.001, float("nan"), float("inf")]
+)
 def test_a_timeout_outside_the_range_is_refused_before_the_call(
     tmp_path: Path, timeout: float
 ) -> None:
@@ -463,8 +520,8 @@ def test_a_timeout_outside_the_range_is_refused_before_the_call(
 
 def test_the_longest_timeout_is_accepted_and_passed_on(tmp_path: Path) -> None:
     client = FakeGateway(results=[tool_result(structured=ROWS)])
-    run(client, tmp_path / "state", timeout_s=TIMEOUT_MAX_S)
-    assert client.calls[0].timeout_s == TIMEOUT_MAX_S
+    run(client, tmp_path / "state", timeout_s=LIMIT_TIMEOUT_S)
+    assert client.calls[0].timeout_s == LIMIT_TIMEOUT_S
 
 
 def test_no_gateway_url_is_refused_before_the_client_is_used(tmp_path: Path) -> None:
