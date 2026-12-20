@@ -91,6 +91,7 @@ from tests.contracts.owner_approved_edits import (
     NEVER_ALLOWED_FILES,
     SRC_EDITS,
 )
+from tests.contracts.segment2_rows import SEGMENT2_SRC_EDITS, SEGMENT2_TEST_EDITS
 from tests.support.paths import REPO_ROOT
 
 refuse_judge_file_changes(REPO_ROOT)  # at import (residual: a conftest.py that ignores this module)
@@ -510,7 +511,7 @@ def test_the_allowed_lists_are_the_ones_of_the_plan() -> None:
     assert {"markdown-it-py>=4.3,<5", "ruamel-yaml>=0.19,<0.20"} == EXPECTED_DEPENDENCIES_ADDED
     # The owner's allow-list (OD7) is added to the plan's list against main, and to nothing else.
     assert allowed_modifications(DiffBase(MAIN, SOME_SHA)) == (
-        A2_ALLOWED_VS_MAIN | set(SRC_EDITS) | set(HARDENING_SRC_EDITS)
+        A2_ALLOWED_VS_MAIN | set(SRC_EDITS) | set(HARDENING_SRC_EDITS) | set(SEGMENT2_SRC_EDITS)
     )
     assert set(SRC_EDITS).isdisjoint(A2_ALLOWED_VS_MAIN | DOC_FILES)
     # B1 is on main, so the five stubs are modified since main as well as since the tag. The one
@@ -621,15 +622,21 @@ def allowed_modifications(base: DiffBase) -> frozenset[str]:
     plan and the source files the owner approved (SRC_EDITS, decision OD7) against main, the five
     lane stubs and the four docs against the tag."""
     if base.is_main:
-        return A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS) | frozenset(HARDENING_SRC_EDITS)
+        return (
+            A2_ALLOWED_VS_MAIN
+            | frozenset(SRC_EDITS)
+            | frozenset(HARDENING_SRC_EDITS)
+            | frozenset(SEGMENT2_SRC_EDITS)
+        )
     return LANE_STUBS | DOC_FILES
 
 
 def unexpected_since(repo: Path, base: DiffBase) -> tuple[Change, ...]:
     """The changes the guard blames since `base`: those that are on none of the allowed lists. A
     test is excused only when the owner approved its modification (APPROVED_TEST_EDITS, and the
-    three tests of judge step J5, HARDENING_TEST_EDITS)."""
-    approved = {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+    three tests of judge step J5, HARDENING_TEST_EDITS, and the tranches of judge step J7,
+    SEGMENT2_TEST_EDITS)."""
+    approved = {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS, **SEGMENT2_TEST_EDITS}
     return unexpected_changes(repo, base.sha, allowed_modifications(base), approved)
 
 
@@ -783,7 +790,10 @@ def test_the_lists_that_hold_against_main_are_those_of_the_plan() -> None:
     for source in (ORIGIN_MAIN, MAIN):
         from_main = DiffBase(source, SOME_SHA)
         assert allowed_modifications(from_main) == (
-            A2_ALLOWED_VS_MAIN | frozenset(SRC_EDITS) | frozenset(HARDENING_SRC_EDITS)
+            A2_ALLOWED_VS_MAIN
+            | frozenset(SRC_EDITS)
+            | frozenset(HARDENING_SRC_EDITS)
+            | frozenset(SEGMENT2_SRC_EDITS)
         )
 
 

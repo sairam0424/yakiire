@@ -1,0 +1,412 @@
+"""Judge step J7: the pins of the segment-2 registry (`segment2_rows.py`).
+
+The registry holds the rows that waves of segment 2 need for EXISTING files, in tranches, each the
+owner's answer. What is pinned here, on the real data and on throwaway repositories:
+
+- every tranche has a pin (commit, row counts and SHA-256 digests of its source and test rows) and
+  every pin has a tranche, in the same order; the rows are the ones the owner approved;
+- the pins are APPEND-ONLY: the pins that are on the diff base are the same here, so a later pull
+  request can add a tranche and its pin but not change a tranche that is on `main`;
+- a path is on one tranche only; the unions are read-only mappings;
+- every row is the owner's answer to one file and never a pattern: a clean relative Python path
+  under `src/yakiire/` (source rows) or `tests/` (test rows), no wildcard, not a workflow, a
+  fixture, a support module, a helper of the judge, a protected file or a file that configures how
+  the tests run; its reason names a decision, the owner, a date and the tranche; the path exists at
+  the tranche's commit (the registry and this file, new in J7, must exist in this checkout);
+- the rows sit on no other list;
+- IC-20 (`ALLOWED`) and A2 (`allowed_modifications`, `unexpected_since`) read the unions beside
+  the older lists, accept the MODIFICATION of a row and nothing else beside it, and still blame a
+  deletion, a move and every test that is on no list.
+
+The guard modules (IC-20 and A2) are imported inside the tests that need them, never at module
+level: this file is not one of the four guard families that `test_judge_j3_ignored_modules.py`
+keeps out of the collection, and a module-level import would run the import-time refusal of a guard
+module in that run and stop it, where the test pins that it ends with 0.
+"""
+
+import ast
+import hashlib
+import re
+from collections.abc import Mapping, MutableMapping
+from importlib import import_module
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+from typing import Final, cast
+
+import pytest
+
+from tests.contracts.diff_base import MAIN, TAG, DiffBase, resolve_diff_base
+from tests.contracts.guards_b import (
+    A2_ALLOWED_VS_MAIN,
+    PROTECTED,
+    commit_all,
+    exists_at,
+    git,
+    init_repo,
+    is_judge_file,
+    succeeds,
+    tag_here,
+    unexpected_changes,
+)
+from tests.contracts.need_base import need_base
+from tests.contracts.owner_approved_edits import (
+    APPROVED_TEST_EDITS,
+    DECISION_ID,
+    HARDENING_SRC_EDITS,
+    HARDENING_TEST_EDITS,
+    NEVER_ALLOWED_FILES,
+    NEVER_ALLOWED_PREFIXES,
+    SRC_EDITS,
+)
+from tests.contracts.segment2_rows import (
+    SEGMENT2_SRC_EDITS,
+    SEGMENT2_TEST_EDITS,
+    TRANCHES,
+    union,
+)
+from tests.support.paths import REPO_ROOT
+
+type Blamed = list[tuple[str, str]]
+IC_20_MODULE: Final = "tests.contracts.test_ic_20_judge_not_weakened"
+A2_MODULE: Final = "tests.contracts.test_static_guards"
+THIS_FILE: Final = "tests/contracts/test_judge_segment2_rows.py"
+REGISTRY_FILE: Final = "tests/contracts/segment2_rows.py"
+# The two files that J7 adds: they cannot exist at a tranche's base, so they must exist here.
+REGISTRY_FILES: Final = frozenset({REGISTRY_FILE, THIS_FILE})
+FULL_COMMIT_ID: Final = re.compile(r"[0-9a-f]{40}")
+MONTHS: Final = (
+    "(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+)
+REASON: Final = re.compile(
+    r"^OD\d+: owner-approved (?:[1-9]|[12]\d|3[01]) " + MONTHS + r" \d{4}, tranche (T\d+), \S"
+)
+WILDCARDS: Final = frozenset("*?[]{}")
+UNLISTED_TEST: Final = "tests/install/test_not_on_a_list.py"
+UNLISTED_SRC: Final = "src/yakiire/install/not_on_a_list.py"
+
+# One pin per tranche, a pure literal (the append-only test reads it from the diff base with
+# `ast.literal_eval`): the commit its paths exist at, and the rows and digest of its two mappings.
+# The digest is the SHA-256 of `path TAB reason NEWLINE` for the rows sorted by path.
+PINS: Final = {
+    "T1": {
+        "base": "15424c39ad8eee399d4a5d7eae404aa2e18dafca",
+        "src_rows": 0,
+        "src_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "test_rows": 7,
+        "test_digest": "9cf6df865aca3663585faf2710548c37f894641551cd4b4b50b8b6e232c35b47",
+    },
+}
+
+
+def digest(listed: Mapping[str, str]) -> str:
+    rows = "".join(f"{path}\t{reason}\n" for path, reason in sorted(listed.items()))
+    return hashlib.sha256(rows.encode("utf-8")).hexdigest()
+
+
+def path_problems(path: str, folder: str) -> list[str]:
+    """What is wrong with `path` as a row of the allow-list of `folder` (tests/ or src/yakiire/)."""
+    problems: list[str] = []
+    posix = PurePosixPath(path)
+    if posix.is_absolute() or ".." in posix.parts:
+        problems.append("absolute or climbing")
+    if posix.as_posix() != path or "\\" in path or "//" in path:
+        problems.append("not a clean relative path")
+    if WILDCARDS & set(path):
+        problems.append("a pattern")
+    if not path.startswith(folder) or not path.endswith(".py"):
+        problems.append(f"not a python file under {folder}")
+    if path.startswith(NEVER_ALLOWED_PREFIXES) or path in NEVER_ALLOWED_FILES:
+        problems.append("a workflow, a fixture, a support module or a helper of the judge")
+    if path.startswith(PROTECTED):
+        problems.append("protected")
+    if is_judge_file(path):
+        problems.append("a file that configures how the tests run")
+    return problems
+
+
+def parse_pins(text: str) -> dict[str, dict[str, object]] | None:
+    """The `PINS` literal of the source `text` of this file, or None when it has none."""
+    for node in ast.parse(text).body:
+        named = isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "PINS"
+        if named and isinstance(node, ast.AnnAssign) and node.value is not None:
+            return cast("dict[str, dict[str, object]]", ast.literal_eval(node.value))
+    return None
+
+
+# --- the pins ---------------------------------------------------------------------------------
+
+
+def test_every_tranche_has_a_pin_and_every_pin_has_a_tranche_in_the_same_order() -> None:
+    assert [t.name for t in TRANCHES] == list(PINS)
+    assert [t.base for t in TRANCHES] == [pin["base"] for pin in PINS.values()]
+
+
+@pytest.mark.parametrize("name", list(PINS))
+def test_the_rows_and_digests_of_a_tranche_are_the_ones_the_owner_approved(name: str) -> None:
+    tranche = next(t for t in TRANCHES if t.name == name)
+    pin = PINS[name]
+    assert (len(tranche.src), digest(tranche.src)) == (pin["src_rows"], pin["src_digest"])
+    assert (len(tranche.tests), digest(tranche.tests)) == (pin["test_rows"], pin["test_digest"])
+
+
+def test_the_pin_of_an_earlier_tranche_is_never_changed_by_a_later_pull_request() -> None:
+    base = need_base(REPO_ROOT)
+    if not exists_at(REPO_ROOT, base.sha, THIS_FILE):
+        return  # the pull request that adds this file: there is no earlier pin to keep
+    earlier = parse_pins(git(REPO_ROOT, "show", f"{base.sha}:{THIS_FILE}")) or {}
+    changed = {name for name, pin in earlier.items() if PINS.get(name) != pin}
+    assert changed == set(), f"a tranche that is on {base.label} was changed or dropped: {changed}"
+
+
+def test_the_literal_of_the_pins_is_read_from_a_source_text() -> None:
+    text = 'PINS: Final = {"T1": {"base": "a", "src_rows": 0}}\nOTHER = 1\n'
+    assert parse_pins(text) == {"T1": {"base": "a", "src_rows": 0}}
+    assert parse_pins("OTHER = 1\n") is None
+    assert parse_pins(Path(__file__).read_text(encoding="utf-8")) == PINS
+
+
+# --- the data ---------------------------------------------------------------------------------
+
+
+def test_a_path_is_on_one_tranche_only() -> None:
+    with pytest.raises(ValueError, match="two tranches"):
+        union((MappingProxyType({"tests/a.py": "x"}), MappingProxyType({"tests/a.py": "y"})))
+    assert len(SEGMENT2_TEST_EDITS) == sum(len(t.tests) for t in TRANCHES)
+    assert len(SEGMENT2_SRC_EDITS) == sum(len(t.src) for t in TRANCHES)
+
+
+def test_the_unions_are_read_only_mappings() -> None:
+    for listed in (SEGMENT2_SRC_EDITS, SEGMENT2_TEST_EDITS):
+        assert isinstance(listed, MappingProxyType)
+        writable = cast(MutableMapping[str, str], listed)
+        with pytest.raises(TypeError):
+            writable[UNLISTED_TEST] = (
+                "OD11: owner-approved 20 December 2026, tranche T1, a widening"
+            )
+        assert not hasattr(listed, "update")
+    for tranche in TRANCHES:
+        assert isinstance(tranche.src, MappingProxyType)
+        assert isinstance(tranche.tests, MappingProxyType)
+
+
+def test_the_reason_of_a_row_names_a_decision_the_owner_a_date_and_its_tranche() -> None:
+    for tranche in TRANCHES:
+        for path, why in (*tranche.src.items(), *tranche.tests.items()):
+            found = REASON.search(why)
+            assert found is not None, f"{path}: {why}"
+            assert found.group(1) == tranche.name, f"{path}: not the reason of {tranche.name}"
+            assert DECISION_ID.search(why), path
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "OD11: owner-approved 20 December 2026, tranche T1, why",
+        "OD1: owner-approved 1 January 2027, tranche T12, a reason",
+    ],
+)
+def test_a_reason_of_that_form_is_one(reason: str) -> None:
+    assert REASON.search(reason)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "OD11: owner-approved 20 December 2026, tranche T1,",
+        "OD11: owner-approved 20 December 2026, why",
+        "OD11: approved 20 December 2026, tranche T1, why",
+        "OD11: owner-approved 32 December 2026, tranche T1, why",
+        "OD11: owner-approved 20 Decembre 2026, tranche T1, why",
+        "OD11: owner-approved 20 December 26, tranche T1, why",
+        "owner-approved 20 December 2026, tranche T1, why",
+        "",
+    ],
+)
+def test_a_reason_that_is_not_of_that_form_is_refused(reason: str) -> None:
+    assert not REASON.search(reason)
+
+
+def test_every_row_is_a_clean_python_file_that_may_be_allowed() -> None:
+    for tranche in TRANCHES:
+        assert FULL_COMMIT_ID.fullmatch(tranche.base), tranche.name
+        for path in tranche.src:
+            assert path_problems(path, "src/yakiire/") == [], path
+        for path in tranche.tests:
+            assert path_problems(path, "tests/") == [], path
+
+
+@pytest.mark.parametrize(
+    ("path", "folder", "problem"),
+    [
+        ("/etc/x.py", "tests/", "absolute or climbing"),
+        ("tests/../src/yakiire/x.py", "tests/", "absolute or climbing"),
+        ("tests/*.py", "tests/", "a pattern"),
+        ("tests/contracts/test_[ab].py", "tests/", "a pattern"),
+        ("tests/contracts", "tests/", "not a python file"),
+        ("src/yakiire/install/x.py", "tests/", "not a python file under tests/"),
+        ("tests/install/x.py", "src/yakiire/", "not a python file under src/yakiire/"),
+        (".github/workflows/ci.yml", "tests/", "a workflow, a fixture"),
+        ("tests/support/paths.py", "tests/", "a workflow, a fixture"),
+        ("tests/fixtures/x.py", "tests/", "a workflow, a fixture"),
+        ("tests/contracts/diff_base.py", "tests/", "a workflow, a fixture"),
+        ("tests/conftest.py", "tests/", "a file that configures how the tests run"),
+        ("tests\\install\\x.py", "tests/", "not a clean relative path"),
+    ],
+)
+def test_a_row_that_is_a_pattern_a_judge_file_or_out_of_place_is_refused(
+    path: str, folder: str, problem: str
+) -> None:
+    assert any(problem in found for found in path_problems(path, folder)), path_problems(
+        path, folder
+    )
+
+
+def test_every_row_exists_at_the_commit_of_its_tranche_and_the_registry_files_here() -> None:
+    for tranche in TRANCHES:
+        for path in (*tranche.src, *tranche.tests):
+            if path in REGISTRY_FILES:
+                assert (REPO_ROOT / path).is_file(), path
+            else:
+                assert exists_at(REPO_ROOT, tranche.base, path), f"{path} is not in {tranche.base}"
+
+
+def test_the_two_registry_files_are_rows_of_the_first_tranche() -> None:
+    assert set(TRANCHES[0].tests) >= REGISTRY_FILES
+
+
+def test_the_rows_sit_on_no_other_list() -> None:
+    others = (
+        set(APPROVED_TEST_EDITS)
+        | set(SRC_EDITS)
+        | set(HARDENING_SRC_EDITS)
+        | set(HARDENING_TEST_EDITS)
+        | A2_ALLOWED_VS_MAIN
+    )
+    assert (set(SEGMENT2_SRC_EDITS) | set(SEGMENT2_TEST_EDITS)).isdisjoint(others)
+
+
+def test_a_source_row_is_no_test_and_a_test_row_is_no_source_file() -> None:
+    assert all(path.startswith("src/yakiire/") for path in SEGMENT2_SRC_EDITS)
+    assert all(path.startswith("tests/") for path in SEGMENT2_TEST_EDITS)
+
+
+# --- the guards read the registry --------------------------------------------------------------
+
+
+def test_ic_20_and_a2_read_the_registry_beside_the_older_lists() -> None:
+    ic_20, a2 = import_module(IC_20_MODULE), import_module(A2_MODULE)
+    assert dict(ic_20.ALLOWED) == {
+        **APPROVED_TEST_EDITS,
+        **HARDENING_TEST_EDITS,
+        **SEGMENT2_TEST_EDITS,
+    }
+    expected = (
+        A2_ALLOWED_VS_MAIN
+        | frozenset(SRC_EDITS)
+        | frozenset(HARDENING_SRC_EDITS)
+        | frozenset(SEGMENT2_SRC_EDITS)
+    )
+    assert a2.allowed_modifications(DiffBase(MAIN, "0" * 40)) == expected
+    doc = " ".join((a2.unexpected_since.__doc__ or "").split())
+    assert "SEGMENT2_TEST_EDITS" in doc
+
+
+def seed(tmp_path: Path) -> Path:
+    """A repository holding every row of the registry and a test and a source file on no list."""
+    repo = init_repo(tmp_path / "repo")
+    for name in (*SEGMENT2_TEST_EDITS, *SEGMENT2_SRC_EDITS, UNLISTED_TEST, UNLISTED_SRC):
+        target = repo / name
+        assert target.resolve().is_relative_to(repo.resolve()), name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x = 1\n", encoding="utf-8")
+    commit_all(repo, "base")
+    tag_here(repo, TAG)
+    return repo
+
+
+def edit(repo: Path, *names: str) -> None:
+    for name in names:
+        (repo / name).write_text("x = 2\n", encoding="utf-8")
+
+
+def approved_tests() -> dict[str, str]:
+    return {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS, **SEGMENT2_TEST_EDITS}
+
+
+def blamed_by_ic_20(repo: Path) -> Blamed:
+    ic_20 = import_module(IC_20_MODULE)
+    return cast(Blamed, ic_20.unapproved_changes(ic_20.guarded_changes(repo, TAG), ic_20.ALLOWED))
+
+
+def blamed_by_a2(repo: Path) -> Blamed:
+    allowed = frozenset(SEGMENT2_SRC_EDITS)
+    found = unexpected_changes(repo, TAG, allowed, approved_tests())
+    return sorted((change.status, change.path) for change in found)
+
+
+@pytest.mark.git
+def test_both_guards_accept_every_row_modified_and_nothing_else_beside_them(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    edit(repo, *SEGMENT2_TEST_EDITS, *SEGMENT2_SRC_EDITS)
+    commit_all(repo, "the rows, modified")
+    assert blamed_by_ic_20(repo) == []
+    assert blamed_by_a2(repo) == []
+
+
+@pytest.mark.git
+def test_every_other_file_is_still_blamed_beside_the_rows(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    edit(repo, *SEGMENT2_TEST_EDITS, UNLISTED_TEST, UNLISTED_SRC)
+    commit_all(repo, "the rows and two files that nobody approved")
+    assert blamed_by_ic_20(repo) == [("M", UNLISTED_TEST)]
+    assert blamed_by_a2(repo) == [("M", UNLISTED_SRC), ("M", UNLISTED_TEST)]
+
+
+@pytest.mark.git
+@pytest.mark.parametrize("name", sorted(SEGMENT2_TEST_EDITS))
+def test_a_row_is_blamed_when_its_file_is_deleted_or_moved_away(tmp_path: Path, name: str) -> None:
+    repo = seed(tmp_path)
+    git(repo, "mv", name, name.replace(".py", "_moved.py"))
+    commit_all(repo, "move it")
+    assert blamed_by_ic_20(repo) == [("D", name)]
+    assert ("D", name) in blamed_by_a2(repo)
+
+
+@pytest.mark.git
+def test_a_row_is_blamed_without_the_registry(tmp_path: Path) -> None:
+    repo = seed(tmp_path)
+    first = sorted(SEGMENT2_TEST_EDITS)[0]
+    edit(repo, first)
+    commit_all(repo, "an edit")
+    ic_20 = import_module(IC_20_MODULE)
+    older = {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+    assert ic_20.unapproved_changes(ic_20.guarded_changes(repo, TAG), older) == [("M", first)]
+
+
+@pytest.mark.git
+def test_the_guards_as_the_checkout_reads_them_accept_a_row_and_blame_another_test(
+    tmp_path: Path,
+) -> None:
+    """`origin/main` at the seeded commit, the work on a branch: how the real guards read it."""
+    repo = seed(tmp_path)
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "switch", "-q", "-c", "work")
+    base = resolve_diff_base(repo).base
+    assert base is not None and base.is_main
+    ic_20, a2 = import_module(IC_20_MODULE), import_module(A2_MODULE)
+    edit(repo, *SEGMENT2_TEST_EDITS)
+    commit_all(repo, "the rows, modified")
+    assert a2.unexpected_since(repo, base) == ()
+    assert ic_20.unapproved_changes(ic_20.guarded_changes(repo, base.sha), ic_20.ALLOWED) == []
+    edit(repo, UNLISTED_TEST)
+    commit_all(repo, "and one that nobody approved")
+    assert [c.path for c in a2.unexpected_since(repo, base)] == [UNLISTED_TEST]
+    found = ic_20.unapproved_changes(ic_20.guarded_changes(repo, base.sha), ic_20.ALLOWED)
+    assert found == [("M", UNLISTED_TEST)]
+
+
+def test_the_tranche_commit_is_an_ancestor_of_this_checkout() -> None:
+    for tranche in TRANCHES:
+        assert succeeds(REPO_ROOT, "merge-base", "--is-ancestor", tranche.base, "HEAD"), (
+            tranche.name
+        )

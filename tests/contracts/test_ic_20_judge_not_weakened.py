@@ -101,6 +101,7 @@ from tests.contracts.owner_approved_edits import (
     NEVER_ALLOWED_PREFIXES,
     TEST_EDITS,
 )
+from tests.contracts.segment2_rows import SEGMENT2_TEST_EDITS
 from tests.support.paths import REPO_ROOT
 
 refuse_judge_file_changes(REPO_ROOT)  # at import (residual: a conftest.py that ignores this module)
@@ -122,9 +123,11 @@ GIT_TIMEOUT_S: Final = 30
 # with its reason: the premise edits the owner approved for wave B1 (decisions OD1 and OD7) and the
 # late rows of the owner's answer of 12 December 2026, a read-only mapping. It was empty until
 # then: the stubs the plan names are all under src/. The three tests that judge step J5 of the
-# hardening wave changes (19 December 2026) are the last rows (`HARDENING_TEST_EDITS`).
+# hardening wave changes (19 December 2026, `HARDENING_TEST_EDITS`) and the tranches of judge
+# step J7 (20 December 2026, `SEGMENT2_TEST_EDITS`, the registry `segment2_rows.py`) are the
+# last rows.
 ALLOWED: Final[Mapping[str, str]] = MappingProxyType(
-    {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+    {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS, **SEGMENT2_TEST_EDITS}
 )
 
 type Change = tuple[str, str]  # (status letter, path)
@@ -418,7 +421,7 @@ def test_no_test_and_no_workflow_was_deleted_or_modified(base: DiffBase) -> None
 
 
 def test_the_allow_list_is_exactly_the_edits_the_owner_approved() -> None:
-    assert ALLOWED == {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS}
+    assert ALLOWED == {**APPROVED_TEST_EDITS, **HARDENING_TEST_EDITS, **SEGMENT2_TEST_EDITS}
     assert isinstance(ALLOWED, MappingProxyType), (
         "read-only: the guard cannot be widened at run time"
     )
