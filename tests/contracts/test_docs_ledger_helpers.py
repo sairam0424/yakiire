@@ -238,7 +238,7 @@ def _bad(*groups: Group) -> str:
 def test_an_option_must_be_one_of_the_command_it_is_written_for() -> None:
     assert group_problems(opt("lint check", "--tier", "--record", "--no-record")) == []
     assert "--limit" in _bad(opt("lint check", "--limit"))
-    assert "--tier" in _bad(opt("scan skill", "--tier"))
+    assert "--tier" in _bad(opt("scan text", "--tier"))
 
 
 def test_an_option_with_a_value_takes_the_choices_of_the_command() -> None:

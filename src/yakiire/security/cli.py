@@ -2,11 +2,13 @@
 
 `yakiire scan hash` stays in cli.py. `register_scan_commands` attaches the commands of this
 package to the same group after it, in this order: `skill`, `plugin`, `text`, `rules`, `explain`.
-All of them are static and read-only: they never run or import what they read, use no network,
-call no model and write nothing (so there is no `--output`, `--record`, `--baseline`,
-`--skillspector` or `--tier`: redirect standard output to keep a report). Heavy modules (the
-scanner, the report, the regexes) are imported inside the command that needs them, so
-`import yakiire.cli` stays as cheap as it was.
+All of them are static: they never run or import what they read and call no model. `scan skill`
+alone takes the six options that reach beyond reading (`--output`, `--record`, `--home`,
+`--baseline`, `--tier` and `--skillspector`); the work behind them is done by the extension that
+the root command puts in `ctx.obj` (see `yakiire.security.extension`), so this module writes
+nothing and imports nothing of it at module level, and a command given none of the six never
+enters it. Heavy modules (the scanner, the report, the regexes) are imported inside the command
+that needs them, so `import yakiire.cli` stays as cheap as it was.
 
 Standard output holds the results and standard error every note and error. A path that cannot be
 scanned prints `error: ...`, the other paths are still scanned, and the exit code is 2; the codes
@@ -18,8 +20,10 @@ as `error: internal error (TypeName)`, with no traceback and none of its text, a
 
 import os
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Final
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Final
 
 import typer
 
@@ -29,8 +33,11 @@ from yakiire.core.exitcodes import ExitCode
 from yakiire.core.terminal import printable
 from yakiire.security.catalog import CATALOG, rule_by_id
 from yakiire.security.exit_policy import FailOn, PathOutcome, path_exit_code, text_exit_code
-from yakiire.security.models import Surface
+from yakiire.security.models import PluginScanResult, ScanResult, Surface
 from yakiire.security.names import NAME_MAX, shorten
+
+if TYPE_CHECKING:
+    from yakiire.security.extension import Kind, Prepared, ScanExtension, ScanExtras
 
 LINT_RULE_PREFIX = "SK-"
 DEFAULT_MAX_CHARS: Final = 1_048_576
@@ -47,10 +54,21 @@ EXIT_NOTE: Final = (
     "result reaches it; 3 when none does but some scan was incomplete; 2 for a usage error, a "
     "path that cannot be scanned or an internal error (2 wins over 1, and 1 over 3)."
 )
+FOLDER_NOTE: Final = (
+    "That holds unless you pass an option that does more: --skillspector starts the optional "
+    "scanner SkillSpector, which may send hashes to OSV, and --output and --record write."
+)
+FOLDER_EXIT_NOTE: Final = (
+    "The status is also 3 when a baseline is stale or has no verified approval, or when a "
+    "requested SkillSpector run failed; it is also 2 when an option is refused: --home or "
+    "--baseline without what it needs, --skillspector while it is off in the home config, an "
+    "unsafe home, a baseline that cannot be read, or an --output that cannot be written."
+)
 SKILL_HELP: Final = (
     "Scan skill folders for hidden text, injected instructions, remote execution and "
-    f"credential reads.\n\n{STATIC_NOTE}\n\nOne report for each distinct folder, in the order "
-    f"given: text, or with --json one line of JSON each.\n\n{EXIT_NOTE}"
+    f"credential reads.\n\n{STATIC_NOTE} {FOLDER_NOTE}\n\nOne report for each distinct folder, "
+    f"in the order given: text, or with --json one line of JSON each.\n\n{EXIT_NOTE} "
+    f"{FOLDER_EXIT_NOTE}"
 )
 PLUGIN_HELP: Final = (
     "Scan plugin folders: the whole tree as a plugin, and each skills/NAME folder as a skill."
@@ -78,6 +96,44 @@ FailOnOption = Annotated[
         "--fail-on",
         help="The lowest recommendation that makes the exit status 1: caution, or do-not-install.",
     ),
+]
+
+
+class TierChoice(StrEnum):
+    """The trust tiers `--tier` accepts: the values of `baseline.TIERS`, in the same order."""
+
+    ALWAYS_ON = "always-on"
+    CORE = "core"
+    DOMAIN = "domain"
+    EXTERNAL = "external"
+
+
+OutputOption = Annotated[
+    str | None,
+    typer.Option("--output", help="Write the report to this file instead of standard output."),
+]
+RecordOption = Annotated[bool, typer.Option("--record", help="Store this run in the yakiire home.")]
+HomeOption = Annotated[
+    str | None,
+    typer.Option(
+        "--home",
+        help="The yakiire home folder that --record, --baseline and --skillspector use.",
+    ),
+]
+BaselineOption = Annotated[
+    str | None,
+    typer.Option(
+        "--baseline",
+        help="A baseline file; it needs --tier and counts only with a verified approval.",
+    ),
+]
+TierOption = Annotated[
+    TierChoice | None,
+    typer.Option("--tier", help="The trust tier of what is scanned: a baseline counts for some."),
+]
+SkillspectorOption = Annotated[
+    bool,
+    typer.Option("--skillspector", help="Also run SkillSpector, if the home config turns it on."),
 ]
 
 
@@ -121,17 +177,46 @@ def register_scan_commands(scan_app: typer.Typer) -> None:
 
 # --- scan skill and scan plugin -------------------------------------------------------------------
 
-type Printed = tuple[str, PathOutcome]
-type PathScan = Callable[[str, bool], Printed]
+type Scanned = tuple[str, PathOutcome, tuple[ScanResult, ...]]
+type PathScan = Callable[[str, bool, "_Session | None"], Scanned]
+
+HOME_NEEDS_NOTE: Final = "error: --home needs --record, --baseline or --skillspector"
+BASELINE_NEEDS_TIER_NOTE: Final = "error: baseline_needs_tier: --baseline needs --tier"
+
+
+@dataclass(frozen=True, slots=True)
+class _Session:
+    """What a scan that asked for the extension carries from `prepare` to `finish`."""
+
+    extension: "ScanExtension"
+    extras: "ScanExtras"
+    prepared: "Prepared"
+    kind: "Kind"
 
 
 def skill_command(
+    ctx: typer.Context,
     paths: PathsArgument,
     fmt: FormatOption = None,
     as_json: JsonOption = False,
     fail_on: FailOnOption = FailOn.DO_NOT_INSTALL,
+    output: OutputOption = None,
+    record: RecordOption = False,
+    home: HomeOption = None,
+    baseline: BaselineOption = None,
+    tier: TierOption = None,
+    skillspector: SkillspectorOption = False,
 ) -> None:
-    _scan_paths(paths, resolve_format(fmt, as_json), fail_on, _scan_skill_path)
+    extras = _extras(output, record, home, baseline, tier, skillspector)
+    _scan_paths(
+        paths,
+        resolve_format(fmt, as_json),
+        fail_on,
+        _scan_skill_path,
+        kind="skill",
+        extras=extras,
+        obj=ctx.obj,
+    )
 
 
 def plugin_command(
@@ -140,48 +225,200 @@ def plugin_command(
     as_json: JsonOption = False,
     fail_on: FailOnOption = FailOn.DO_NOT_INSTALL,
 ) -> None:
-    _scan_paths(paths, resolve_format(fmt, as_json), fail_on, _scan_plugin_path)
+    _scan_paths(paths, resolve_format(fmt, as_json), fail_on, _scan_plugin_path, kind="plugin")
 
 
-def _scan_skill_path(path: str, as_json: bool) -> Printed:
+def _extras(
+    output: str | None,
+    record: bool,
+    home: str | None,
+    baseline: str | None,
+    tier: TierChoice | None,
+    skillspector: bool,
+) -> "ScanExtras | None":
+    """The options the extension serves, or None when none was given (it is then never entered)."""
+    if (
+        output is None
+        and not record
+        and home is None
+        and baseline is None
+        and tier is None
+        and not skillspector
+    ):
+        return None
+    from yakiire.security.extension import ScanExtras
+
+    return ScanExtras(
+        output=None if output is None else Path(output),
+        record=record,
+        baseline=None if baseline is None else Path(baseline),
+        tier=None if tier is None else tier.value,
+        skillspector=skillspector,
+        home=None if home is None else Path(home),
+    )
+
+
+def _usage_checks(extras: "ScanExtras | None") -> None:
+    """Refuse a combination of options that cannot mean anything, before any scan and before the
+    extension is looked up: `--home` with nothing that reads or writes there, and `--baseline`
+    without the tier it is read for."""
+    if extras is None:
+        return
+    reads_home = extras.record or extras.baseline is not None or extras.skillspector
+    if extras.home is not None and not reads_home:
+        message = HOME_NEEDS_NOTE
+    elif extras.baseline is not None and extras.tier is None:
+        message = BASELINE_NEEDS_TIER_NOTE
+    else:
+        return
+    typer.echo(message, err=True)
+    raise typer.Exit(int(ExitCode.USAGE))
+
+
+def _open_session(kind: "Kind", extras: "ScanExtras", obj: object) -> _Session:
+    """Find the extension in `obj`, let it prepare, and say its notes on standard error."""
+    from yakiire.security.extension import extension_from
+    from yakiire.security.models import RULESET_VERSION
+
+    try:
+        extension = extension_from(obj)
+        prepared = extension.prepare(extras, ruleset_version=RULESET_VERSION)
+    except Exception as error:  # reported by `_error_line`, never swallowed
+        typer.echo(_error_line(error), err=True)
+        raise typer.Exit(int(ExitCode.USAGE)) from error
+    for note in prepared.notes:
+        typer.echo(note, err=True)
+    return _Session(extension, extras, prepared, kind)
+
+
+def _close_session(
+    session: _Session,
+    results: Sequence[ScanResult],
+    folders: Sequence[Path],
+    rendered: str,
+    code: ExitCode,
+) -> ExitCode:
+    """Let the extension finish (write, record, lift the code) and say its notes."""
+    try:
+        finished = session.extension.finish(
+            session.extras,
+            session.prepared,
+            results,
+            folders=folders,
+            rendered=rendered,
+            exit_code=int(code),
+            target_kind=session.kind,
+        )
+    except Exception as error:  # reported by `_error_line`, never swallowed
+        typer.echo(_error_line(error), err=True)
+        return ExitCode.USAGE
+    for note in finished.notes:
+        typer.echo(note, err=True)
+    return ExitCode(finished.exit_code)
+
+
+def _scan_skill_path(path: str, as_json: bool, session: _Session | None = None) -> Scanned:
     from yakiire.security.report import render_text, report_json
     from yakiire.security.scanner import scan_skill
 
-    result = scan_skill(path)
+    result = scan_skill(path) if session is None else _scan_skill_in(path, session)
     shown = report_json(result) if as_json else render_text(result)
-    return shown, PathOutcome(result.risk.recommendation, result.completeness.is_complete)
+    outcome = PathOutcome(result.risk.recommendation, result.completeness.is_complete)
+    return shown, outcome, (result,)
 
 
-def _scan_plugin_path(path: str, as_json: bool) -> Printed:
+def _scan_skill_in(path: str, session: _Session) -> ScanResult:
+    """Scan with the tier and baseline the extension prepared, then add the outside verdict."""
+    from yakiire.security.external import with_external
+    from yakiire.security.models import ScanOptions
+    from yakiire.security.scanner import scan_skill
+
+    prepared = session.prepared
+    result = scan_skill(path, ScanOptions(tier=prepared.tier, baseline=prepared.baseline))
+    if prepared.external is None:
+        return result
+    return with_external(result, prepared.external(Path(path)))
+
+
+def _scan_plugin_path(path: str, as_json: bool, session: _Session | None = None) -> Scanned:
     from yakiire.security.report import plugin_json, render_plugin_text
     from yakiire.security.scanner import scan_plugin
 
-    result = scan_plugin(path)
+    result = scan_plugin(path) if session is None else _scan_plugin_in(path, session)
     shown = plugin_json(result) if as_json else render_plugin_text(result)
-    return shown, PathOutcome(result.recommendation, result.is_complete)
+    outcome = PathOutcome(result.recommendation, result.is_complete)
+    return shown, outcome, (result.plugin, *result.skills)
+
+
+def _scan_plugin_in(path: str, session: _Session) -> PluginScanResult:
+    """Scan the plugin with the prepared tier and baseline; the outside scanner runs once, on
+    the plugin root, and its verdict goes to the whole-tree result only."""
+    from yakiire.security.external import with_external_plugin
+    from yakiire.security.models import ScanOptions
+    from yakiire.security.scanner import scan_plugin
+
+    prepared = session.prepared
+    result = scan_plugin(path, ScanOptions(tier=prepared.tier, baseline=prepared.baseline))
+    if prepared.external is None:
+        return result
+    return with_external_plugin(result, prepared.external(Path(path)))
 
 
 def _scan_paths(
-    paths: Sequence[str], chosen: OutputFormat, fail_on: FailOn, scan_one: PathScan
+    paths: Sequence[str],
+    chosen: OutputFormat,
+    fail_on: FailOn,
+    scan_one: PathScan,
+    *,
+    kind: "Kind" = "skill",
+    extras: "ScanExtras | None" = None,
+    obj: object = None,
 ) -> None:
-    """Scan each distinct path, print each result as it is done, then end with the exit code."""
+    """Scan each distinct path, print each result as it is done, then end with the exit code.
+
+    With none of the extension's options (`extras` None or nothing requested) the extension is
+    never entered and `obj` is never read. With some, the extension prepares first, and finishes
+    after the last path; with `--output` the reports are held back and handed to it instead of
+    being printed.
+    """
     as_json = chosen is OutputFormat.JSON
     outcomes: list[PathOutcome] = []
+    kept: list[ScanResult] = []
+    folders: list[Path] = []
     had_error = "" in paths
     if had_error:
         typer.echo(EMPTY_PATH_NOTE, err=True)
+    _usage_checks(extras)
+    session = None
+    if extras is not None and extras.requested():
+        session = _open_session(kind, extras, obj)
+    held: list[str] | None = [] if session is not None and session.extras.output else None
     for path in _distinct([each for each in paths if each]):
         try:
-            shown, outcome = scan_one(path, as_json)
+            shown, outcome, results = scan_one(path, as_json, session)
         except Exception as error:  # reported by `_error_line`, never swallowed
             typer.echo(_error_line(error), err=True)
             had_error = True
             continue
         if outcomes and not as_json:
-            typer.echo("")
-        typer.echo(shown)
+            _put("", held)
+        _put(shown, held)
         outcomes.append(outcome)
-    _finish(path_exit_code(outcomes, fail_on=fail_on, had_error=had_error))
+        kept.extend(results)
+        folders.append(Path(os.path.realpath(path)))
+    code = path_exit_code(outcomes, fail_on=fail_on, had_error=had_error)
+    partial = code is ExitCode.PARTIAL
+    if session is not None:
+        code = _close_session(session, kept, folders, "".join(held or ()), code)
+    _finish(code, partial_reason=partial)
+
+
+def _put(text: str, held: list[str] | None) -> None:
+    """Print `text` as a line, or keep it as one when the report goes to a file."""
+    if held is None:
+        typer.echo(text)
+    else:
+        held.append(f"{text}\n")
 
 
 def _distinct(paths: Sequence[str]) -> list[str]:
@@ -206,9 +443,15 @@ def _error_line(error: Exception) -> str:
     return f"error: internal error ({type(error).__name__})"
 
 
-def _finish(code: ExitCode) -> None:
-    """End the command: say why for a partial scan, and exit unless all is well."""
-    if code is ExitCode.PARTIAL:
+def _finish(code: ExitCode, *, partial_reason: bool | None = None) -> None:
+    """End the command: say why for a partial scan, and exit unless all is well.
+
+    `partial_reason` says whether the paths were partly read; by default it is whether `code` is
+    the partial code. A code lifted by the extension alone (a stale baseline) is partial without
+    a partly read path, and then the reason line is not printed.
+    """
+    reason = code is ExitCode.PARTIAL if partial_reason is None else partial_reason
+    if reason:
         typer.echo(PARTIAL_NOTE, err=True)
     if code is not ExitCode.OK:
         raise typer.Exit(int(code))

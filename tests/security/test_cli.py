@@ -152,11 +152,11 @@ def test_the_help_of_a_folder_command_lists_its_options_and_its_exit_codes(comma
     shown = flat(run(command, "--help").output)
     for expected in ("--fail-on", "caution", "do-not-install", "--format", "--json", "Exit status"):
         assert expected in shown, expected
-    for absent in OPTIONS_IT_HAS_NOT:
-        assert absent not in shown, absent
+    for option in OPTIONS_IT_HAS_NOT:
+        assert (option in shown) is (command == "skill"), option
 
 
-@pytest.mark.parametrize("command", ["skill", "plugin", "text"])
+@pytest.mark.parametrize("command", ["plugin", "text"])
 @pytest.mark.parametrize("option", OPTIONS_IT_HAS_NOT)
 def test_a_scan_command_has_no_writing_policy_or_baseline_option(command: str, option: str) -> None:
     result = run(command, option, "x")
