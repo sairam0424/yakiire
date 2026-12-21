@@ -1,8 +1,8 @@
 """The rollup of the S05 telemetry pipeline (M2): identity, install drain, measure refresh.
 
 This module is built in parts. This part holds the third reader of the install identity file
-(decision D16); the later parts add the install drain, the alias merge, the skill version sync, the
-measure refresh and the `rollup` entry point.
+(decision D16) and the install drain (`drain_installs`); the later parts add the alias merge, the
+skill version sync, the measure refresh and the `rollup` entry point.
 
 The commands of this wave stay UNREGISTERED: nothing in `yakiire.cli` or `yakiire.telemetry.hook`
 imports this module, and no console command calls it yet (the wiring is a later docs-queue wave and
@@ -30,20 +30,63 @@ The identity file. `hook.py` and `cli.py` each keep a private reader of
 one. It differs from the hook reader on one point on purpose: it never follows a symbolic link (the
 hook follows one so that a dotfile manager can link the file into place; the rollup is a reader of
 the owner's own store and takes no such guess). Standard library and M1 types only.
+
+The install drain (spec T8). `drain_installs` moves the install events that `yakiire.install`
+wrote into `ins_event` (the registry of the install layer) into `tel_install_event`, the table the
+adoption measures read. It does nothing, and touches nothing, unless this install has an enabled
+identity and a pseudonym key. Otherwise it runs ONE `inv_write.transaction` over the rows whose
+`delivered_at` is NULL, in the time order of the events (a time is compared as a time, not as text,
+and a tie is broken by the id of the `ins_event` row, which is a content key of the row):
+
+* `item_installed` and `item_removed` rows that name a skill become one `InstallEvent` each,
+  written by `store_feeds.insert_install_event` with the pseudonym of the user, never the raw
+  reference (`ins_event` itself holds no user). The action is `remove` for `item_removed`, else
+  `update` when an install or an update of the same (user key, agent, skill key) is already stored
+  (rows written earlier in the same run count; so does a reinstall after a remove, the spec rule
+  read literally), else `install`. A missing agent is stored as `unknown`.
+* every other row (`item_drifted`, `sync_completed`, `mcp_call`, a row of a whole plugin with no
+  skill) creates nothing and is only marked delivered.
+* every handled row gets `delivered_at` (the given time, in the millisecond form) in the same
+  transaction, after its insert; a duplicate event key counts as delivered, a failure rolls the
+  whole run back, and a rerun finds nothing to do.
+* a row whose time does not parse stays undelivered and is counted in `skipped_invalid`; it is
+  tried again by every later run and nothing in an error message or a result carries its value.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from yakiire.telemetry import fileio
+from yakiire.core.ids import new_ulid
+from yakiire.telemetry import fileio, store_feeds
+from yakiire.telemetry.inv_write import transaction
+from yakiire.telemetry.invocations import norm_ts
+from yakiire.telemetry.pipeline_types import InstallAction, InstallEvent
+from yakiire.telemetry.pseudonym import pseudonymize
 
 IDENTITY_FILE_NAME: Final[str] = "identity.json"
 #: The same cap as the hook emitter and the CLI: a real identity file is a few hundred bytes.
 MAX_IDENTITY_BYTES: Final[int] = 64 * 1024
+#: The agent stored for an `ins_event` row that names none (`tel_install_event.agent` is NOT NULL).
+UNKNOWN_AGENT: Final[str] = "unknown"
+
+_INSTALLED_KIND: Final[str] = "item_installed"
+_REMOVED_KIND: Final[str] = "item_removed"
+_UNDELIVERED_SQL: Final[str] = (
+    "SELECT id, ts, kind, agent, skill, version, source_sha256 FROM ins_event"
+    " WHERE delivered_at IS NULL"
+)
+_ALREADY_INSTALLED_SQL: Final[str] = (
+    "SELECT 1 FROM tel_install_event WHERE user_key = ? AND agent = ? AND skill_key = ?"
+    " AND action IN ('install', 'update') LIMIT 1"
+)
+_MARK_DELIVERED_SQL: Final[str] = (
+    "UPDATE ins_event SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,3 +128,106 @@ def read_install_identity(telemetry_dir: Path) -> InstallIdentity | None:
         return None
     team = loaded.get("team")
     return InstallIdentity(user_ref=user_ref, team=team if isinstance(team, str) and team else None)
+
+
+@dataclass(frozen=True, slots=True)
+class DrainInstalls:
+    """What one `drain_installs` run did.
+
+    `handled` rows were marked delivered, `created` of them became a new `tel_install_event` row,
+    and `skipped_invalid` rows were left undelivered because their time does not parse.
+    """
+
+    handled: int
+    created: int
+    skipped_invalid: int
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingEvent:
+    """One undelivered `ins_event` row with its time already in the millisecond form."""
+
+    event_id: str
+    ts: str
+    kind: str
+    agent: str | None
+    skill: str | None
+    version: str | None
+    sha256: str | None
+
+
+def _pending_events(conn: sqlite3.Connection) -> tuple[list[_PendingEvent], int]:
+    """The undelivered rows in time order, and how many were left out for a time that is bad."""
+    pending: list[_PendingEvent] = []
+    skipped_invalid = 0
+    for row in conn.execute(_UNDELIVERED_SQL).fetchall():
+        try:
+            ts = norm_ts(str(row[1]))
+        except ValueError:
+            skipped_invalid += 1
+            continue
+        pending.append(_PendingEvent(str(row[0]), ts, str(row[2]), row[3], row[4], row[5], row[6]))
+    pending.sort(key=lambda event: (event.ts, event.event_id))
+    return pending, skipped_invalid
+
+
+def _action_for(
+    conn: sqlite3.Connection, event: _PendingEvent, agent: str, skill: str, user_key: str
+) -> InstallAction:
+    """`remove`, else `update` when an install or update is stored for this triple, else `install`.
+
+    Reads the table at the time of the call, so a row written earlier in the same run counts.
+    """
+    if event.kind == _REMOVED_KIND:
+        return "remove"
+    known = conn.execute(_ALREADY_INSTALLED_SQL, (user_key, agent, skill)).fetchone()
+    return "update" if known is not None else "install"
+
+
+def _record_install(
+    conn: sqlite3.Connection, event: _PendingEvent, identity: InstallIdentity, user_key: str
+) -> bool:
+    """Write the install event of a row that names a skill; True when a new row was written."""
+    if event.skill is None or event.kind not in (_INSTALLED_KIND, _REMOVED_KIND):
+        return False
+    agent = UNKNOWN_AGENT if event.agent is None else event.agent
+    install = InstallEvent(
+        event_key=event.event_id,
+        ts=event.ts,
+        user_ref=identity.user_ref,
+        team_key=identity.team,
+        agent=agent,
+        skill_key=event.skill,
+        action=_action_for(conn, event, agent, event.skill, user_key),
+        version=event.version,
+        sha256=event.sha256,
+    )
+    return store_feeds.insert_install_event(conn, install, new_ulid(), user_key)
+
+
+def drain_installs(
+    conn: sqlite3.Connection,
+    *,
+    identity: InstallIdentity | None,
+    pseudonym_key: bytes | None,
+    now: str,
+) -> DrainInstalls:
+    """Move the undelivered `ins_event` rows into `tel_install_event` (see the module text).
+
+    Without an identity or a key the result is all zeros and nothing is read or written. A `now`
+    or a key that cannot be used is a `ValueError` before any statement, and so is a connection
+    that already has a transaction. A busy database is `StoreBusy`; any other failure rolls the
+    whole run back (no row is marked delivered) and is raised unchanged.
+    """
+    if identity is None or pseudonym_key is None:
+        return DrainInstalls(handled=0, created=0, skipped_invalid=0)
+    delivered_at = norm_ts(now)
+    user_key = pseudonymize(identity.user_ref, pseudonym_key)
+    with transaction(conn):
+        pending, skipped_invalid = _pending_events(conn)
+        created = 0
+        for event in pending:
+            if _record_install(conn, event, identity, user_key):
+                created += 1
+            conn.execute(_MARK_DELIVERED_SQL, (delivered_at, event.event_id))
+    return DrainInstalls(handled=len(pending), created=created, skipped_invalid=skipped_invalid)
