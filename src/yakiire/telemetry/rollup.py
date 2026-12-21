@@ -2,8 +2,8 @@
 
 This module is built in parts. This part holds the third reader of the install identity file
 (decision D16), the install drain (`drain_installs`), the alias merge (`merge_aliases`) and the
-skill version sync (`sync_skill_versions`); the later parts add the measure refresh and the
-`rollup` entry point.
+skill version sync (`sync_skill_versions`) and the measure refresh (`refresh_measures`); the
+later part adds the `rollup` entry point.
 
 The commands of this wave stay UNREGISTERED: nothing in `yakiire.cli` or `yakiire.telemetry.hook`
 imports this module, and no console command calls it yet (the wiring is a later docs-queue wave and
@@ -86,13 +86,29 @@ skill key, version); a (skill key, version) that is already stored is left alone
 inserts nothing, and the result is the number of rows inserted. A connection that is already in
 a transaction is a `ValueError`, a busy database is `StoreBusy`, any other failure rolls the
 whole run back and is raised unchanged.
+
+The measure refresh. `refresh_measures` recomputes the stored measure windows and the daily rows
+that a rollup run changed, in ONE `inv_write.transaction`. The window end is the date of `now`
+(today, UTC) and the windows are 28 and 7 days long. A skill is refreshed when it has a counted row
+(not an evaluation row, not a redacted name) in the 28 days, OR already has a stored window of any
+end, length, agent or team: a skill whose invocations have all left the window then gets zero
+valued rows instead of keeping the stale ones. For every such skill the agents are `*`, every agent
+seen for it in the 28 days and every agent of its stored team `*` windows, so a stale agent row is
+overwritten with zeros too. A row with an empty skill key is skipped, so one bad row cannot stop
+the refresh. Only the team `*` windows are stored (decision D11): a team window is computed live
+later. Windows of an earlier end stay as they are (the window end is part of the row key, so they
+are history), and the newest end wins in `measures.get_measures`. The daily rows are rebuilt for
+the touched days only. A second call with the same arguments changes nothing; with a later `now` on
+the same day it changes `built_at` only. A bad `now` or touched day is a `ValueError` and nothing
+stays written; a connection that is already in a transaction is a `ValueError`, a busy database is
+`StoreBusy`, any other failure rolls the whole refresh back and is raised unchanged.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -101,6 +117,14 @@ from yakiire.core.ids import new_ulid
 from yakiire.telemetry import fileio, store_feeds
 from yakiire.telemetry.inv_write import transaction
 from yakiire.telemetry.invocations import norm_ts
+from yakiire.telemetry.measures import (
+    ANY,
+    RETENTION_WINDOW,
+    compute_measures,
+    make_window,
+    rebuild_daily,
+    store_measures,
+)
 from yakiire.telemetry.pipeline_types import InstallAction, InstallEvent, SkillVersion
 from yakiire.telemetry.pseudonym import pseudonymize
 
@@ -402,3 +426,65 @@ def sync_skill_versions(conn: sqlite3.Connection) -> int:
             for version in _released_skill_versions(conn)
             if store_feeds.insert_skill_version(conn, version, new_ulid())
         )
+
+
+#: The window lengths in days that the refresh stores: the default 28 and the short 7.
+WINDOW_LENGTHS: Final[tuple[int, ...]] = (RETENTION_WINDOW, 7)
+
+_REFRESH_SKILLS_SQL: Final[str] = (
+    "SELECT skill_key FROM tel_invocation WHERE day >= :start AND day <= :end"
+    " AND is_eval = 0 AND name_redacted = 0 AND skill_key <> ''"
+    " UNION SELECT skill_key FROM tel_measure_window WHERE skill_key <> '' ORDER BY 1"
+)
+_REFRESH_AGENTS_SQL: Final[str] = (
+    "SELECT agent FROM tel_invocation WHERE skill_key = :skill AND day >= :start AND day <= :end"
+    " AND is_eval = 0 AND name_redacted = 0"
+    " UNION SELECT agent FROM tel_measure_window WHERE skill_key = :skill AND team = :any"
+    " ORDER BY 1"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshSummary:
+    """What `refresh_measures` stored: window rows upserted and daily rows written."""
+
+    windows: int
+    daily: int
+
+
+def _refresh_agents(
+    conn: sqlite3.Connection, skill_key: str, start_day: str, end_day: str
+) -> list[str]:
+    """`*` plus the agents seen for the skill in the window plus the agents it already stores."""
+    rows = conn.execute(
+        _REFRESH_AGENTS_SQL,
+        {"skill": skill_key, "start": start_day, "end": end_day, "any": ANY},
+    ).fetchall()
+    return sorted({ANY, *(str(row[0]) for row in rows)})
+
+
+def refresh_measures(
+    conn: sqlite3.Connection, *, touched_days: Collection[str], now: str
+) -> RefreshSummary:
+    """Recompute the stored windows and the touched daily rows (see the module text).
+
+    `touched_days` are the `YYYY-MM-DD` days whose invocations changed; `now` is `...Z` text and
+    gives the window end (its date) and `built_at`. Runs ONE transaction.
+    """
+    stamp = norm_ts(now)
+    window_end = stamp[:10]
+    start_day = make_window(window_end, RETENTION_WINDOW).start_day
+    windows = 0
+    with transaction(conn):
+        params = {"start": start_day, "end": window_end}
+        skills = [str(row[0]) for row in conn.execute(_REFRESH_SKILLS_SQL, params).fetchall()]
+        for skill_key in skills:
+            for agent in _refresh_agents(conn, skill_key, start_day, window_end):
+                for window_days in WINDOW_LENGTHS:
+                    measures = compute_measures(
+                        conn, skill_key, window_end, window_days, agent=agent, team=ANY
+                    )
+                    store_measures(conn, measures, now=stamp)
+                    windows += 1
+        daily = rebuild_daily(conn, touched_days)
+    return RefreshSummary(windows=windows, daily=daily)
