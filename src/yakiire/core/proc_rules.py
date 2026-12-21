@@ -55,7 +55,7 @@ JSON_SWITCH: Final = "--json"
 MAX_NAME_CHARS: Final = 100
 
 _NAME: Final = rf"[A-Za-z0-9_][A-Za-z0-9._-]{{0,{MAX_NAME_CHARS - 1}}}"
-NAME_RE: Final = re.compile(_NAME)
+PLUGIN_NAME_PATTERN: Final = re.compile(_NAME)
 KEY_RE: Final = re.compile(f"{_NAME}@{_NAME}")
 
 _MISSING: Final = "is missing"
@@ -147,7 +147,7 @@ def _operand_ok(kind: str, value: str) -> bool:
     if kind == OPERAND_KEY:
         return KEY_RE.fullmatch(value) is not None
     if kind == OPERAND_NAME:
-        return NAME_RE.fullmatch(value) is not None
+        return PLUGIN_NAME_PATTERN.fullmatch(value) is not None
     return "\0" not in value and os.path.isabs(value)
 
 
