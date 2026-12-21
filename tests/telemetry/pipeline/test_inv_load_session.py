@@ -1,0 +1,529 @@
+"""S05 pipeline M2, unit U02: the session loader `load_session` and the row types it fills.
+
+Every expected value is typed by hand from the spec, never computed by the code under test. Rows are
+written with plain SQL (a local helper per table) so the loader is read against exactly the data a
+test states; rows are inserted in many orders (forward, reversed and six seeded shuffles) to show
+that ingest order cannot change a result. No guard module is imported and nothing is mocked.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import random
+import sqlite3
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+import pytest
+
+from tests.telemetry.pipeline.inv_load_helpers import T0, T500, _assign, _overwrite
+from tests.telemetry.pipeline.store_support import add_batch, memory_db
+from yakiire.telemetry.invocations import (
+    EventRow,
+    Invocation,
+    RequestRow,
+    SessionRows,
+    load_session,
+)
+
+T1000 = "2026-11-26T10:00:01.000Z"
+ORDER_NAMES = ("forward", "reversed", "seed1", "seed2", "seed3", "seed4", "seed5", "seed6")
+
+
+@pytest.fixture
+def db() -> Iterator[sqlite3.Connection]:
+    conn = memory_db()
+    add_batch(conn)
+    conn.commit()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _add_session(
+    conn: sqlite3.Connection,
+    session_id: str = "S1",
+    *,
+    user_key: str | None = "u_1",
+    team_key: str | None = None,
+    agent: str = "claude-code",
+    is_eval: int = 0,
+    has_hook: int = 0,
+    has_otel: int = 1,
+) -> None:
+    conn.execute(
+        "INSERT INTO tel_session (id, session_id, user_key, team_key, agent, started_at,"
+        " last_event_at, is_eval, has_hook, has_otel) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"ses-{session_id}",
+            session_id,
+            user_key,
+            team_key,
+            agent,
+            T0,
+            T0,
+            is_eval,
+            has_hook,
+            has_otel,
+        ),
+    )
+    conn.commit()
+
+
+def _add_event(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    ts: str = T0,
+    seq: int | None = None,
+    session: str = "S1",
+    attrs_json: str | None = "{}",
+    **columns: str | None,
+) -> None:
+    """One `tel_event` row; `columns` may set source, agent, event_name, prompt_id and the ids."""
+    values: dict[str, Any] = {
+        "source": "otel",
+        "agent": "claude-code",
+        "event_name": "skill_activated",
+        "prompt_id": None,
+        "agent_id": None,
+        "parent_agent_id": None,
+        "tool_use_id": None,
+        "request_id": None,
+        "skill_key": None,
+    }
+    values.update(columns)
+    conn.execute(
+        "INSERT INTO tel_event (id, dedupe_key, ts, received_at, batch_id, source, agent,"
+        " event_name, session_id, prompt_id, agent_id, parent_agent_id, tool_use_id, request_id,"
+        " skill_key, seq, attrs_json)"
+        " VALUES (?, ?, ?, ?, 'b1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"ev-{key}",
+            key,
+            ts,
+            ts,
+            values["source"],
+            values["agent"],
+            values["event_name"],
+            session,
+            values["prompt_id"],
+            values["agent_id"],
+            values["parent_agent_id"],
+            values["tool_use_id"],
+            values["request_id"],
+            values["skill_key"],
+            seq,
+            attrs_json,
+        ),
+    )
+    conn.commit()
+
+
+def _add_request(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    ts: str = T0,
+    seq: int | None = None,
+    session: str = "S1",
+    **columns: Any,
+) -> None:
+    """One `tel_api_request` row; `columns` may set the ids, model, cost, tokens and tags."""
+    values: dict[str, Any] = {
+        "prompt_id": None,
+        "agent_id": None,
+        "parent_agent_id": None,
+        "model": None,
+        "cost_usd_micros": None,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+        "tag_skill": None,
+        "tag_plugin": None,
+    }
+    values.update(columns)
+    conn.execute(
+        "INSERT INTO tel_api_request (id, request_key, ts, batch_id, session_id, prompt_id,"
+        " agent_id, parent_agent_id, model, cost_usd_micros, input_tokens, output_tokens,"
+        " cache_read_tokens, cache_creation_tokens, tag_skill, tag_plugin, seq)"
+        " VALUES (?, ?, ?, 'b1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            f"api-{key}",
+            key,
+            ts,
+            session,
+            values["prompt_id"],
+            values["agent_id"],
+            values["parent_agent_id"],
+            values["model"],
+            values["cost_usd_micros"],
+            values["input_tokens"],
+            values["output_tokens"],
+            values["cache_read_tokens"],
+            values["cache_creation_tokens"],
+            values["tag_skill"],
+            values["tag_plugin"],
+            seq,
+        ),
+    )
+    conn.commit()
+
+
+def _insertion_order(name: str, size: int) -> list[int]:
+    """The index order a test inserts its rows in: forward, reversed or a seeded shuffle."""
+    order = list(range(size))
+    if name == "reversed":
+        order.reverse()
+    elif name.startswith("seed"):
+        random.Random(int(name.removeprefix("seed"))).shuffle(order)
+    return order
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")]
+
+
+def _loaded(conn: sqlite3.Connection, session_id: str = "S1") -> SessionRows:
+    session = load_session(conn, session_id)
+    assert session is not None
+    return session
+
+
+# -- load_session: absent and empty --------------------------------------------------------------
+
+
+def test_load_session_of_an_unknown_session_is_none(db: sqlite3.Connection) -> None:
+    _add_session(db, "S1")
+    _add_event(db, "k1", session="S9")  # events without a tel_session row do not make a session
+    assert load_session(db, "S9") is None
+    assert load_session(db, "nope") is None
+
+
+@pytest.mark.parametrize("session_id", ["", None])
+def test_load_session_refuses_an_empty_session_id(db: sqlite3.Connection, session_id: Any) -> None:
+    with pytest.raises(ValueError, match="session_id"):
+        load_session(db, session_id)
+
+
+def test_a_session_without_rows_loads_with_empty_tuples(db: sqlite3.Connection) -> None:
+    _add_session(db, "S1", user_key=None, team_key="t_1", agent="codex", is_eval=1, has_otel=0)
+    assert load_session(db, "S1") == SessionRows(
+        session_id="S1",
+        user_key=None,
+        team_key="t_1",
+        agent="codex",
+        is_eval=True,
+        has_hook=False,
+        has_otel=False,
+        events=(),
+        requests=(),
+    )
+
+
+def test_session_flags_become_booleans(db: sqlite3.Connection) -> None:
+    _add_session(db, "S1", is_eval=0, has_hook=1, has_otel=1)
+    session = _loaded(db)
+    assert (session.is_eval, session.has_hook, session.has_otel) == (False, True, True)
+
+
+# -- load_session: field mapping -----------------------------------------------------------------
+
+
+def test_every_event_column_is_carried_over(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(
+        db,
+        "t:skill.loaded:tu-1",
+        ts=T500,
+        seq=4,
+        source="hook",
+        agent="claude-code",
+        event_name="skill.loaded",
+        prompt_id="P1",
+        agent_id="A1",
+        parent_agent_id="A0",
+        tool_use_id="tu-1",
+        request_id="rq-1",
+        skill_key="plug:review",
+        attrs_json='{"skill_version": "1.2.0", "n": 3, "ratio": 0.5, "ok": true}',
+    )
+    assert _loaded(db).events == (
+        EventRow(
+            dedupe_key="t:skill.loaded:tu-1",
+            ts=T500,
+            source="hook",
+            agent="claude-code",
+            event_name="skill.loaded",
+            session_id="S1",
+            prompt_id="P1",
+            agent_id="A1",
+            parent_agent_id="A0",
+            tool_use_id="tu-1",
+            request_id="rq-1",
+            skill_key="plug:review",
+            seq=4,
+            attrs={"skill_version": "1.2.0", "n": 3, "ratio": 0.5, "ok": True},
+        ),
+    )
+
+
+def test_every_request_column_is_carried_over(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_request(
+        db,
+        "rq-1",
+        ts=T500,
+        seq=2,
+        prompt_id="P1",
+        agent_id="A1",
+        parent_agent_id="A0",
+        model="claude-sonnet-5-5",
+        cost_usd_micros=1234,
+        input_tokens=11,
+        output_tokens=22,
+        cache_read_tokens=33,
+        cache_creation_tokens=44,
+        tag_skill="plug:review",
+        tag_plugin="plug",
+    )
+    _add_request(db, "rq-2", ts=T1000)
+    assert _loaded(db).requests == (
+        RequestRow(
+            request_key="rq-1",
+            ts=T500,
+            prompt_id="P1",
+            agent_id="A1",
+            parent_agent_id="A0",
+            model="claude-sonnet-5-5",
+            cost_usd_micros=1234,
+            input_tokens=11,
+            output_tokens=22,
+            cache_read_tokens=33,
+            cache_creation_tokens=44,
+            tag_skill="plug:review",
+            tag_plugin="plug",
+            seq=2,
+        ),
+        RequestRow(
+            request_key="rq-2",
+            ts=T1000,
+            prompt_id=None,
+            agent_id=None,
+            parent_agent_id=None,
+            model=None,
+            cost_usd_micros=None,
+            input_tokens=0,
+            output_tokens=0,
+            cache_read_tokens=0,
+            cache_creation_tokens=0,
+            tag_skill=None,
+            tag_plugin=None,
+            seq=None,
+        ),
+    )
+
+
+def test_rows_of_other_sessions_are_not_loaded(db: sqlite3.Connection) -> None:
+    _add_session(db, "S1")
+    _add_session(db, "S2")
+    _add_event(db, "mine", session="S1")
+    _add_event(db, "theirs", session="S2", ts="2026-11-26T09:00:00.000Z")
+    _add_request(db, "rq-mine", session="S1")
+    _add_request(db, "rq-theirs", session="S2", ts="2026-11-26T09:00:00.000Z")
+    session = _loaded(db, "S1")
+    assert [row.dedupe_key for row in session.events] == ["mine"]
+    assert [row.request_key for row in session.requests] == ["rq-mine"]
+
+
+def test_plain_tuple_rows_load_the_same_as_sqlite_rows(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(db, "k1", seq=1, skill_key="plug:review", attrs_json='{"a": "b"}')
+    _add_request(db, "rq-1", cost_usd_micros=7)
+    with_rows = _loaded(db)
+    db.row_factory = None
+    assert load_session(db, "S1") == with_rows
+
+
+# -- load_session: order -------------------------------------------------------------------------
+
+# (key, ts, seq) in the order the spec sorts them: ts, then coalesce(seq, -1), then dedupe_key.
+EVENT_SPECS: tuple[tuple[str, str, int | None], ...] = (
+    ("k-b", T0, None),
+    ("k-a", T0, None),
+    ("k-c", T0, 0),
+    ("k-d", T0, -1),
+    ("k-z", T0, -5),
+    ("k-0", T1000, 1),
+    ("k-1", T500, 9),
+    ("k-2", T500, 2),
+)
+EVENT_ORDER = ["k-z", "k-a", "k-b", "k-d", "k-c", "k-2", "k-1", "k-0"]
+REQUEST_SPECS: tuple[tuple[str, str, int | None], ...] = (
+    ("r-d", T500, 0),
+    ("r-b", T0, None),
+    ("r-c", T0, 3),
+    ("r-a", T0, None),
+)
+REQUEST_ORDER = ["r-a", "r-b", "r-c", "r-d"]
+
+
+@pytest.mark.parametrize("order", ORDER_NAMES)
+def test_events_come_in_ts_seq_key_order_whatever_the_insert_order(
+    db: sqlite3.Connection, order: str
+) -> None:
+    _add_session(db)
+    for index in _insertion_order(order, len(EVENT_SPECS)):
+        key, ts, seq = EVENT_SPECS[index]
+        _add_event(db, key, ts=ts, seq=seq)
+    assert [row.dedupe_key for row in _loaded(db).events] == EVENT_ORDER
+
+
+@pytest.mark.parametrize("order", ORDER_NAMES)
+def test_requests_come_in_ts_seq_key_order_whatever_the_insert_order(
+    db: sqlite3.Connection, order: str
+) -> None:
+    _add_session(db)
+    for index in _insertion_order(order, len(REQUEST_SPECS)):
+        key, ts, seq = REQUEST_SPECS[index]
+        _add_request(db, key, ts=ts, seq=seq)
+    assert [row.request_key for row in _loaded(db).requests] == REQUEST_ORDER
+
+
+def test_a_seq_of_zero_follows_a_missing_seq_at_the_same_instant(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(db, "a-zero", seq=0)
+    _add_event(db, "z-none", seq=None)
+    assert [row.dedupe_key for row in _loaded(db).events] == ["z-none", "a-zero"]
+
+
+# -- load_session: attributes --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "attrs_json",
+    ["{not json", "", "[1, 2]", '"text"', "7", "null", "true", "[" * 50_000, '{"a": [1}'],
+)
+def test_unusable_attrs_json_gives_an_empty_mapping(
+    db: sqlite3.Connection, attrs_json: str
+) -> None:
+    _add_session(db)
+    _add_event(db, "k1", attrs_json=attrs_json)
+    assert _loaded(db).events[0].attrs == {}
+
+
+def test_a_null_attrs_cell_gives_an_empty_mapping() -> None:
+    # The column is NOT NULL in the shipped schema, but a loader must not trust that: a database
+    # written by another version could hold anything. A table of the same shape, with the column
+    # nullable, stands in for it.
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE tel_session (session_id TEXT, user_key TEXT, team_key TEXT, agent TEXT,"
+        " is_eval INTEGER, has_hook INTEGER, has_otel INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE tel_event (dedupe_key TEXT, ts TEXT, source TEXT, agent TEXT,"
+        " event_name TEXT, session_id TEXT, prompt_id TEXT, agent_id TEXT, parent_agent_id TEXT,"
+        " tool_use_id TEXT,"
+        " request_id TEXT, skill_key TEXT, seq INTEGER, attrs_json TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE tel_api_request (request_key TEXT, ts TEXT, session_id TEXT, prompt_id TEXT,"
+        " agent_id TEXT, parent_agent_id TEXT, model TEXT, cost_usd_micros INTEGER,"
+        " input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,"
+        " cache_creation_tokens INTEGER, tag_skill TEXT, tag_plugin TEXT, seq INTEGER)"
+    )
+    conn.execute("INSERT INTO tel_session VALUES ('S1', NULL, NULL, 'claude-code', 0, 1, 0)")
+    conn.execute(
+        "INSERT INTO tel_event VALUES ('k1', ?, 'hook', 'claude-code', 'skill.loaded', 'S1',"
+        " NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        (T0,),
+    )
+    conn.execute(
+        "INSERT INTO tel_api_request VALUES ('rq-1', ?, 'S1', NULL, NULL, NULL, NULL, NULL,"
+        " NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        (T0,),
+    )
+    conn.commit()
+    try:
+        session = _loaded(conn)
+    finally:
+        conn.close()
+    assert session.events[0].attrs == {}
+    assert session.requests[0].input_tokens == 0
+
+
+def test_only_scalar_members_of_attrs_json_are_kept(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(
+        db,
+        "k1",
+        attrs_json=(
+            '{"s": "text", "i": 3, "f": 1.5, "b": false, "none": null, "list": [1],'
+            ' "obj": {"x": 1}, "nan": NaN, "inf": Infinity}'
+        ),
+    )
+    assert _loaded(db).events[0].attrs == {"s": "text", "i": 3, "f": 1.5, "b": False}
+
+
+def test_event_attrs_are_read_only(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(db, "k1", attrs_json='{"a": 1}')
+    _add_event(db, "k2", attrs_json="{broken")
+    for row in _loaded(db).events:
+        assert isinstance(row.attrs, Mapping)
+        with pytest.raises(TypeError):
+            _assign(row.attrs)
+
+
+def test_a_row_type_is_frozen(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(db, "k1")
+    row = _loaded(db).events[0]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        _overwrite(row, "dedupe_key")
+
+
+# -- load_session: reads only --------------------------------------------------------------------
+
+
+def test_load_session_writes_nothing_and_opens_no_transaction(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    _add_event(db, "k1")
+    _add_request(db, "rq-1")
+    changes_before = db.total_changes
+    _loaded(db)
+    assert db.total_changes == changes_before
+    assert not db.in_transaction
+
+
+def test_load_session_leaves_the_callers_transaction_open(db: sqlite3.Connection) -> None:
+    _add_session(db)
+    db.execute("BEGIN")
+    try:
+        _loaded(db)
+        assert db.in_transaction
+    finally:
+        db.rollback()
+
+
+# -- row types mirror the tables -----------------------------------------------------------------
+
+
+def test_invocation_fields_are_the_table_columns_but_id_and_built_at(
+    db: sqlite3.Connection,
+) -> None:
+    columns = [c for c in _table_columns(db, "tel_invocation") if c not in ("id", "built_at")]
+    assert [field.name for field in dataclasses.fields(Invocation)] == columns
+
+
+def test_event_and_request_fields_are_columns_of_their_tables(db: sqlite3.Connection) -> None:
+    event_columns = set(_table_columns(db, "tel_event"))
+    request_columns = set(_table_columns(db, "tel_api_request"))
+    event_fields = {field.name for field in dataclasses.fields(EventRow)} - {"attrs"}
+    request_fields = {field.name for field in dataclasses.fields(RequestRow)}
+    assert event_fields <= event_columns
+    assert request_fields <= request_columns
+    assert event_columns - event_fields == {"id", "received_at", "batch_id", "attrs_json"}
