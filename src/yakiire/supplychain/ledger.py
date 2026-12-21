@@ -15,16 +15,16 @@ line or an extra line is `LedgerTampered` for an append and a named reason for `
 
 `approvals_for` returns an event only if the chain verifies up to and including the last approving
 row (id order, link, hash and mirror line) and every later row links to the one before it, else it
-raises `LedgerTampered`: the gate then denies (S12G-4). One tolerance is deliberate: when the last
-approving row is the head and the mirror is exactly one line behind (the crash window), its line is
-not required, so a process that can write the database but not the mirror can have a forged head
-approval, with a correct hash and link, accepted until the next append writes its line (the heal
-that a crash needs); `verify_chain` then reports only the warning `mirror_behind`. When rows follow
-the last approving row, its line is required: no append leaves a gap before a later row. The limit
-of any unkeyed chain stays: a process with the user's file rights that recomputes hash, link and
-mirror line of the forged row and of every row after it, and the mirror, extends or rewrites the
-ledger undetected. Only `anchor` (the head hash kept somewhere the user cannot rewrite) or signed
-approvals reveal either case (S12 5.8).
+raises `LedgerTampered`: the gate then denies (S12G-4, owner's option 1: fail closed). The mirror
+line of the last approving row is always required, the head included, so a process that can write
+the database but not the mirror cannot have a forged head approval honoured. The price is stated:
+an approval whose append crashed between the commit and the mirror write, or that a reader meets in
+that window of a concurrent append, is refused (`mirror_truncated`, naming that row) until the next
+append writes its line; there is no retry and no read lock. `verify_chain` still reports a mirror
+one line behind as the warning `mirror_behind` only. The limit of any unkeyed chain stays: a process
+with the user's file rights that recomputes hash, link and mirror line of the forged row and of
+every row after it, and the mirror, extends or rewrites the ledger undetected. Only `anchor` (the
+head hash kept somewhere the user cannot rewrite) or signed approvals reveal that case (S12 5.8).
 
 Standard library plus `core.canonical_json`, `core.clock`, `core.ids`, the S05 redactor and this
 package's errors.
@@ -272,8 +272,8 @@ def _check_chain(
     anchor: str | None,
 ) -> ChainReport:
     """Walk the rows in id order: link, hash, mirror line. `partial` stops after the rows given and
-    asks of the mirror only that it holds every line but the last of them; `settled` (rows follow
-    the ones given, so none is in the crash window) asks for the line of the last one too."""
+    asks of the mirror only that it holds every line but the last of them; `settled` asks for the
+    line of the last one too (`approvals_for` always asks, S12G-4)."""
     previous = GENESIS_PREV_HASH
     events: list[LedgerEvent] = []
 
@@ -484,10 +484,11 @@ class Ledger:
         """The `approve` events for exactly this tree hash and tier, oldest first, if the chain
         verifies up to and including the last of them; `LedgerTampered` otherwise (S12G-4).
 
-        The mirror line of that last row is required unless it is the head and the mirror is exactly
-        one line behind (see the module text): a forged head approval is then accepted until the
-        next append writes its line, and only `anchor` reveals it. A head stored by an append that
-        crashed before its mirror write is the same case, and is the reason for the tolerance."""
+        The mirror line of that last row is always required, the head included (S12G-4, fail
+        closed): a head approval whose line is missing raises `LedgerTampered` (`mirror_truncated`,
+        naming that row). That also refuses an approval whose append crashed before its mirror
+        write, and one that a reader meets between the commit and the mirror write of a concurrent
+        append, until the next append writes the line (no retry, no lock)."""
         try:
             cursor = self._conn.execute(
                 f"SELECT {_COLUMNS} FROM sec_ledger "
@@ -504,7 +505,7 @@ class Ledger:
         if len(events) != len(raw_rows):
             raise _tampered(ROW_MALFORMED)
         later = self._rows_after(events[-1].id)
-        report = self._verify(upto=events[-1].id, anchor=None, settled=bool(later))
+        report = self._verify(upto=events[-1].id, anchor=None, settled=True)
         if report.tampered:
             raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
         _require_linked(later, report.head_hash)
