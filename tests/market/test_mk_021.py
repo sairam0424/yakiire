@@ -27,7 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal, cast
 
 import pytest
 
@@ -57,7 +57,7 @@ from yakiire.market.discover import CoreFolderHasher
 from yakiire.market.errors import exit_code_of
 from yakiire.market.index import marketplace_to_bytes
 from yakiire.market.ports import Ports
-from yakiire.market.report import CheckFinding, SkipKind, strict_skips_error
+from yakiire.market.report import CheckFinding, CiReport, SkipKind, strict_skips_error
 
 # conftest.py is a judge file the guards refuse, so the guard is bound here, not collected.
 no_network = fixtures.no_network
@@ -167,11 +167,13 @@ def test_a_clean_run_is_no_finding_and_the_copy_holds_plugins_and_the_generated_
 ) -> None:
     root = tmp_path / "checkout"
     _checkout(root)
+    before = _tree_state(root)
     fake = fakeclaude.FakeValidator(fakeclaude.ok())
     ctx = _ctx(root, fake)
 
     assert ClaudeValidateCheck().run(ctx) == ()
 
+    assert _tree_state(root) == before
     seen = fake.calls[0]
     assert len(fake.calls) == 1
     assert (seen.claude_bin, seen.timeout_s) == (CLAUDE_BIN, TIMEOUT_S)
@@ -220,13 +222,42 @@ def test_an_existing_marketplace_file_of_the_checkout_is_neither_read_nor_change
     assert _tree_state(root) == before
 
 
+@pytest.mark.parametrize("case", ["clean", "warning", "skipped", "raises"])
+def test_a_checkout_without_a_marketplace_folder_is_left_as_it_was_whatever_the_answer(
+    tmp_path: Path, case: str
+) -> None:
+    root = tmp_path / "checkout"
+    _checkout(root)
+    assert not (root / ".claude-plugin").exists()
+    before = _tree_state(root)
+    fakes = {
+        "clean": fakeclaude.FakeValidator(fakeclaude.ok()),
+        "warning": fakeclaude.FakeValidator(fakeclaude.ok(fakeclaude.warn("be careful"))),
+        "skipped": fakeclaude.FakeValidator(fakeclaude.skipped_run()),
+        "raises": fakeclaude.FakeValidator(raises=RuntimeError("the validator blew up")),
+    }
+    ctx = _ctx(root, fakes[case])
+
+    if case == "raises":
+        with pytest.raises(RuntimeError, match="blew up"):
+            ClaudeValidateCheck().run(ctx)
+    else:
+        ClaudeValidateCheck().run(ctx)
+
+    assert len(fakes[case].calls) == 1
+    assert _tree_state(root) == before
+    assert not (root / ".claude-plugin").exists()
+
+
 def test_a_plugins_folder_that_is_missing_is_staged_empty(tmp_path: Path) -> None:
     root = tmp_path / "checkout"
     root.mkdir()
+    before = _tree_state(root)
     fake = fakeclaude.FakeValidator(fakeclaude.ok())
 
     assert ClaudeValidateCheck().run(_ctx(root, fake)) == ()
 
+    assert _tree_state(root) == before == {}
     assert fake.calls[0].entries == (".claude-plugin", ".claude-plugin/marketplace.json", "plugins")
 
 
@@ -629,7 +660,7 @@ def _run_engine(
     *,
     mode: ClaudeMode = ClaudeMode.AUTO,
     options: CiOptions | None = None,
-) -> ci.CiReport:
+) -> CiReport:
     tree = prworld.copy_fixture(tmp_path / "tree")
     git = FakeGit.from_files({"README.md": b"hello\n"})
     return ci.run_ci(
@@ -704,7 +735,10 @@ def test_an_outcome_with_a_wrong_shape_is_refused(
     status: str, messages: object, error: type[Exception]
 ) -> None:
     with pytest.raises(error):
-        ClaudeOutcome(**{"status": status, "messages": messages})
+        ClaudeOutcome(
+            cast("Literal['ok', 'failed', 'missing']", status),
+            cast("tuple[str, ...]", messages),
+        )
 
 
 def test_an_outcome_is_frozen_and_slotted() -> None:
