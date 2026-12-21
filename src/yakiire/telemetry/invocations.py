@@ -1,25 +1,13 @@
-"""The invocation builder, parts 1 to 3 (S05 milestone M2): constants, row types, loader, lanes,
-and the activations of a session, with OTel or without.
+"""The invocation builder, parts 1 to 4 (S05 milestone M2): constants, row types, loader, lanes,
+the activations of a session and the dirty-session selection.
 
-This module reads what the M1 pipeline stored (`tel_session`, `tel_event`, `tel_api_request`) and
-holds the types the builder passes between its stages. `find_activations` pairs the OTel
-`skill_activated` rows with the hook rows (spec 5.4 steps 2 to 5); later stages of the same module
-find the dirty sessions; `inv_ownership` and `inv_write` build and store the `tel_invocation`
-rows. Nothing here writes, begins a transaction or prints.
+This module reads what the M1 pipeline stored (`tel_session`, `tel_event`, `tel_api_request`);
+`inv_ownership` and `inv_write` build and store the `tel_invocation` rows. Nothing here writes,
+begins a transaction or prints. `load_session` orders events by (ts, coalesce(seq, -1), dedupe_key)
+and requests by (ts, coalesce(seq, -1), request_key), never by id or rowid (S05-8).
 
-Time. Every timestamp the pipeline writes is `YYYY-MM-DDTHH:MM:SS.mmmZ`. A boundary that is
-compared as a string in SQL (a horizon, a window edge, a retention cutoff) goes through `norm_ts`
-first, because `Z` sorts after `.`: `...:03Z` would sort after `...:03.600Z` as text. The loader
-orders by the stored text, which is safe because the hook and the OTLP decoder both write the
-millisecond form.
-
-Order. `load_session` orders events by (ts, coalesce(seq, -1), dedupe_key) and API requests by
-(ts, coalesce(seq, -1), request_key). It never orders by id or rowid, so the order in which batches
-arrived cannot change a result (S05-8).
-
-Types. Flags that the table keeps as 0 or 1 (`name_redacted`, `load_failed`, `is_eval`, `has_hook`,
-`has_otel`) are `bool` here; the writer turns them back into integers. Rows are frozen slots
-dataclasses and the attribute mapping of an event is read-only.
+Time. Timestamps are `YYYY-MM-DDTHH:MM:SS.mmmZ`. A boundary compared as text in SQL (a horizon, a
+window edge, a retention cutoff) goes through `norm_ts` first, because `Z` sorts after `.`.
 
 Pairing (`find_activations`). Rows are grouped by `prompt_id` (None is a group of its own) and
 taken in (time, coalesce(seq, -1), dedupe_key) order, the time compared as an instant, never as
@@ -28,14 +16,18 @@ text. Each `skill_activated` row takes the first still-unpaired hook row of the 
 One activation exists per `skill_activated` row; a hook row that no OTel row takes is an attempt
 and is not returned (D-S05-10). Stacked typed commands therefore give one activation.
 
-Without OTel (`has_otel` false, `has_hook` true) the hook rows are all there is. A
-`skill.user_typed` row always counts; a `skill.agent_chosen` row counts only when a
-`skill.loaded` or `skill.load_failed` row of the same `tool_use_id` exists (an unfinished call is
-an attempt). Such an activation has quality `hook_only`, lane `main` and no decision request. Typed
-rows of one command seen by two hook scopes are two rows, so typed activations with a non-empty
-`prompt_id` and equal (`prompt_id`, `skill_key`) collapse to the smallest (instant, source row
-key); a typed row without a `prompt_id` is never merged, because a repeat cannot be told from a
-second command.
+Without OTel (`has_otel` false, `has_hook` true) the hook rows are all there is: typed always, and
+agent-chosen only with a `skill.loaded` or `skill.load_failed` row of the same `tool_use_id` (else
+an attempt), as `hook_only` activations of lane `main` without a decision request. Typed ones with
+a non-empty `prompt_id` and equal (`prompt_id`, `skill_key`) collapse to the smallest (instant,
+source row key), so one command seen by two hook scopes counts once; without a `prompt_id` none is
+merged, because a repeat cannot be told from a second command.
+
+Dirty sessions (a PROPOSAL; spec 5.5 step 3 reads `last_event_at` only). A session is dirty when
+a stored event or API request came in a batch received at or after `since` (a late replay, or a
+hook copy that wins the upsert, has an old `ts` but a new batch), when its `last_event_at` is at
+or after `since`, or when an unsealed invocation (`t0` at or after the horizon) differs from its
+session row in `user_key`, `team_key`, `agent` or `is_eval`. `since` goes through `norm_ts`.
 
 PROPOSALS where the spec is silent: an attribute whose JSON value is not a string, a number or a
 boolean (null, list, object, NaN, infinity) is left out of `EventRow.attrs`; a lane has no implicit
@@ -43,11 +35,8 @@ root, so the chain of a sub-agent ends at the last parent seen on any row, and `
 chain only when some row names it; `Invocation` refuses a `kind` or `quality` outside `KINDS` and
 `QUALITIES`, the two sets the table's CHECK constraints allow; a `skill_activated` row with no
 usable name, an unknown or missing `invocation_trigger` or a timestamp that does not parse is
-skipped (a corrupt row must not stop a build, and none of them can make an invocation); the
-decision request of an activation is the first Skill `tool_result` row, in content order, of its
-`tool_use_id` whose `request_id` names a stored request.
-
-Standard library, `core.clock` and `telemetry.pipeline_types` only. No network, no process start.
+skipped; the decision request of an activation is the first Skill `tool_result` row, in content
+order, of its `tool_use_id` whose `request_id` names a stored request.
 """
 
 from __future__ import annotations
@@ -105,6 +94,16 @@ _REQUEST_SQL: Final[str] = (
     " tag_plugin, seq"
     " FROM tel_api_request WHERE session_id = ?"
     " ORDER BY ts, coalesce(seq, -1), request_key"
+)
+_DIRTY_SQL: Final[str] = (
+    "WITH late(id) AS (SELECT id FROM tel_batch WHERE received_at >= ?1) SELECT s.session_id"
+    " FROM tel_session s WHERE ?1 IS NULL OR s.last_event_at >= ?1"
+    " OR s.session_id IN (SELECT session_id FROM tel_event WHERE batch_id IN (SELECT id FROM late))"
+    " OR s.session_id IN (SELECT session_id FROM tel_api_request"
+    " WHERE batch_id IN (SELECT id FROM late))"
+    " OR s.session_id IN (SELECT i.session_id FROM tel_invocation i WHERE i.t0 >= ?2"
+    " AND (i.user_key IS NOT s.user_key OR i.team_key IS NOT s.team_key OR i.agent IS NOT s.agent"
+    " OR i.is_eval IS NOT s.is_eval)) ORDER BY s.started_at, s.session_id"
 )
 
 
@@ -641,3 +640,11 @@ def find_activations(session: SessionRows) -> tuple[Activation, ...]:
     else:
         return ()
     return tuple(sorted(found, key=step7_key))
+
+
+def dirty_sessions(
+    conn: sqlite3.Connection, since_received_at: str | None, cfg: DeriveConfig
+) -> list[str]:
+    """The sessions to rebuild (see the module text); read only, ordered, without duplicates."""
+    since = None if since_received_at is None else norm_ts(since_received_at)
+    return [str(row[0]) for row in conn.execute(_DIRTY_SQL, (since, cfg.horizon))]
