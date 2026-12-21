@@ -333,3 +333,33 @@ VERIFY_HELP: Final = (
     "source of trees (resolver_unavailable), --rescan (rescan_unavailable), an unsafe home, or a "
     "policy, lock, store or ledger that cannot be read or written."
 )
+
+# --- lock diff (unit U12) -----------------------------------------------------------------------
+
+OPT_AGAINST: Final = (
+    "What to compare the entry with: a folder, held to the rules of lock add (a real folder "
+    "inside the current folder, no link, no .. segment), or a hash of 64 hexadecimal characters, "
+    "with or without sha256:. A value of 64 hexadecimal characters is always a hash; any other "
+    "value is a folder. Required."
+)
+OPT_DIFF_ROOT: Final = (
+    "The folder that holds the source trees of the entries: the entry is read at its own source "
+    "path below it, and a relative folder is taken from the current folder. Used only when "
+    "--against is a folder and the installer gives no resolver of its own. With neither, the "
+    "command exits 2 with reason resolver_unavailable."
+)
+DIFF_SUMMARY: Final = "List the files that differ between a locked entry and a folder or a hash."
+DIFF_HELP: Final = (
+    "Compare the tree of one entry of skills.lock with a folder, or with a hash whose file list "
+    "was recorded by scan --record. Only file names and hashes are printed, never file contents, "
+    "and nothing is written: no store, no folder, no lock file and no ledger row. Added is a file "
+    "that only the --against side holds, removed a file that only the entry holds, changed a "
+    "file on both sides with another digest or another executable bit. At most 200 names are "
+    "shown, then a line with the counts. With a folder, both trees are read from disk now and a "
+    "note says when the entry's tree is no longer the one that was locked. With a hash, both file "
+    "lists come from the scan store; a missing store, or a hash that was never recorded, exits 2 "
+    "with reason diff_hex_unavailable. Exit status: 0 when the trees are the same; 1 when they "
+    "differ; 2 for an unknown key, a bad option, an unreadable tree, no source of trees "
+    "(resolver_unavailable), diff_hex_unavailable, an unsafe home, or a lock or store that cannot "
+    "be read."
+)

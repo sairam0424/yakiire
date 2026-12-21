@@ -69,6 +69,7 @@ def build_lock_app(deps: "LockDeps | None" = None) -> "typer.Typer":
     from yakiire.supplychain import (
         lock_add_cmd,
         lock_check_cmd,
+        lock_diff_cmd,
         lock_help,
         lock_verify_cmd,
         lock_write_cmd,
@@ -86,6 +87,7 @@ def build_lock_app(deps: "LockDeps | None" = None) -> "typer.Typer":
     lock_write_cmd.register(app, deps)
     lock_add_cmd.register(app, deps)
     lock_verify_cmd.register(app, deps)
+    lock_diff_cmd.register(app, deps)
     return app
 
 
