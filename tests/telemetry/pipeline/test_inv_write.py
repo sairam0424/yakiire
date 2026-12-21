@@ -437,6 +437,24 @@ def test_every_column_is_written_to_its_own_column() -> None:
         conn.close()
 
 
+FLAG_COLUMNS = ("name_redacted", "load_failed", "is_eval")
+
+
+@pytest.mark.parametrize("flag", FLAG_COLUMNS)
+def test_each_boolean_flag_lands_in_its_own_column_and_in_no_other(flag: str) -> None:
+    # FULL sets all three flags, so only a row with exactly one flag set can tell the columns
+    # apart: a swap of two flags in the bound values would store the 1 under the wrong name.
+    conn = memory_db()
+    try:
+        changes: dict[str, Any] = {flag: True}
+        _write(conn, [_inv("k-flag", **changes)])
+        stored = _table(conn)["k-flag"]
+        for column in FLAG_COLUMNS:
+            assert stored[column] == (1 if column == flag else 0), column
+    finally:
+        conn.close()
+
+
 def test_unsealed_rows_are_deleted_and_written_again_with_new_ids() -> None:
     conn = memory_db()
     try:
