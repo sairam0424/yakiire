@@ -1,0 +1,7 @@
+{"plugin":"data-analyst","version":"0.3.0","content_hash":"sha256:ee2726737249153f9e98b3fbb7126b93b9362ef3ad416d748e260115fa5c8672","current_tier":"domain",
+ "first_released_at":"2026-11-01T00:00:00Z","hash_first_seen_at":"2026-12-01T00:00:00Z","tier_entered_at":"2026-11-01T00:00:00Z",
+ "lint":{"blocking_failures":0,"nonblocking_passed":9,"nonblocking_total":10},"eval":{"runs_passed":20,"runs_total":20,"last_pass_at":"2026-12-17T00:00:00Z"},
+ "ablation":[{"skill":"run-query","verdicts":{"us.anthropic.claude-sonnet-5-5":"helps"}}],"supported_models":["us.anthropic.claude-sonnet-5-5"],
+ "usage":{"users_28d":12,"teams_28d":4,"active_users_28d":60,"p95_users_28d_in_tier":40},"retention":{"activated":12,"retained":8},
+ "errors":{"invocations":10,"failed":2},"median_tokens_per_use":2000,"scan":{"recommendation":"SAFE","complete":true},"provenance_level":0,
+ "maintainers":["@acme/data-team","@alice"],"readme_has_rollback":true,"weekly_quality":[],"canary_passed":null}
