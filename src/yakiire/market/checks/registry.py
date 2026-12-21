@@ -14,6 +14,7 @@ from typing import Final
 
 from yakiire.market.checks.area import AreaCheck
 from yakiire.market.checks.budget import BudgetCheck
+from yakiire.market.checks.claude import ClaudeValidateCheck
 from yakiire.market.checks.code import CodeComponentsCheck
 from yakiire.market.checks.deps import DepsCheck
 from yakiire.market.checks.evals import EvalsCheck
@@ -57,6 +58,7 @@ _REGISTERED: Final[tuple[Check, ...]] = (
     BudgetCheck(),
     EvalsCheck(),
     ReadmeCheck(),
+    ClaudeValidateCheck(),
     CodeownersDriftCheck(),
     ConfigChangedCheck(),
     IndexBuildCheck(),
