@@ -245,3 +245,57 @@ ADD_HELP: Final = (
     "locked, an unsafe home, no terminal, a wrong answer, or a lock or ledger that cannot be "
     "written."
 )
+
+# --- scan baseline add (unit U10) ---------------------------------------------------------------
+
+BASELINE_APP_NAME: Final = "baseline"
+BASELINE_GROUP_HELP: Final = (
+    "Approve a scan baseline: a file of findings you chose to live with. The file approves "
+    "nothing by itself. scan --baseline honours it only when the ledger of the yakiire home "
+    "holds a verified baseline event that names the hash of the file, the tier and the ruleset, "
+    "and only the tiers domain and external honour a baseline at all."
+)
+OPT_FROM_REPORT: Final = (
+    "Required. A scan report of one skill, as printed by scan skill --json or written with "
+    "--output. A report of a plugin is not supported. At most 4 MiB."
+)
+OPT_BASELINE_TIER: Final = (
+    "Required. The tier the baseline is approved for, domain or external. The tiers core and "
+    "always-on never honour a baseline, so they are refused."
+)
+OPT_BASELINE_REASON: Final = (
+    "Required. Why these findings are accepted, 3 to 200 characters. It is kept in the baseline "
+    "file and in the ledger."
+)
+OPT_BASELINE_FILE: Final = (
+    "Where to write the baseline file. The default is .yakiire/scan-baseline.json in the "
+    "repository root, found by walking up from the current folder to the first .git, or in the "
+    "current folder when there is none. An existing file is replaced."
+)
+BASELINE_ADD_SUMMARY: Final = (
+    "Turn a scan report into a baseline file and approve it, at your terminal."
+)
+BASELINE_ADD_HELP: Final = (
+    "Read the scan report given with --from-report and write a baseline file of its findings "
+    "that are not suppressed and not critical (a critical finding is never baselined), each with "
+    "its fingerprint, rule, file, the reason and your name. The written file is checked with "
+    "the same parser scan --baseline uses before anything is asked. The screen shows the tier, "
+    "the ruleset, the number of entries, the first 5 rule and file pairs, the path to be written "
+    "and the first 12 characters of the hash of the file; you type the challenge back, as the "
+    "terminal rule above says. Then the file is written and one baseline event is recorded in "
+    "the ledger, with the channel tty_challenge in front of the reason. A baseline file is never "
+    "written when the approval is refused. If the ledger cannot record the event after the file "
+    "was written, the file stays and approves nothing: scan --baseline reports it as "
+    "baseline_unapproved, and the command exits 2 with ledger_write_failed. Run it again to "
+    "record the approval. Exit status: 0 written and approved; 2 for a bad option, a report that "
+    "cannot be used, no terminal, a wrong answer, an unsafe home, or a file or ledger that "
+    "cannot be written."
+)
+BASELINE_EXIT_PARAGRAPH: Final = (
+    "Exit status: 0 for a baseline file that was written and approved; 2 for every refusal and "
+    "every error. Standard output holds the result; standard error holds error:, reason: and, "
+    "for unsafe_home, detail:. The reasons of exit 2 are approval_requires_terminal, "
+    "approval_challenge_failed, unsafe_home, lock_write_failed (the baseline file could not be "
+    "written), ledger_write_failed, ledger_tampered, store_error, bad_text and bad_usage, and "
+    "baseline_invalid for a baseline that the parser of scan --baseline would refuse."
+)
