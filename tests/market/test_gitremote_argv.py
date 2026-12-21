@@ -103,6 +103,10 @@ HOSTILE_REMOTES = (
     "git@host:",
     "-git@host:p",
     "git@-host:p",
+    "git@host:p q",
+    "git@host:p\nq",
+    "git@host:p\tq",
+    "git@host:p\x00q",
     "https://host/" + "p" * 600,
 )
 HOSTILE_PUSH_REFSPECS = (
