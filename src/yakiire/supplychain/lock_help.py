@@ -363,3 +363,47 @@ DIFF_HELP: Final = (
     "(resolver_unavailable), diff_hex_unavailable, an unsafe home, or a lock or store that cannot "
     "be read."
 )
+
+# --- lock revoke (unit U13) ---------------------------------------------------------------------
+
+OPT_REVOKE_HASH: Final = (
+    "Selector. Revoke a skill by its folder hash, 64 lowercase hex characters, with or without "
+    "sha256:. Give exactly one of --hash, --name, --publisher, --signer or --import."
+)
+OPT_REVOKE_NAME: Final = (
+    "Selector. Revoke every skill or plugin of this name. It needs --kind, because a name is "
+    "kept per kind of asset."
+)
+OPT_REVOKE_KIND: Final = "The kind of asset the --name is: skill or plugin. Used only with --name."
+OPT_REVOKE_PUBLISHER: Final = "Selector. Revoke everything from this publisher (the origin)."
+OPT_REVOKE_SIGNER: Final = "Selector. Revoke everything signed by this identity."
+OPT_REVOKE_IMPORT: Final = (
+    "Selector. Import this revocation feed (yakiire.security.revocations/1, at most 1 MiB). A "
+    "relative path is taken from the current folder."
+)
+OPT_REVOKE_REASON: Final = "Required. Why it is revoked, 3 to 200 characters, plain text."
+OPT_REVOKE_REF: Final = "A link or ticket to note with the revocation. Up to 200 characters."
+OPT_EMIT_MANAGED: Final = (
+    "Only with --import. Print the managed-settings JSON that turns off the plugins of the feed "
+    "(enabledPlugins) on standard output, for a fleet to apply. Nothing is written to a file."
+)
+
+REVOKE_SUMMARY: Final = "Revoke a hash, name, publisher or signer, or import a revocation feed."
+REVOKE_HELP: Final = (
+    "Revoke what one selector names: --hash, --name with --kind, --publisher, --signer, or a "
+    "whole feed with --import FILE. --reason is required. It needs no terminal, because it only "
+    "tightens. The revocation is written to the store first and one revoke row to the ledger "
+    "second; if the ledger row fails, the command exits 2 with ledger_write_failed (or "
+    "ledger_tampered) and the revocation stays: it is never rolled back. No security event is "
+    "published. A revoked hash, name, publisher or signer is denied before any approval is read; "
+    "it does not remove an entry from skills.lock. Afterwards the command lists the entries of "
+    "the user skills.lock that are revoked; this command takes no scope option, so the project "
+    "lock is not read. A feed whose serial is lower than the stored one, or that reuses the "
+    "stored serial with other contents, is rejected: a fail row is written and the command exits "
+    "2 with reason "
+    "feed_rejected and the cause as detail; the same feed again changes nothing and exits 0. "
+    "--emit-managed-settings is accepted only with --import: it prints the enabledPlugins JSON "
+    "and nothing else on standard output, and writes no file. Exit status: 0 revoked; 2 for no "
+    "selector or two, a bad option or text, an unsafe home, a feed that cannot be read or is not "
+    "valid, a rejected feed, or a store or ledger that cannot be written."
+)

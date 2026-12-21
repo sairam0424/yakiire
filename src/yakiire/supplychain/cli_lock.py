@@ -71,6 +71,7 @@ def build_lock_app(deps: "LockDeps | None" = None) -> "typer.Typer":
         lock_check_cmd,
         lock_diff_cmd,
         lock_help,
+        lock_revoke_cmd,
         lock_verify_cmd,
         lock_write_cmd,
     )
@@ -88,6 +89,7 @@ def build_lock_app(deps: "LockDeps | None" = None) -> "typer.Typer":
     lock_add_cmd.register(app, deps)
     lock_verify_cmd.register(app, deps)
     lock_diff_cmd.register(app, deps)
+    lock_revoke_cmd.register(app, deps)
     return app
 
 
