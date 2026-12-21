@@ -351,18 +351,6 @@ def test_an_ask_prints_the_text_decision_on_standard_output(tmp_path: Path) -> N
     assert ASK_REASON in reason_lines(result)
 
 
-def test_approve_on_an_ask_is_refused_until_the_approval_path_exists(tmp_path: Path) -> None:
-    session = _session(tmp_path)
-    _skill(session)
-    result = session.invoke("add", "skills/f01-clean", "--approve")
-    assert result.exit_code == 2
-    assert "reason: bad_usage" in reason_lines(result)
-    assert not session.lock_file.exists()
-    assert session.rows() == []
-    assert session.sink.events == []
-    assert session.terminal.events == []
-
-
 def test_an_approval_already_in_the_ledger_turns_an_ask_into_an_allow(tmp_path: Path) -> None:
     session = _session(tmp_path)
     skill = _skill(session)

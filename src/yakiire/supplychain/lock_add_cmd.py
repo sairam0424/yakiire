@@ -1,8 +1,8 @@
 """`lock add PATH`: scan a skill folder, ask the install gate, and lock it (wave 2, S12-C, unit U8).
 
-Contract sections 4, 6, 8 and 9. This unit builds everything except the approval of an `ask`: with
-`--approve` an `ask` exits 2 (`bad_usage`) until the approval path replaces that one branch. The
-order is fixed and every step happens before the next one starts:
+Contract sections 4, 5, 6, 8 and 9. `--approve` on an `ask` (unit U9) is the second of the two
+approval paths of the lock CLI; the first is `lock approve`. The order is fixed and every step
+happens before the next one starts:
 
 1. every argument and option text is validated (tier, origin, `--key`, `--commit`, `--source-url`,
    `--as`, `--note`, `--scope`); a bad one is exit 2 and nothing else happens;
@@ -18,11 +18,20 @@ order is fixed and every step happens before the next one starts:
    that an approval already recorded for exactly this hash and tier still counts and a refusal
    creates nothing, not even an empty store. `deny` is exit 1 and writes nothing. `ask` without
    `--approve` is exit 3 (`reason: security_refusal`, the decision on standard output) and writes
-   nothing. `allow` goes on;
-6. only now are the store opened for writing and the project folder `<cwd>/.yakiire` made (project
+   nothing. `allow` goes on. `--approve` on an `allow` is ignored: no terminal, no approve row;
+6. an `ask` with `--approve` is put to the person. The screen shows the LIVE scan (tier, origin,
+   key, risk class, recommendation, the reason of the ask, up to 5 findings as rule, severity and
+   file:line, the file and URL counts, the first 12 hex of the hash) and `terminal_gate` reads ONE
+   line and compares it with a per-call challenge. A refusal (no terminal, a wrong, empty, long or
+   non-ASCII answer, the end of input) is exit 2 and NOTHING was written: the ledger was opened
+   read-only, so no row, no store, no project folder, no lock byte and no event exist;
+7. only now are the store opened for writing and the project folder `<cwd>/.yakiire` made (project
    scope), and `lock_txn.commit_change` writes the lock entry and the `install` row
-   (`{"decision": "allow"}`) under the one flock, then publishes `security.lock.changed` (action
-   `add`) once both succeeded. An existing key is replaced.
+   (`{"decision": "allow"}`, or `"ask"` for an approved ask) under the one flock, then the
+   `approve` row of an approved ask (note, channel `tty_challenge`, ruleset version and report
+   hash), then publishes `security.lock.changed` (action `add`) once both succeeded. An existing
+   key is replaced. If the lock file cannot be written after the rows, the rows stay, a `fail` row
+   follows and the approval stands (S12G-10, a known limit, stated in the help).
 
 The entry takes its fields only from the scan and the options: kind skill; the bare folder hash
 (the file shows `sha256:` in front); file count and bytes of the target; `has_scripts`, the external
@@ -57,8 +66,19 @@ from yakiire.supplychain.lock_errors import (
 )
 from yakiire.supplychain.lock_gate import DEFAULT_ORIGIN, DEFAULT_TIER, valid_origin, valid_tier
 from yakiire.supplychain.lock_read import CommandResult
-from yakiire.supplychain.lock_write_cmd import valid_key, valid_scope
-from yakiire.supplychain.render import compact_json, plain_text, safe
+from yakiire.supplychain.lock_write_cmd import (
+    approval_detail,
+    approval_subject,
+    valid_key,
+    valid_scope,
+)
+from yakiire.supplychain.render import (
+    FindingRow,
+    approval_screen,
+    compact_json,
+    plain_text,
+    safe,
+)
 
 if TYPE_CHECKING:
     import typer
@@ -68,6 +88,7 @@ if TYPE_CHECKING:
     from yakiire.supplychain.baseline_event import LedgerHandle
     from yakiire.supplychain.gate import GateDecision
     from yakiire.supplychain.lock_context import LockDeps
+    from yakiire.supplychain.lock_txn import LedgerStep
     from yakiire.supplychain.lockfile import LockEntry
     from yakiire.supplychain.lockfile import Recommendation as LockRecommendation
     from yakiire.supplychain.policy import Tier
@@ -84,8 +105,8 @@ __all__ = [
 
 ACTION_ADD: Final = "add"
 EVENT_INSTALL: Final = "install"
+EVENT_APPROVE: Final = "approve"
 HASH_CHARS_SHOWN: Final = 12
-APPROVAL_LATER: Final = "approval path arrives in U9"
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _PLUGIN_PREFIX: Final = "plugin:"
 _SEPARATOR: Final = "/"
@@ -260,6 +281,97 @@ def _writable_ledger(home: Path, deps: "LockDeps") -> "LedgerHandle":
     return handle
 
 
+# --- the approval of an ask and the write -------------------------------------------------------
+
+
+def _install_step(entry: "LockEntry", decision: str) -> "LedgerStep":
+    """The `install` row: the decision the gate gave, `allow` or (an approved ask) `ask`."""
+    from yakiire.supplychain.lock_txn import LedgerStep
+
+    return LedgerStep(
+        EVENT_INSTALL,
+        entry.key,
+        entry.folder_hash,
+        entry.approved_at_tier,
+        {"decision": decision},
+    )
+
+
+def _approve_step(entry: "LockEntry", note: str, channel: str) -> "LedgerStep":
+    """The `approve` row of an approved ask, the same detail as `lock approve` records."""
+    from yakiire.supplychain.lock_txn import LedgerStep
+
+    return LedgerStep(
+        EVENT_APPROVE,
+        entry.key,
+        entry.folder_hash,
+        entry.approved_at_tier,
+        approval_detail(entry, note, channel),
+    )
+
+
+def _finding_rows(scan: "ScanResult") -> tuple[FindingRow, ...]:
+    """The findings that count (not suppressed), most severe first, as the screen shows them."""
+    from yakiire.security.models import Severity
+
+    rank = {severity: place for place, severity in enumerate(Severity)}
+    live = sorted(
+        (each for each in scan.findings if not each.suppressed),
+        key=lambda each: (rank[each.severity], each.file, each.line, each.rule_id),
+    )
+    return tuple((each.rule_id, each.severity.value, each.file, each.line) for each in live)
+
+
+def _ask_the_person(deps: "LockDeps", entry: "LockEntry", reason: str, scan: "ScanResult") -> str:
+    """Show the live scan, read ONE answer, and return the channel; or raise (no write was made).
+
+    The terminal rule is checked before anything is printed. The challenge is fresh at each call
+    and starts with 8 hex of the hash that will be locked, so an answer cannot be replayed.
+    """
+    from yakiire.supplychain.terminal_gate import make_challenge, require_approval
+
+    subject = replace(approval_subject(entry), ask_reason=reason, findings=_finding_rows(scan))
+    challenge = make_challenge(entry.folder_hash)
+    screen = approval_screen(subject, challenge)
+    return require_approval(
+        deps.terminal,
+        screen_lines=screen[:-1],
+        subject_hash=entry.folder_hash,
+        nonce=challenge.rpartition("-")[2],
+    )
+
+
+def _write_change(
+    deps: "LockDeps",
+    home: Path,
+    scope: str,
+    entry: "LockEntry",
+    steps: "tuple[LedgerStep, ...]",
+    actor: str,
+) -> None:
+    """Write the entry and the rows of `steps` as one transaction, then publish the event."""
+    from yakiire.supplychain.lock_context import ensure_project_folder, lock_path
+    from yakiire.supplychain.lock_txn import Announcement, commit_change
+    from yakiire.supplychain.lockfile import with_entry
+
+    announce = Announcement(entry.key, ACTION_ADD, entry.folder_hash, entry.approved_at_tier)
+    if scope == "project":
+        ensure_project_folder(deps.cwd)
+    handle = _writable_ledger(home, deps)
+    try:
+        commit_change(
+            lock_path(scope, home, deps.cwd),
+            lambda current: with_entry(current, entry.key, entry),
+            steps,
+            ledger=handle.ledger,
+            actor=actor,
+            sink=deps.sink,
+            announce=announce,
+        )
+    finally:
+        handle.close()
+
+
 # --- lock add -----------------------------------------------------------------------------------
 
 
@@ -280,24 +392,15 @@ def run_add(
     as_json: bool,
 ) -> CommandResult:
     """Lock the folder `path` when the gate allows it; exit 1 on a deny, 3 on an unanswered ask."""
-    from yakiire.supplychain.lock_context import (
-        ensure_project_folder,
-        load_effective_policy,
-        lock_path,
-        resolve_home,
-        write_home,
-    )
+    from yakiire.supplychain.lock_context import load_effective_policy, resolve_home, write_home
     from yakiire.supplychain.lock_gate import decide, scan_candidate
-    from yakiire.supplychain.lock_txn import Announcement, LedgerStep, commit_change
-    from yakiire.supplychain.lockfile import with_entry
 
     chosen_tier = valid_tier(tier)
     chosen_scope = valid_scope(scope)
     chosen_commit = None if commit is None else valid_commit(commit)
     chosen_url = None if source_url is None else plain_text("--source-url", source_url)
     actor = _actor(as_name, deps)
-    if note is not None:
-        plain_text("--note", note)
+    chosen_note = "" if note is None else plain_text("--note", note)
     relative = source_relative(path, deps.cwd)
     chosen_key, name, chosen_origin = _key_and_names(key, origin, relative)
     home = write_home(resolve_home(home_opt, deps), deps)
@@ -311,9 +414,7 @@ def run_add(
     if decision.decision == "deny":
         out = decision_json(decision) if as_json else decision_text(decision)
         return CommandResult(EXIT_DENY, out, notes)
-    if decision.decision == "ask":
-        if approve:
-            raise BadUsage("--approve", APPROVAL_LATER)
+    if decision.decision == "ask" and not approve:
         out = decision_json(decision) if as_json else decision_text(decision)
         return CommandResult(EXIT_ASK, out, (*notes, REFUSAL_LINE))
     entry = build_entry(
@@ -326,29 +427,11 @@ def run_add(
         source_url=chosen_url,
         commit=chosen_commit,
     )
-    step = LedgerStep(
-        EVENT_INSTALL,
-        entry.key,
-        entry.folder_hash,
-        entry.approved_at_tier,
-        {"decision": decision.decision},
-    )
-    announce = Announcement(entry.key, ACTION_ADD, entry.folder_hash, entry.approved_at_tier)
-    if chosen_scope == "project":
-        ensure_project_folder(deps.cwd)
-    handle = _writable_ledger(home, deps)
-    try:
-        commit_change(
-            lock_path(chosen_scope, home, deps.cwd),
-            lambda current: with_entry(current, entry.key, entry),
-            (step,),
-            ledger=handle.ledger,
-            actor=actor,
-            sink=deps.sink,
-            announce=announce,
-        )
-    finally:
-        handle.close()
+    steps: tuple[LedgerStep, ...] = (_install_step(entry, decision.decision),)
+    if decision.decision == "ask":
+        channel = _ask_the_person(deps, entry, decision.reason, scan)
+        steps = (*steps, _approve_step(entry, chosen_note, channel))
+    _write_change(deps, home, chosen_scope, entry, steps, actor)
     return CommandResult(out=_success(entry, as_json=as_json).out, err=notes)
 
 
