@@ -51,6 +51,7 @@ __all__ = [
     "find_hash_conflicts",
     "insert_release",
     "insert_release_entries",
+    "newest_release_id",
     "release_exists",
     "upsert_areas",
     "upsert_plugin_versions",
@@ -58,6 +59,9 @@ __all__ = [
 ]
 
 _RELEASE_EXISTS: Final = "SELECT 1 FROM mk_releases WHERE marketplace = ? AND source_commit = ?"
+_NEWEST_RELEASE: Final = (
+    "SELECT release_id FROM mk_releases WHERE marketplace = ? ORDER BY release_id DESC LIMIT 1"
+)
 _STORED_HASH: Final = "SELECT content_hash FROM mk_plugin_versions WHERE plugin = ? AND version = ?"
 _INSERT_RELEASE: Final = (
     "INSERT INTO mk_releases (release_id, marketplace, source_commit, release_commit,"
@@ -114,6 +118,19 @@ def _by_version(index: MarketIndex) -> tuple[IndexPlugin, ...]:
 def release_exists(conn: sqlite3.Connection, marketplace: str, source_commit: str) -> bool:
     """True when a release of `marketplace` for `source_commit` is already stored."""
     return conn.execute(_RELEASE_EXISTS, (marketplace, source_commit)).fetchone() is not None
+
+
+def newest_release_id(conn: sqlite3.Connection, marketplace: str) -> str | None:
+    """The `release_id` of the release of `marketplace` that was ingested last; `None` if none.
+
+    "Newest" is INGEST order, the order of `release_id` (releases are ingested oldest first and
+    their ids never sort backwards, `core.ids.UlidGenerator`), never `published_at`: that is the
+    committer time of the source commit and can run backwards (cherry-picks, clock skew, equal
+    seconds). Every reader of "the last stored release" (the prior entries of the transitions,
+    the `since` commit of the sync, the current plugins, the build status) uses this one rule.
+    """
+    row = conn.execute(_NEWEST_RELEASE, (marketplace,)).fetchone()
+    return None if row is None else str(row[0])
 
 
 def find_hash_conflicts(conn: sqlite3.Connection, index: MarketIndex) -> tuple[HashConflict, ...]:
