@@ -134,6 +134,27 @@ def test_the_project_scope_reads_the_project_lock(tmp_path: Path) -> None:
 # --- the screen --------------------------------------------------------------------------------
 
 
+def test_the_screen_says_which_lock_it_read_and_that_it_is_not_a_new_scan(tmp_path: Path) -> None:
+    """In project scope the lock file belongs to the repository, so the screen names the scope and
+    says that its facts are the entry as recorded: a cloned repository cannot pass them off as the
+    result of a scan (M1 of the independent read of the approval path)."""
+    session = Session(tmp_path)
+    write_lock(session.cwd / ".yakiire" / "skills.lock", basic_entry())
+
+    result = session.approve("--scope", "project")
+
+    assert result.exit_code == 0, result.stderr
+    lines = "".join(session.terminal.writes).splitlines()
+    assert "scope: project" in lines
+    assert "scope: user" not in lines
+    assert lines.index("scope: project") < lines.index(
+        "source: the entry in skills.lock as recorded, not a new scan"
+    )
+    assert lines.index(
+        "source: the entry in skills.lock as recorded, not a new scan"
+    ) < lines.index("risk class: R2")
+
+
 def test_the_screen_has_no_control_byte_and_only_twelve_hex_of_the_hash(tmp_path: Path) -> None:
     session = Session(tmp_path, entries=(basic_entry(),))
     assert session.approve().exit_code == 0
@@ -147,6 +168,8 @@ def test_the_screen_has_no_control_byte_and_only_twelve_hex_of_the_hash(tmp_path
         "tier: external",
         "origin: local",
         f"key: {BASIC_KEY}",
+        "scope: user",
+        "source: the entry in skills.lock as recorded, not a new scan",
         "risk class: R2",
         "scan recommendation: SAFE",
         "findings: not stored in the lock",

@@ -33,6 +33,7 @@ from yakiire.supplychain.lock_errors import BadText, ErrorReport
 
 __all__ = [
     "FINDINGS_NOT_STORED",
+    "FROM_LOCK_NOTE",
     "HASH_CHARS_SHOWN",
     "MAX_FINDINGS_SHOWN",
     "MAX_TEXT_CHARS",
@@ -54,6 +55,7 @@ MAX_TEXT_CHARS: Final = 200
 MAX_FINDINGS_SHOWN: Final = 5
 HASH_CHARS_SHOWN: Final = 12
 FINDINGS_NOT_STORED: Final = "findings: not stored in the lock"
+FROM_LOCK_NOTE: Final = "source: the entry in skills.lock as recorded, not a new scan"
 _HASH_SCHEME: Final = "sha256:"
 
 # A finding as the screen shows it: rule id, severity, file, line.
@@ -79,6 +81,8 @@ class ApprovalSubject:
     file_count: int
     url_count: int
     hash_hex: str
+    scope: str | None = None
+    from_lock: bool = False
 
 
 def plain_text(label: str, value: str, *, max_chars: int = MAX_TEXT_CHARS) -> str:
@@ -138,6 +142,12 @@ def approval_screen(subject: ApprovalSubject, challenge: str) -> tuple[str, ...]
         f"tier: {safe(subject.tier)}",
         f"origin: {safe(subject.origin)}",
         f"key: {safe(subject.key)}",
+    ]
+    if subject.scope is not None:
+        lines.append(f"scope: {safe(subject.scope)}")
+    if subject.from_lock:
+        lines.append(FROM_LOCK_NOTE)
+    lines += [
         f"risk class: {safe(subject.risk_class)}",
         f"scan recommendation: {safe(subject.recommendation)}",
     ]

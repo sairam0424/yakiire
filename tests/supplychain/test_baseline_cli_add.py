@@ -311,12 +311,50 @@ def test_the_screen_shows_the_facts_five_pairs_and_the_challenge_of_the_hash(
     digest = _sha(harness.baseline_file)
     assert "tier: domain" in text
     assert f"ruleset: {RULESET}" in text
-    assert "entries: 7, showing the first 5" in text
-    assert text.count("\n  - SCAN-EXEC-001 scripts/f") == 5
+    assert "entries: 7, showing the 5 most severe" in text
+    assert "severities: medium 7" in text
+    assert text.count("\n  - SCAN-EXEC-001 medium scripts/f") == 5
     assert f"hash: {digest[:12]}" in text
     assert digest[12:] not in text
     assert f"Type {digest[:8]}-" in text
     assert harness.terminal.read_limits == [1024]
+
+
+def test_the_screen_counts_the_severities_and_shows_the_most_severe_entries_first(
+    tmp_path: Path,
+) -> None:
+    """The five entries on the screen are the most severe ones, whatever order the report lists
+    them in, and a tally says how many entries of each severity the approval covers (M2)."""
+    harness = Harness(tmp_path)
+    issues = [_issue(number, severity="low") for number in range(1, 7)]
+    issues += [_issue(7, severity="high", file="z/last.sh"), _issue(8, severity="medium")]
+    harness.write_report(issues)
+
+    result = harness.add()
+
+    assert result.exit_code == 0, result.stderr
+    lines = "".join(harness.terminal.writes).splitlines()
+    assert "severities: high 1, medium 1, low 6" in lines
+    shown = [line for line in lines if line.startswith("  - ")]
+    assert len(shown) == 5
+    assert shown[0] == "  - SCAN-EXEC-001 high z/last.sh"
+    assert shown[1].startswith("  - SCAN-EXEC-001 medium ")
+    assert all(" low " in line for line in shown[2:])
+    assert "entries: 8, showing the 5 most severe" in lines
+
+
+def test_a_severity_word_that_is_not_known_is_counted_last_and_shown_escaped(
+    tmp_path: Path,
+) -> None:
+    harness = Harness(tmp_path)
+    harness.write_report([_issue(1, severity="odd\x1b[2Jword"), _issue(2, severity="low")])
+
+    result = harness.add()
+
+    assert result.exit_code == 0, result.stderr
+    text = "".join(harness.terminal.writes)
+    assert "\x1b" not in text
+    assert "severities: low 1, odd\\x1b[2Jword 1" in text.splitlines()
 
 
 def test_a_file_name_that_could_drive_a_display_is_shown_escaped(tmp_path: Path) -> None:

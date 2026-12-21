@@ -73,6 +73,8 @@ DEFAULT_BASELINE_NAME: Final = "scan-baseline.json"
 MAX_REPORT_BYTES: Final = 4 << 20
 REASON_MIN_CHARS: Final = 3
 PAIRS_SHOWN: Final = 5
+_SEVERITY_RANK: Final = {"high": 0, "medium": 1, "low": 2, "info": 3}
+_UNKNOWN_SEVERITY: Final = "unknown"
 HASH_CHARS_SHOWN: Final = 12
 _CRITICAL: Final = "critical"
 _GIT_ENTRY: Final = ".git"
@@ -88,6 +90,8 @@ class _Draft:
     pairs: tuple[tuple[str, str], ...]
     data: bytes
     sha256: str
+    ranked: tuple[tuple[str, str, str], ...] = ()
+    severities: tuple[tuple[str, int], ...] = ()
 
 
 # --- the options --------------------------------------------------------------------------------
@@ -169,13 +173,21 @@ def _text_of(issue: dict[str, object], name: str, position: int) -> str:
     return value
 
 
-def _entries(issues: list[object], *, actor: str, reason: str) -> list[dict[str, str]]:
+def _severity_rank(severity: str) -> int:
+    """The place of `severity` on the screen: the most severe first, an unknown word last."""
+    return _SEVERITY_RANK.get(severity, len(_SEVERITY_RANK))
+
+
+def _entries(
+    issues: list[object], *, actor: str, reason: str
+) -> tuple[list[dict[str, str]], dict[str, str]]:
     """One entry per fingerprint of the findings that are not suppressed and not critical.
 
     The entries are sorted by file, rule and fingerprint, so the same report always gives the same
     bytes. Raises `BadUsage` for an issue that is not an object or lacks a text field.
     """
     found: dict[str, dict[str, str]] = {}
+    severity_of: dict[str, str] = {}
     for position, issue in enumerate(issues):
         if not isinstance(issue, dict):
             raise BadUsage(_FROM_REPORT, f"issues[{position}] is not an object")
@@ -185,6 +197,10 @@ def _entries(issues: list[object], *, actor: str, reason: str) -> list[dict[str,
         if suppressed or issue.get("severity") == _CRITICAL:
             continue
         fingerprint = _text_of(issue, "fingerprint", position)
+        severity = issue.get("severity")
+        severity_of.setdefault(
+            fingerprint, severity if isinstance(severity, str) else _UNKNOWN_SEVERITY
+        )
         found.setdefault(
             fingerprint,
             {
@@ -195,9 +211,10 @@ def _entries(issues: list[object], *, actor: str, reason: str) -> list[dict[str,
                 "approved_by": actor,
             },
         )
-    return sorted(
+    ordered = sorted(
         found.values(), key=lambda each: (each["file"], each["rule_id"], each["fingerprint"])
     )
+    return ordered, severity_of
 
 
 def _draft(report_path: Path, *, actor: str, reason: str) -> _Draft:
@@ -205,7 +222,7 @@ def _draft(report_path: Path, *, actor: str, reason: str) -> _Draft:
     from yakiire.security.baseline import BASELINE_SCHEMA, parse_baseline
 
     ruleset, issues = _report_parts(_load_report(report_path))
-    entries = _entries(issues, actor=actor, reason=reason)
+    entries, severity_of = _entries(issues, actor=actor, reason=reason)
     if not entries:
         raise BadUsage(_FROM_REPORT, "holds no finding that a baseline could accept")
     text = (
@@ -216,11 +233,20 @@ def _draft(report_path: Path, *, actor: str, reason: str) -> _Draft:
     )
     parse_baseline(text)
     data = text.encode("utf-8")
+    ranked = sorted(
+        ((severity_of[each["fingerprint"]], each["rule_id"], each["file"]) for each in entries),
+        key=lambda row: (_severity_rank(row[0]), row[2], row[1]),
+    )
+    tally: dict[str, int] = {}
+    for severity, _rule, _file in ranked:
+        tally[severity] = tally.get(severity, 0) + 1
     return _Draft(
         ruleset,
         tuple((each["rule_id"], each["file"]) for each in entries),
         data,
         hashlib.sha256(data).hexdigest(),
+        tuple(ranked),
+        tuple(sorted(tally.items(), key=lambda row: (_severity_rank(row[0]), row[0]))),
     )
 
 
@@ -256,15 +282,20 @@ def _target(deps: "LockDeps", file_opt: Path | None) -> tuple[Path, Path | None]
 
 def _screen(tier: str, draft: _Draft, target: Path) -> tuple[str, ...]:
     """The lines a person reads before the prompt; every text that is not ours is made printable."""
-    shown = draft.pairs[:PAIRS_SHOWN]
+    shown = draft.ranked[:PAIRS_SHOWN]
     header = f"entries: {len(draft.pairs)}"
     if len(draft.pairs) > len(shown):
-        header += f", showing the first {len(shown)}"
+        header += f", showing the {len(shown)} most severe"
+    tally = ", ".join(f"{safe(severity)} {count}" for severity, count in draft.severities)
     return (
         f"approve scan baseline for tier: {safe(tier)}",
         f"ruleset: {safe(draft.ruleset_version)}",
         header,
-        *(f"  - {safe(rule_id)} {safe(file)}" for rule_id, file in shown),
+        f"severities: {tally}",
+        *(
+            f"  - {safe(rule_id)} {safe(severity)} {safe(file)}"
+            for severity, rule_id, file in shown
+        ),
         f"file: {safe(os.fspath(target))}",
         f"hash: {draft.sha256[:HASH_CHARS_SHOWN]}",
     )

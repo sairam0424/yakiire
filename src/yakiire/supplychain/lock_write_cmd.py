@@ -36,6 +36,7 @@ at the top level; the engine and `typer` are imported inside the functions (cont
 
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
 
@@ -255,7 +256,8 @@ def run_approve(
     if chosen_hash != entry.folder_hash:
         raise HashMismatch("--hash")
     challenge = make_challenge(entry.folder_hash)
-    screen = approval_screen(approval_subject(entry), challenge)
+    subject = replace(approval_subject(entry), scope=chosen_scope, from_lock=True)
+    screen = approval_screen(subject, challenge)
     channel = require_approval(
         deps.terminal,
         screen_lines=screen[:-1],
