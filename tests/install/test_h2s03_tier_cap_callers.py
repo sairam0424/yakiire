@@ -17,6 +17,11 @@ it has to build them from the capped catalog.
 
 The scan is by name, so it does not see a raw read of `plugin.tier`; that field is read in too
 many places to freeze and stays a matter for review.
+
+One package is left out of the scan: `market/`. The marketplace library has a tier setting of its
+own that is also called `always_on` (a field of its configuration, read in a dozen places), which
+is not the install catalog. The exclusion holds only while that package cannot reach the install
+catalog, so a second test pins that nothing under `market/` imports `yakiire.install`.
 """
 
 import ast
@@ -44,6 +49,8 @@ UNCAPPED_READERS: Final = frozenset(
         "candidate_of",
     }
 )
+# packages whose own `always_on` is another thing; each is pinned never to import yakiire.install
+OTHER_TIER_WORD_PACKAGES: Final = ("market/",)
 MODULE_LEVEL: Final = "<module>"
 LAYERS: Final = "install/layers.py"
 CATALOG_MODEL: Final = "install/catalog_model.py"
@@ -114,6 +121,8 @@ def sites_under(package: Path) -> frozenset[Site]:
     found: set[Site] = set()
     for path in sorted(package.rglob("*.py")):
         rel = path.relative_to(package).as_posix()
+        if rel.startswith(OTHER_TIER_WORD_PACKAGES):
+            continue
         found |= sites_in(path.read_text(encoding="utf-8"), rel)
     return frozenset(found)
 
@@ -123,6 +132,63 @@ def test_only_the_reviewed_sites_use_the_uncapped_readers() -> None:
 
     assert sorted(found - REVIEWED_SITES) == [], "a new caller of an uncapped tier reader"
     assert sorted(REVIEWED_SITES - found) == [], "a reviewed site is gone: update this list"
+
+
+def imports_install(source: str) -> bool:
+    """Whether the module imports `yakiire.install` (or a module of it), by any form."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(
+            alias.name == "yakiire.install" or alias.name.startswith("yakiire.install.")
+            for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level == 0 and (
+                module == "yakiire.install" or module.startswith("yakiire.install.")
+            ):
+                return True
+            if (
+                node.level == 0
+                and module == "yakiire"
+                and any(a.name == "install" for a in node.names)
+            ):
+                return True
+            if node.level > 0:
+                return True  # a relative import cannot be told from one into install: refuse it
+    return False
+
+
+@pytest.mark.parametrize("prefix", OTHER_TIER_WORD_PACKAGES)
+def test_a_package_left_out_of_the_scan_never_imports_the_install_package(prefix: str) -> None:
+    paths = sorted((SRC_PACKAGE / prefix.rstrip("/")).rglob("*.py"))
+    assert len(paths) > 20  # the package is really there
+    importers = [
+        path.relative_to(SRC_PACKAGE).as_posix()
+        for path in paths
+        if imports_install(path.read_text(encoding="utf-8"))
+    ]
+    assert importers == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import yakiire.install", True),
+        ("import yakiire.install.layers as layers", True),
+        ("from yakiire.install import layers", True),
+        ("from yakiire.install.catalog_model import Catalog", True),
+        ("from yakiire import install", True),
+        ("from . import sibling", True),
+        ("from yakiire.market import config", False),
+        ("import yakiire.installer_notes", False),
+        ("from yakiire.core import errors", False),
+    ],
+)
+def test_the_reader_of_imports_finds_every_form_of_an_import_of_the_install_package(
+    source: str, expected: bool
+) -> None:
+    assert imports_install(source) is expected
 
 
 def test_the_five_named_readers_and_the_always_on_filter_are_all_frozen() -> None:
