@@ -66,7 +66,7 @@ def build_lock_app(deps: "LockDeps | None" = None) -> "typer.Typer":
     """The `lock` app with every command built so far. `deps=None` means the real parts."""
     import typer
 
-    from yakiire.supplychain import lock_check_cmd, lock_help
+    from yakiire.supplychain import lock_check_cmd, lock_help, lock_write_cmd
 
     app = typer.Typer(
         name=lock_help.LOCK_APP_NAME,
@@ -77,6 +77,7 @@ def build_lock_app(deps: "LockDeps | None" = None) -> "typer.Typer":
     )
     register_read(app, deps)
     lock_check_cmd.register(app, deps)
+    lock_write_cmd.register(app, deps)
     return app
 
 

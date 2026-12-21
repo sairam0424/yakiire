@@ -165,3 +165,41 @@ CHECK_HELP: Final = (
     "hash at exactly this tier turns an ask into an allow; the same hash at another tier still "
     "asks."
 )
+
+# --- lock approve and lock remove (unit U7) -----------------------------------------------------
+
+ARG_KEY: Final = "The key of the lock entry, kind:name@origin, for example skill:basic@local."
+OPT_HASH: Final = (
+    "Required. The folder hash of the entry, 64 hex characters, with or without sha256:. It must "
+    "be the hash the entry holds, so you approve what you looked at."
+)
+OPT_AS_ACTOR: Final = (
+    "The name to record as the actor of this change, instead of $YAKIIRE_ACTOR or local. It is a "
+    "label you give, not a proof of who you are."
+)
+OPT_NOTE: Final = (
+    "A note to record with the approval, such as why you reviewed it. Up to 200 characters."
+)
+
+APPROVE_SUMMARY: Final = "Approve one lock entry by its exact folder hash, at your terminal."
+APPROVE_HELP: Final = (
+    "Record that you reviewed the entry KEY of skills.lock and approve exactly its folder hash at "
+    "the tier the entry was locked at. The tier is never an option. --hash must be the hash of "
+    "the entry. The approval is one ledger row (the note, the channel tty_challenge, and the "
+    "ruleset version and report hash when the entry carries them); skills.lock is not changed. "
+    "It needs standard input and standard output on a terminal and the challenge typed back, as "
+    "the terminal rule above says. The screen shows the tier, origin, key, risk class, scan "
+    "recommendation, file and URL counts and the first 12 characters of the hash; it cannot show "
+    "the findings, because the lock does not store them. Later, the same hash at the same tier "
+    "is allowed by this row. Exit status: 0 approved; 2 for a bad option, an unknown key, a hash "
+    "that does not match, no terminal, a wrong answer, an unsafe home or a ledger that cannot be "
+    "written."
+)
+
+REMOVE_SUMMARY: Final = "Remove one entry from skills.lock."
+REMOVE_HELP: Final = (
+    "Remove the entry KEY from skills.lock and write a remove row to the ledger, under one lock. "
+    "It needs no terminal, because it only tightens. It does not cancel an approval given "
+    "earlier: see the note above. Exit status: 0 removed; 2 for a bad option, an unknown key, an "
+    "unsafe home, or a lock or ledger that cannot be written."
+)
