@@ -29,6 +29,10 @@ The rules:
   are absolute, and GIT_CEILING_DIRECTORIES (the caller's choice) names absolute folders only. A
   product caller pins the real values, so private-marketplace credentials still work, and a test
   pins temporary ones, so the owner's own git configuration is never read.
+* `pick_env` refuses, by the index of the name, a variable of core.proc_env (PROC-5: the dynamic
+  loader, the shell and interpreter start-up hooks, git's switches for another program or another
+  repository), and a cosign argv is refused unless its environment sets HOME (absolute), keeps
+  TUF_ROOT absolute when present and holds no COSIGN_* or SIGSTORE_* variable (PROC-10).
 * What git and gh run is hardened by proc, not by the caller (PROC-3). Every git and gh child gets
   GIT_CONFIG_COUNT/KEY_n/VALUE_n (core.fsmonitor=false, core.hooksPath=/dev/null,
   protocol.ext.allow=never), which beat the `.git/config` of the working folder, and
@@ -62,20 +66,24 @@ The rules:
 * An error names the program and the limit, never an argument and never the value of a variable: a
   token handed over by the name of its variable cannot reach an exception text.
 
-Known limits (the design review of wave 2): the environment names are not filtered (PROC-5: the
-caller lists them), a program that leaves its process group or starts a daemon is not followed
-(PROC-7), the folder of a detached log is trusted as it is (PROC-8), and cosign is not yet in
-PROGRAM_NAMES (PROC-10). Off the main thread Python cannot change a signal disposition, so a
-caller whose SIGPIPE is the default (the CLI sets it) and that calls `run` with `stdin` from a
-worker thread is ended by the signal when the program closes its input before reading all of it
-(the SIGPIPE finding of the verifier, pinned in tests/core/test_proc_signals.py): a process with
-such threads keeps SIGPIPE ignored, which is the state Python starts with.
+Known limits (the design review of wave 2): only `pick_env` filters names (PROC-5): the mapping a
+caller builds itself and passes as `env` to `run`, `spawn_detached` or `exec_replace` is taken as
+it is, so a caller that puts PYTHONPATH or LD_PRELOAD in it gets them in the child; a program that
+leaves its process group or starts a daemon is not followed (PROC-7), the folder of a detached log
+is trusted as it is (PROC-8), and cosign has an environment rule and no argument rows (PROC-10:
+the generic checks of the argv still apply). Off the main thread Python cannot change a signal
+disposition, so a caller whose SIGPIPE is the default (the CLI sets it) and that calls `run` with
+`stdin` from a worker thread is ended by the signal when the program closes its input before
+reading all of it (the SIGPIPE finding of the verifier, pinned in
+tests/core/test_proc_signals.py): a process with such threads keeps SIGPIPE ignored, which is the
+state Python starts with.
 GIT_ALLOW_PROTOCOL=https:ssh also stops git's `file` transport, so a clone, fetch or push from or
 to a local path or a file:// URL fails inside git ("transport 'file' not allowed"): a test that
 needs a local bare repository starts git in some other way until the owner decides how the pinned
 list may be widened.
 
-The module imports nothing but the standard library.
+The module imports nothing but the standard library and core.proc_env, which imports nothing
+but the standard library either.
 """
 
 import contextlib
@@ -92,8 +100,21 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
+from yakiire.core.proc_env import COSIGN_PROGRAM, cosign_env_violation, is_denied_env_name
+
 PROGRAM_NAMES: Final[frozenset[str]] = frozenset(
-    {"git", "gh", "claude", "codex", "opencode", "cursor-agent", "agent", "gemini", "skillspector"}
+    {
+        "git",
+        "gh",
+        "claude",
+        "codex",
+        "opencode",
+        "cursor-agent",
+        "agent",
+        "gemini",
+        "skillspector",
+        COSIGN_PROGRAM,
+    }
 )
 GIT_PROGRAM: Final = "git"
 GH_PROGRAM: Final = "gh"
@@ -262,13 +283,18 @@ class _Vetted:
 
 def pick_env(names: Iterable[str], *, source: Mapping[str, str] | None = None) -> dict[str, str]:
     """A new environment holding the named variables that `source` (the real environment by
-    default) has. Nothing else comes along: the environment is never inherited."""
+    default) has. Nothing else comes along: the environment is never inherited.
+
+    A name on the deny-list of core.proc_env (the variables that make a program load code or run
+    another program, PROC-5) is refused by its index, whether or not `source` has it."""
     if isinstance(names, str):
         raise ProcRefused("pick_env takes a list of variable names, not one string")
     available: Mapping[str, str] = os.environ if source is None else source
     picked: dict[str, str] = {}
     for index, name in enumerate(names):
         _require_name(index, name)
+        if is_denied_env_name(name):
+            raise ProcRefused(f"environment variable name number {index} is not allowed")
         if name in available:
             picked[name] = available[name]
     return picked
@@ -440,7 +466,13 @@ def _vet_env(env: Mapping[str, str]) -> None:
 
 def _vet_env_rule(program: str, env: Mapping[str, str]) -> None:
     """The git configuration rule: git and gh never read the configuration of the caller's home,
-    and the places they read it from are absolute (a relative one would be a file in the cwd)."""
+    and the places they read it from are absolute (a relative one would be a file in the cwd).
+    cosign has a rule of its own (PROC-10): HOME and TUF_ROOT absolute, no COSIGN_ or SIGSTORE_."""
+    if program == COSIGN_PROGRAM:
+        violation = cosign_env_violation(env)
+        if violation is not None:
+            raise ProcRefused(f"{program} is refused: {violation}")
+        return
     if program not in (GIT_PROGRAM, GH_PROGRAM):
         return
     required = GIT_REQUIRED_NAMES + (GH_REQUIRED_NAMES if program == GH_PROGRAM else ())
