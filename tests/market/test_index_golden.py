@@ -181,7 +181,7 @@ def data_analyst() -> PluginRecord:
     )
 
 
-def core_plugin(name: str = "lint-kit", **overrides: object) -> PluginRecord:
+def core_plugin(name: str = "lint-kit", **overrides: Any) -> PluginRecord:
     skills = (
         make_skill(
             name="fix-style",
@@ -287,7 +287,8 @@ def compact(value: object) -> str:
 
 def plugins_of(document: Mapping[str, object]) -> list[dict[str, Any]]:
     """The `plugins` entries of a marketplace dict, read back through its written bytes."""
-    return parsed(marketplace_to_bytes(document))["plugins"]
+    plugins: list[dict[str, Any]] = parsed(marketplace_to_bytes(document))["plugins"]
+    return plugins
 
 
 def assign(target: object, name: str, value: object) -> None:
@@ -295,6 +296,7 @@ def assign(target: object, name: str, value: object) -> None:
 
 
 def entry_named(document: Mapping[str, Any], name: str) -> dict[str, Any]:
+    found: dict[str, Any]
     (found,) = (item for item in document["plugins"] if item["name"] == name)
     return found
 
@@ -673,8 +675,9 @@ def test_the_models_are_frozen_and_the_tiers_are_read_only() -> None:
         assign(index, "generated_at", "x")
     with pytest.raises(FrozenInstanceError):
         assign(index.plugins[0], "version", "9.9.9")
+    tiers: Any = index.tiers
     with pytest.raises(TypeError):
-        operator.setitem(index.tiers, "core", index.tiers["domain"])
+        operator.setitem(tiers, "core", index.tiers["domain"])
     assert isinstance(index.plugins, tuple) and isinstance(index.plugins[0].skills, tuple)
     assert hash(index) == hash(spec_index())
 

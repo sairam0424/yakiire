@@ -14,7 +14,7 @@ import os
 import stat
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -165,8 +165,9 @@ class TestGhEnv:
 
     @pytest.mark.parametrize("name", ["home", "config_global", "config_dir"])
     def test_a_relative_place_is_refused(self, tmp_path: Path, name: str) -> None:
+        place: dict[str, Any] = {name: Path("relative/place")}
         with pytest.raises(ValueError, match="absolute") as caught:
-            _env(tmp_path, **{name: Path("relative/place")})
+            _env(tmp_path, **place)
         assert TOKEN not in str(caught.value)
 
     @pytest.mark.parametrize(

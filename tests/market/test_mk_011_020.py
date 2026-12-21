@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -325,7 +325,8 @@ def test_characters_at_the_budget_and_skills_over_give_the_skills_error_and_a_wa
 @pytest.mark.parametrize("missing", ["max_skills", "listing_budget_chars", "listing_warn_chars"])
 def test_a_limit_missing_from_the_judging_configuration_is_a_config_error(missing: str) -> None:
     tiers = DEFAULT_CONFIG.tiers
-    broken_tier = replace(tiers.always_on, **{missing: None})
+    overrides: dict[str, Any] = {missing: None}
+    broken_tier = replace(tiers.always_on, **overrides)
     cfg = replace(DEFAULT_CONFIG, tiers=replace(tiers, always_on=broken_tier))
     context = _budget_context([_record(Tier.ALWAYS_ON, "tools")], cfg=cfg)
     with pytest.raises(ConfigError, match=missing):

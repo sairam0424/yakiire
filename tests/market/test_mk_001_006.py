@@ -16,7 +16,7 @@ import os
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -67,7 +67,7 @@ def _plugin_folder(root: Path, skills: tuple[str, ...] = ("a",)) -> Path:
     return base
 
 
-def _discovered(root: Path, **changes: object) -> CheckContext:
+def _discovered(root: Path, **changes: Any) -> CheckContext:
     cfg = replace(DEFAULT_CONFIG, **{k: v for k, v in changes.items() if k == "limits"})
     records = discover_plugins(root, cfg, _ports())
     return make_context(root=root, cfg=cfg, plugins=records, selected=records)

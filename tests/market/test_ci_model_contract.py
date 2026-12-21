@@ -94,8 +94,9 @@ def test_jobs_that_is_not_a_whole_number_is_a_config_error(jobs: Any) -> None:
 
 @pytest.mark.parametrize("name", ["all_plugins", "offline", "strict_skips"])
 def test_a_switch_that_is_not_a_boolean_is_a_config_error(name: str) -> None:
+    options: dict[str, Any] = {name: "yes"}
     with pytest.raises(ConfigError, match=name):
-        ci_model.CiOptions(**{name: "yes"})
+        ci_model.CiOptions(**options)
 
 
 def test_the_events_and_the_claude_modes_have_the_values_of_the_command_line() -> None:

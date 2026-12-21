@@ -404,7 +404,11 @@ def test_each_plugin_that_cannot_be_indexed_gets_its_own_error() -> None:
     found = IndexBuildCheck().run(make_context(plugins=(no_version, no_hash, wrong_tag, _core())))
 
     by_path = {item.path: item.message for item in found}
-    assert sorted(by_path) == ["plugins/core/one", "plugins/core/three", "plugins/core/two"]
+    assert sorted(by_path, key=lambda path: path or "") == [
+        "plugins/core/one",
+        "plugins/core/three",
+        "plugins/core/two",
+    ]
     assert "no version" in by_path["plugins/core/one"]
     assert "no content hash" in by_path["plugins/core/two"]
     assert "tag" in by_path["plugins/core/three"]

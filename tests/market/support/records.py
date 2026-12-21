@@ -7,7 +7,7 @@ same for `SkillRecord`. Nothing here reads a file or runs a program.
 """
 
 from dataclasses import replace
-from typing import Final
+from typing import Any, Final
 
 from yakiire.market.models import PluginRecord, SkillRecord, Tier
 
@@ -17,7 +17,7 @@ PLUGIN_HASH: Final = HASH_PREFIX + "a" * HEX_DIGITS
 SKILL_HASH: Final = HASH_PREFIX + "b" * HEX_DIGITS
 
 
-def make_skill(**overrides: object) -> SkillRecord:
+def make_skill(**overrides: Any) -> SkillRecord:
     """A valid skill record `demo-skill` of the plugin `demo`, with the given fields replaced."""
     base = SkillRecord(
         name="demo-skill",
@@ -33,7 +33,7 @@ def make_skill(**overrides: object) -> SkillRecord:
     return replace(base, **overrides)
 
 
-def make_record(**overrides: object) -> PluginRecord:
+def make_record(**overrides: Any) -> PluginRecord:
     """A valid plugin record `demo` of the core tier, with the given fields replaced."""
     base = PluginRecord(
         name="demo",

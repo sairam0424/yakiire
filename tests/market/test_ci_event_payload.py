@@ -14,7 +14,7 @@ import dataclasses
 import json
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -432,7 +432,7 @@ FULL_INFO: Final = EventInfo(
 EMPTY_INFO: Final = EventInfo(event=None, base=None, head=None, pr=None)
 
 
-def _info(**changes: object) -> EventInfo:
+def _info(**changes: Any) -> EventInfo:
     return dataclasses.replace(FULL_INFO, **changes)
 
 
@@ -460,7 +460,8 @@ def test_resolve_takes_the_payload_when_no_flag_is_given() -> None:
     ],
 )
 def test_an_explicit_flag_beats_the_payload(flag: str, value: object, field: str) -> None:
-    flags = dataclasses.replace(_no_flags(), **{flag: value})
+    changes: dict[str, Any] = {flag: value}
+    flags = dataclasses.replace(_no_flags(), **changes)
     resolved = events_in.resolve(flags=flags, info=FULL_INFO)
     assert getattr(resolved, field) == value
     untouched = {"event", "base", "head", "pr", "pr_author", "repo"} - {field}

@@ -168,7 +168,7 @@ def _demotion(ev: GateEvidence, cfg: MarketConfig = CFG) -> dict[str, Any]:
 
 
 def _edited(
-    payload: Mapping[str, Any], edit: Callable[[dict[str, Any]], object], *, seal: bool = True
+    payload: Mapping[str, Any], edit: Callable[..., object], *, seal: bool = True
 ) -> dict[str, Any]:
     changed = copy.deepcopy(dict(payload))
     edit(changed)
@@ -634,7 +634,7 @@ def test_the_reader_limits_a_demotion_reason_to_280_printable_characters() -> No
 
 
 def test_a_read_evidence_is_immutable_all_the_way_down() -> None:
-    evidence = _read(_graduation(_signals(), Tier.CORE))
+    evidence: Any = _read(_graduation(_signals(), Tier.CORE))
     assert isinstance(evidence.gates, tuple)
     with pytest.raises(TypeError):
         evidence.signals["plugin"] = "x"

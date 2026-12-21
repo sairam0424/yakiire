@@ -266,7 +266,8 @@ def test_two_runs_of_one_script_give_the_same_answer_and_the_same_calls() -> Non
 
 
 def test_a_long_retry_after_raises_at_once_without_sleeping() -> None:
-    runner, sleeps = fakegh.FakeGhRunner([_limited_429(LONG_WAIT)]), []
+    runner = fakegh.FakeGhRunner([_limited_429(LONG_WAIT)])
+    sleeps: list[float] = []
     with pytest.raises(GitHubRateLimited) as caught:
         _make(runner, sleeps=sleeps).list_reviews(REPO, PULL)
     assert caught.value.retry_after_s == LONG_WAIT
@@ -319,7 +320,8 @@ def test_a_reset_time_in_the_past_waits_zero_seconds() -> None:
 
 
 def test_an_unknown_wait_raises_without_sleeping_or_retrying() -> None:
-    runner, sleeps = fakegh.FakeGhRunner([_limited_429(None), EMPTY_PAGE]), []
+    runner = fakegh.FakeGhRunner([_limited_429(None), EMPTY_PAGE])
+    sleeps: list[float] = []
     with pytest.raises(GitHubRateLimited) as caught:
         _make(runner, sleeps=sleeps).list_reviews(REPO, PULL)
     assert sleeps == []

@@ -288,7 +288,7 @@ def test_a_pure_move_with_fresh_evidence_passes(tmp_path: Path) -> None:
 
 
 def test_a_demotion_with_a_fired_trigger_passes(tmp_path: Path) -> None:
-    ops = [prworld.Move(CORE_PATH, DATA_ANALYST), _file(_demotion(_demotable()))]
+    ops: list[prworld.Op] = [prworld.Move(CORE_PATH, DATA_ANALYST), _file(_demotion(_demotable()))]
     world = _pr(tmp_path, base=[prworld.Move(DATA_ANALYST, CORE_PATH)], head=ops)
     assert _mk19(_run(world)) == ()
 
@@ -300,7 +300,7 @@ def test_an_always_on_move_passes_with_the_budget_of_the_base_listing(tmp_path: 
         len(existing.skills), existing.listing_chars, len(candidate.skills), candidate.listing_chars
     )
     payload = _graduation(_ready(), Tier.ALWAYS_ON, budget=budget)
-    ops = [prworld.Move(CORE_PATH, ALWAYS_ON_PATH), _file(payload)]
+    ops: list[prworld.Op] = [prworld.Move(CORE_PATH, ALWAYS_ON_PATH), _file(payload)]
     world = _pr(tmp_path, base=[prworld.Move(DATA_ANALYST, CORE_PATH)], head=ops)
     assert _mk19(_run(world)) == ()
 
@@ -380,7 +380,10 @@ def test_an_edited_old_file_is_not_a_new_evidence_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("raw", [b"this is not json", b'{"schema": "yakiire.market.graduation/1"}'])
 def test_a_file_that_is_not_evidence_is_a_finding_not_a_crash(tmp_path: Path, raw: bytes) -> None:
-    ops = [prworld.Move(DATA_ANALYST, CORE_PATH), prworld.Write(EVIDENCE_PATH, raw)]
+    ops: list[prworld.Op] = [
+        prworld.Move(DATA_ANALYST, CORE_PATH),
+        prworld.Write(EVIDENCE_PATH, raw),
+    ]
     (found,) = _mk19(_run(_pr(tmp_path, head=ops)))
     assert found.severity == Severity.ERROR
     assert "not valid" in found.message
@@ -432,7 +435,7 @@ def test_an_author_who_is_not_listed_fails_v8(tmp_path: Path) -> None:
 
 def test_a_demotion_with_no_trigger_and_no_reason_fails_v9(tmp_path: Path) -> None:
     clear = _demotion(dataclasses.replace(_signals(), current_tier=Tier.CORE))
-    ops = [prworld.Move(CORE_PATH, DATA_ANALYST), _file(clear)]
+    ops: list[prworld.Op] = [prworld.Move(CORE_PATH, DATA_ANALYST), _file(clear)]
     world = _pr(tmp_path, base=[prworld.Move(DATA_ANALYST, CORE_PATH)], head=ops)
     found = _mk19(_run(world))
     assert _tags(found) == ["V9"]

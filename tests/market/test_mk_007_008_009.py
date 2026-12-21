@@ -287,9 +287,9 @@ def test_market_min_has_exactly_three_errors_and_three_domain_warnings_for_run_q
     assert all("at tier always-on" in item.message for item in errors)
     by_path = Counter(item.path for item in warns)
     assert by_path == {f"{ANALYST}/skills/run-query": 3, f"{PR_TOOLS}/skills/review-pr": 3}
-    domain = [item for item in warns if item.path.startswith(ANALYST)]
+    domain = [item for item in warns if item.path is not None and item.path.startswith(ANALYST)]
     assert all("at tier domain" in item.message for item in domain)
-    always_on = [item for item in warns if item.path.startswith(PR_TOOLS)]
+    always_on = [item for item in warns if item.path is not None and item.path.startswith(PR_TOOLS)]
     assert all("at tier always-on" in item.message for item in always_on)
     assert (report.summary.errors, report.summary.warnings) == (3, 6)
     assert ci.ci_exit_code(report) == 1
