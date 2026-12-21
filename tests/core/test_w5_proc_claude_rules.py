@@ -213,6 +213,26 @@ def test_a_shell_character_in_the_allowed_path_argument_stays_literal(world: Wor
     assert not (world.home / "pwned2").exists()
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["/a\0b", "/a\0", "\0/a", "/\0"],
+    ids=["nul-inside", "nul-last", "nul-first", "nul-after-root"],
+)
+def test_the_rule_module_itself_refuses_a_nul_in_the_path_argument(path: str) -> None:
+    """claude_violation is public: proc._vet_argv refuses a NUL before the rules run, but the
+    rule module must not depend on that order, so it is asked with an otherwise absolute path."""
+    violation = proc_rules.claude_violation(
+        ["plugin", "marketplace", "add", path, "--scope", "user"]
+    )
+    assert violation is not None
+    assert violation[0] == 4
+    assert "\0" not in violation[1]
+    assert (
+        proc_rules.claude_violation(["plugin", "marketplace", "add", "/a/b", "--scope", "user"])
+        is None
+    )
+
+
 NAMES = [
     "a",
     "_a",
