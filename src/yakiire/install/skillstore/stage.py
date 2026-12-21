@@ -45,6 +45,12 @@ _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _READ_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _CREATE_FLAGS: Final = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 _SWAP_ERRNOS: Final = frozenset({errno.ELOOP, errno.ENOTDIR, errno.EMLINK})
+_COPY_REASONS: Final = {
+    errno.ENAMETOOLONG: "name_too_long",
+    errno.ENOSPC: "no_space",
+    errno.EDQUOT: "no_space",
+    errno.EEXIST: "name_collision",
+}
 
 BeforeOpen = Callable[[str], None]
 
@@ -437,8 +443,7 @@ def _copy_child_dir(
         raise _too_deep_error(rel, depth)
     child_src = _open_member(name, _DIR_FLAGS, src_fd, rel)
     try:
-        os.mkdir(name, DIR_MODE, dir_fd=dst_fd)
-        child_dst = os.open(name, _DIR_FLAGS, dir_fd=dst_fd)
+        child_dst = _make_child_dir(dst_fd, name, rel)
         try:
             os.fchmod(child_dst, DIR_MODE)
             return _copy_dir(child_src, child_dst, f"{rel}/", tally, before_open, allow_hardlinks)
@@ -477,11 +482,28 @@ def _copy_file(
         os.close(fd)
 
 
+def _make_child_dir(dst_fd: int, name: str, rel: str) -> int:
+    """Create the folder `name` in the stage and open it; an OSError is a typed refusal."""
+    try:
+        os.mkdir(name, DIR_MODE, dir_fd=dst_fd)
+        return os.open(name, _DIR_FLAGS, dir_fd=dst_fd)
+    except OSError as exc:
+        raise _copy_os_error(rel, exc) from exc
+
+
 def _write_copy(dst_fd: int, name: str, fd: int, info: os.stat_result, rel: str) -> None:
+    """Write the bytes of `fd` to a new stage file; an OSError of any step is a typed refusal."""
+    try:
+        _write_bytes(dst_fd, name, fd, info, rel)
+    except OSError as exc:
+        raise _copy_os_error(rel, exc) from exc
+
+
+def _write_bytes(dst_fd: int, name: str, fd: int, info: os.stat_result, rel: str) -> None:
     out = os.open(name, _CREATE_FLAGS, 0o600, dir_fd=dst_fd)
     try:
         copied = 0
-        while chunk := os.read(fd, _CHUNK):
+        while chunk := _read_source(fd, rel):
             copied += len(chunk)
             if copied > info.st_size:
                 raise _changed_error(rel)
@@ -493,6 +515,14 @@ def _write_copy(dst_fd: int, name: str, fd: int, info: os.stat_result, rel: str)
         os.fchmod(out, EXEC_MODE if info.st_mode & 0o111 else FILE_MODE)
     finally:
         os.close(out)
+
+
+def _read_source(fd: int, rel: str) -> bytes:
+    """The next chunk of the source file; a failed read is the source's fault, not the stage's."""
+    try:
+        return os.read(fd, _CHUNK)
+    except OSError as exc:
+        raise _unreadable(rel, exc) from exc
 
 
 def _open_member(name: str, flags: int, dir_fd: int, rel: str) -> int:
@@ -531,6 +561,17 @@ def _changed_error(rel: str) -> InstallError:
         "E_SKILL_INVALID",
         f"{rel} changed while it was being copied",
         {"reason": "changed_during_copy", "paths": [rel]},
+    )
+
+
+def _copy_os_error(rel: str, exc: OSError) -> InstallError:
+    """An OSError while writing the stage; the text and details carry the relative path only."""
+    code = errno.EEXIST if isinstance(exc, FileExistsError) else exc.errno
+    reason = _COPY_REASONS.get(code, "stage_unwritable") if code is not None else "stage_unwritable"
+    return install_error(
+        "E_SKILL_INVALID",
+        f"{rel} cannot be written into the stage: {exc.strerror or 'write failed'}",
+        {"reason": reason, "path": rel},
     )
 
 
