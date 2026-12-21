@@ -22,6 +22,7 @@ import pytest
 from tests.dash import support
 from yakiire.core.terminal import printable
 from yakiire.dash.page_skill import MAX_DETAIL_ROWS, render_skill
+from yakiire.telemetry.measure_display import HIDDEN
 
 GENERATED = "2026-12-01"
 UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
@@ -258,6 +259,21 @@ def test_the_sparkline_labels_are_escaped(value: str) -> None:
         assert label.count(shown) == 3  # the skill and the first and the last day
     text = _hostile_page(value)
     assert text.count("<svg ") == 3
+    assert "\x1b" not in text
+
+
+@pytest.mark.parametrize("value", HOSTILE, ids=range(len(HOSTILE)))
+def test_a_hostile_latest_version_nobody_used_is_escaped_in_the_zero_use_row(value: str) -> None:
+    # `versions` is empty, so the latest release takes the zero-use row, a branch that the
+    # all-fields payload above never reaches (there the latest version is also a listed one)
+    shown = printable(value)
+    payload: dict[str, object] = {"versions": [], "latest_version": value}
+    text = render_skill(payload, [], generated_at=GENERATED)
+    recorder = _assert_only_the_template(text)
+    cells = recorder.texts["td"]
+    assert [shown, "0", HIDDEN, "yes"] in [cells[i : i + 4] for i in range(len(cells) - 3)]
+    assert "<3" not in text
+    assert "<td>0</td><td>&lt;3</td><td>yes</td></tr>" in text
     assert "\x1b" not in text
 
 

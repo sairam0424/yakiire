@@ -397,9 +397,25 @@ def test_the_beta_page_has_no_adoption_and_no_latest_version(
 
 def test_a_latest_version_without_an_invocation_is_listed_with_a_hidden_user_count() -> None:
     payload: dict[str, object] = {"versions": [], "latest_version": "v9", "share_on_latest": 0.0}
-    page = parse(render_skill(payload, [], generated_at=GENERATED))
+    text = render_skill(payload, [], generated_at=GENERATED)
+    page = parse(text)
     assert body_rows(page, VERSIONS) == [["v9", "0", HIDDEN, "yes"]]
     assert groups(page)["Versions"]["Share of invocations on the latest version"] == "0.0%"
+    # the hidden count of that row is escaped markup, never a raw `<3`
+    assert "<td>0</td><td>&lt;3</td><td>yes</td></tr>" in text
+    assert "<3" not in text
+
+
+def test_a_version_without_a_name_is_never_the_latest_one_when_none_is_latest() -> None:
+    payload: dict[str, object] = {
+        "versions": [{"version": None, "invocations": 4, "users": 5}],
+        "latest_version": None,
+    }
+    page = parse(render_skill(payload, [], generated_at=GENERATED))
+    rows = body_rows(page, VERSIONS)
+    assert len(rows) == 1
+    assert rows[0][0] == NOT_AVAILABLE
+    assert rows[0][3] == "no"
 
 
 def test_an_empty_co_use_list_is_none_and_a_missing_one_is_na() -> None:
