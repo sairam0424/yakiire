@@ -29,11 +29,16 @@ should have. The reason never holds the text of an argument.
 
 Other agent programs (codex, opencode, cursor-agent, agent, gemini) keep the generic checks of
 core.proc only (an encodable string without NUL); they have no rows yet.
+
+`skillspector` has one shape and one environment rule (the end of this module), written against
+the command line that supplychain.skillspector.build_argv builds. This module cannot import it
+(core never imports supplychain), so the shape is a second copy, and
+tests/core/test_w5_proc_skillspector_rules.py reads both and turns red when one moves alone.
 """
 
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -186,3 +191,73 @@ def _split_scope_equals(argv_tail: Sequence[str], start: int) -> list[tuple[int,
         else:
             tokens.append((index + 1, token))
     return tokens
+
+
+SKILLSPECTOR_PROGRAM: Final = "skillspector"
+SKILLSPECTOR_SUBCOMMAND: Final = "scan"
+SKILLSPECTOR_FLAGS: Final = ("--no-llm", "--format", "json", "--fail-on-incomplete", "--output")
+SKILLSPECTOR_ENV_NAMES: Final = ("PATH", "HOME")
+
+_PATH_NAME: Final = "PATH"
+_HOME_NAME: Final = "HOME"
+_PATH_OPERAND: Final = None
+# the whole argv after the program: the subcommand, the folder to scan (an absolute path), the fixed
+# flags in their order (the last one takes the next token), the report file (an absolute path)
+_SKILLSPECTOR_SHAPE: Final[tuple[str | None, ...]] = (
+    SKILLSPECTOR_SUBCOMMAND,
+    _PATH_OPERAND,
+    *SKILLSPECTOR_FLAGS,
+    _PATH_OPERAND,
+)
+
+# the programs whose arguments core.proc vets against a table of this module
+ARGUMENT_VETTED: Final = frozenset({CLAUDE_PROGRAM, SKILLSPECTOR_PROGRAM})
+
+
+def argument_violation(program: str, argv_tail: Sequence[str]) -> Violation | None:
+    """The first rule of `program` that `argv_tail` (the argv after the program) breaks, as the
+    number of the argument and a reason that holds no argument; None when it breaks none, and for a
+    program that has no table here."""
+    if program == CLAUDE_PROGRAM:
+        return claude_violation(argv_tail)
+    if program == SKILLSPECTOR_PROGRAM:
+        return skillspector_violation(argv_tail)
+    return None
+
+
+def skillspector_violation(argv_tail: Sequence[str]) -> Violation | None:
+    """The first place where `argv_tail` differs from `scan ABS --no-llm --format json
+    --fail-on-incomplete --output ABS`, as the number of the argument (the program is number 0) and
+    a reason that holds no argument; a missing argument is reported at the position it should have,
+    and anything after the last path is not allowed. None when the argv is exactly that."""
+    for position, expected in enumerate(_SKILLSPECTOR_SHAPE):
+        if position >= len(argv_tail):
+            return _missing(argv_tail)
+        given = argv_tail[position]
+        if expected is _PATH_OPERAND:
+            if not _skillspector_path_ok(given):
+                return position + 1, _BAD_OPERAND[OPERAND_PATH]
+        elif given != expected:
+            return position + 1, _NOT_A_COMMAND if position == 0 else _NOT_HERE
+    if len(argv_tail) > len(_SKILLSPECTOR_SHAPE):
+        return len(_SKILLSPECTOR_SHAPE) + 1, _NOT_HERE
+    return None
+
+
+def _skillspector_path_ok(value: str) -> bool:
+    return _operand_ok(OPERAND_PATH, value) and not value.startswith("-")
+
+
+def skillspector_env_violation(env: Mapping[str, str]) -> str | None:
+    """The rule of the skillspector environment that `env` breaks, as a sentence that holds no
+    variable name and no value, or None when it breaks none: only PATH and HOME, PATH present, HOME
+    absolute when present (a proposal of wave 5: pick_env leaves HOME out when the real
+    environment has none, and the scan then runs on whatever home SkillSpector falls back to)."""
+    names = " and ".join(SKILLSPECTOR_ENV_NAMES)
+    if any(name not in SKILLSPECTOR_ENV_NAMES for name in env):
+        return f"env may hold only {names}"
+    if _PATH_NAME not in env:
+        return f"env must set {_PATH_NAME}"
+    if _HOME_NAME in env and not os.path.isabs(env[_HOME_NAME]):
+        return f"{_HOME_NAME} must be an absolute path"
+    return None

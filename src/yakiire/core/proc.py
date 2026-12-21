@@ -67,8 +67,11 @@ The rules:
   `mcp`, an extra argument, a name that could read as an option) is refused as
   `claude is refused: argument number N ...`, the program and the index and never the argument.
   `exec_replace` and `spawn_detached` vet through the same rules, so handing the terminal over to an
-  interactive `claude` is refused too until a row for it exists. The other agent programs keep the
-  generic checks only.
+  interactive `claude` is refused too until a row for it exists. `skillspector` has one shape,
+  `scan ABS --no-llm --format json --fail-on-incomplete --output ABS` (the command line of
+  supplychain.skillspector.build_argv), and an environment of PATH and HOME only; everything else
+  is refused the same way, as `skillspector is refused: argument number N ...` or `... env ...`.
+  The other agent programs keep the generic checks only.
 * The program leads a session of its own. A timeout, or any exception while waiting, kills the whole
   process group, and the output is capped while it is read, not after. While `run` feeds standard
   input on the main thread, a program that closes its input early cannot end the caller with a
@@ -112,7 +115,12 @@ from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
 from yakiire.core.proc_env import COSIGN_PROGRAM, cosign_env_violation, is_denied_env_name
-from yakiire.core.proc_rules import CLAUDE_PROGRAM, claude_violation
+from yakiire.core.proc_rules import (
+    ARGUMENT_VETTED,
+    SKILLSPECTOR_PROGRAM,
+    argument_violation,
+    skillspector_env_violation,
+)
 
 PROGRAM_NAMES: Final[frozenset[str]] = frozenset(
     {
@@ -451,8 +459,8 @@ def _vet(argv: Sequence[str], env: Mapping[str, str], trusted_dirs: TrustedDirs)
         _vet_python(items)
     elif program in (GIT_PROGRAM, GH_PROGRAM):
         _vet_arguments(program, items)
-    elif program == CLAUDE_PROGRAM:
-        violation = claude_violation(items[1:])
+    elif program in ARGUMENT_VETTED:
+        violation = argument_violation(program, items[1:])
         if violation is not None:
             _refuse_argument(program, *violation)
     return _Vetted(program, items, _hardened(program, env))
@@ -482,12 +490,18 @@ def _vet_env(env: Mapping[str, str]) -> None:
             raise ProcRefused(f"environment variable number {index} has no valid value")
 
 
+_OWN_ENV_RULES: Final[Mapping[str, Callable[[Mapping[str, str]], str | None]]] = MappingProxyType(
+    {COSIGN_PROGRAM: cosign_env_violation, SKILLSPECTOR_PROGRAM: skillspector_env_violation}
+)
+
+
 def _vet_env_rule(program: str, env: Mapping[str, str]) -> None:
     """The git configuration rule: git and gh never read the configuration of the caller's home,
     and the places they read it from are absolute (a relative one would be a file in the cwd).
-    cosign has a rule of its own (PROC-10): HOME and TUF_ROOT absolute, no COSIGN_ or SIGSTORE_."""
-    if program == COSIGN_PROGRAM:
-        violation = cosign_env_violation(env)
+    cosign has a rule of its own (PROC-10): HOME and TUF_ROOT absolute, no COSIGN_ or SIGSTORE_.
+    skillspector has one too (D-8): PATH, and HOME when present and absolute, nothing else."""
+    if program in _OWN_ENV_RULES:
+        violation = _OWN_ENV_RULES[program](env)
         if violation is not None:
             raise ProcRefused(f"{program} is refused: {violation}")
         return
