@@ -139,3 +139,29 @@ POLICY_CHECK_HELP: Final = (
     "(the message names the place and the kind of problem, never the value), 2 when the file "
     "cannot be read."
 )
+
+# --- lock check (unit U6) -----------------------------------------------------------------------
+
+ARG_CHECK_PATH: Final = "The skill folder to check. It is scanned and hashed; it is not changed."
+OPT_TIER: Final = (
+    "The tier to check at: always-on, core, domain or external. The default is external, "
+    "where every folder needs an approval."
+)
+OPT_ORIGIN: Final = "Where the skill comes from, as a name such as local. The default is local."
+OPT_VERSION: Final = "The version of the skill, if you want it noted."
+OPT_AS_CHECK: Final = (
+    "A name to show as as: in the text output. A check records nobody and writes nothing."
+)
+
+CHECK_SUMMARY: Final = "Ask the install gate what it would do with a skill folder."
+CHECK_HELP: Final = (
+    "Scan the folder PATH and print what the install gate decides for it at the given tier: "
+    "allow, ask or deny, the reason, what the tier requires and what was seen. The scan is "
+    "static: it reads files, runs nothing and calls no model. A check only reads: it writes no "
+    "ledger row, no lock, no store, no folder and no event, and a yakiire home that does not "
+    "exist yet counts as an empty store. Exit status: 0 for allow, 1 for deny, 3 for an ask that "
+    "nobody answered (reason security_refusal, with the decision still on standard output), 2 "
+    "for a usage error or a refusal. An approval that the ledger holds for exactly this folder "
+    "hash at exactly this tier turns an ask into an allow; the same hash at another tier still "
+    "asks."
+)
