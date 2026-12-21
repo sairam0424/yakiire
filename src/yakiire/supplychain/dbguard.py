@@ -58,8 +58,15 @@ def write_transaction(conn: sqlite3.Connection, where: str) -> Iterator[None]:
 
     A SQLite failure (a lock that outlasts the busy timeout, a constraint, a full disk) becomes
     `StoreError`; any other exception rolls back and is raised as it is.
+
+    SQLite has no nested transaction, so a connection that already has one open is refused with
+    `StoreError` BEFORE anything is started: nothing is rolled back and the caller's open
+    transaction survives untouched (R-8). Without the check, SQLite refuses the nested `BEGIN` and
+    the failure path would roll back the caller's work before the error is raised.
     """
     try:
+        if conn.in_transaction:
+            raise StoreError(where, "a transaction is already open")
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield
