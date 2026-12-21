@@ -1,8 +1,9 @@
 """The rollup of the S05 telemetry pipeline (M2): identity, install drain, measure refresh.
 
 This module is built in parts. This part holds the third reader of the install identity file
-(decision D16), the install drain (`drain_installs`) and the alias merge (`merge_aliases`); the
-later parts add the skill version sync, the measure refresh and the `rollup` entry point.
+(decision D16), the install drain (`drain_installs`), the alias merge (`merge_aliases`) and the
+skill version sync (`sync_skill_versions`); the later parts add the measure refresh and the
+`rollup` entry point.
 
 The commands of this wave stay UNREGISTERED: nothing in `yakiire.cli` or `yakiire.telemetry.hook`
 imports this module, and no console command calls it yet (the wiring is a later docs-queue wave and
@@ -68,6 +69,23 @@ rewrote (the rollup feeds them to the daily rebuild, because the users of those 
 rerun finds no row that carries a resolvable alias key and returns zero. A connection that is
 already in a transaction is a `ValueError`, a busy database is `StoreBusy`, any other failure
 rolls the whole merge back and is raised unchanged.
+
+The skill version feed (decision D15). `sync_skill_versions` copies the released versions of the
+marketplace into `tel_skill_version`, the table the version measures read, by plain SQL over
+`mk_skill_versions` joined to `mk_plugin_versions` on (plugin, version). This module never
+imports `yakiire.market` or `yakiire.supplychain` (IC-07, OD-W2-11): the two tables are read as
+tables, not through the code that fills them. The mapping is `skill_key` = the qualified name of
+the skill (`plugin:skill`), `version` = the version, `sha256` = the hash of the SKILL (the
+plugin row has a hash of its own, which is never used) and `released_at` = the first release
+time of the plugin version. That time is written in the millisecond form (`norm_ts`), because
+the version measures compare `released_at` as text and a time without milliseconds would sort
+after one with them in the same second. A row whose time does not parse is skipped, so one bad
+marketplace row cannot stop the feed (no message carries its value); a rerun after the row is
+repaired inserts it. The rows go in one `inv_write.transaction`, in the order (released_at,
+skill key, version); a (skill key, version) that is already stored is left alone, so a rerun
+inserts nothing, and the result is the number of rows inserted. A connection that is already in
+a transaction is a `ValueError`, a busy database is `StoreBusy`, any other failure rolls the
+whole run back and is raised unchanged.
 """
 
 from __future__ import annotations
@@ -83,7 +101,7 @@ from yakiire.core.ids import new_ulid
 from yakiire.telemetry import fileio, store_feeds
 from yakiire.telemetry.inv_write import transaction
 from yakiire.telemetry.invocations import norm_ts
-from yakiire.telemetry.pipeline_types import InstallAction, InstallEvent
+from yakiire.telemetry.pipeline_types import InstallAction, InstallEvent, SkillVersion
 from yakiire.telemetry.pseudonym import pseudonymize
 
 IDENTITY_FILE_NAME: Final[str] = "identity.json"
@@ -340,3 +358,47 @@ def merge_aliases(conn: sqlite3.Connection) -> AliasMerge:
                     days.update(str(row[0]) for row in conn.execute(rewrite.days_sql, (alias_key,)))
                 rows += conn.execute(rewrite.update_sql, (resolved[alias_key], alias_key)).rowcount
     return AliasMerge(rows=rows, invocation_days=frozenset(days))
+
+
+_SKILL_VERSIONS_SQL: Final[str] = (
+    "SELECT s.qualified, s.version, s.content_hash, p.first_released_at"
+    " FROM mk_skill_versions AS s JOIN mk_plugin_versions AS p"
+    " ON p.plugin = s.plugin AND p.version = s.version"
+)
+
+
+def _released_skill_versions(conn: sqlite3.Connection) -> list[SkillVersion]:
+    """Every released skill version of the marketplace tables, in the order they are written.
+
+    The order is (released_at, skill key, version) with the time in the millisecond form, so equal
+    times are broken by content. A row whose time does not parse is left out.
+    """
+    versions: list[SkillVersion] = []
+    for row in conn.execute(_SKILL_VERSIONS_SQL):
+        try:
+            released_at = norm_ts(str(row[3]))
+        except ValueError:
+            continue  # decision D15: one bad marketplace row must not stop the feed
+        versions.append(
+            SkillVersion(
+                skill_key=str(row[0]),
+                version=str(row[1]),
+                sha256=str(row[2]),
+                released_at=released_at,
+            )
+        )
+    return sorted(versions, key=lambda sv: (sv.released_at, sv.skill_key, sv.version))
+
+
+def sync_skill_versions(conn: sqlite3.Connection) -> int:
+    """Copy the released skill versions of `mk_*` into `tel_skill_version`; the number inserted.
+
+    See the module text for the mapping (decision D15). A version that is already stored is not
+    written again, so a rerun returns 0.
+    """
+    with transaction(conn):
+        return sum(
+            1
+            for version in _released_skill_versions(conn)
+            if store_feeds.insert_skill_version(conn, version, new_ulid())
+        )
