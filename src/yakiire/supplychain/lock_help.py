@@ -83,3 +83,59 @@ WRITE_ORDER_NOTE: Final = (
     "0644 under umask 022, 0664 under 002, 0666 under 000. The ledger copy is mode 0600 in a "
     "folder of mode 0700."
 )
+
+# --- the read side: status, ledger, policy (unit U5) --------------------------------------------
+
+LOCK_APP_NAME: Final = "lock"
+LEDGER_GROUP_NAME: Final = "ledger"
+POLICY_GROUP_NAME: Final = "policy"
+
+OPT_HOME: Final = (
+    "The yakiire home to use instead of $YAKIIRE_HOME or ~/.yakiire. It must be an absolute path."
+)
+OPT_JSON: Final = "Print one line of JSON instead of text."
+OPT_SCOPE: Final = (
+    "Which skills.lock to use: user (in the yakiire home) or project (.yakiire/skills.lock "
+    "under the current folder)."
+)
+OPT_LIMIT: Final = "How many of the newest ledger events to list, at least 1."
+OPT_ANCHOR: Final = (
+    "The head hash you saved earlier, 64 hex characters. The chain fails if its head differs."
+)
+ARG_POLICY_FILE: Final = "The policy file to check. Nothing else is read."
+
+STATUS_SUMMARY: Final = "Show what skills.lock holds and whether anything in it is revoked."
+STATUS_HELP: Final = (
+    "List each entry of skills.lock with its approval tier, folder hash, risk class, scan "
+    "recommendation and provenance level, and say whether the revocation store marks it as "
+    "revoked. It only reads: it creates no file, and a yakiire home that does not exist yet "
+    "counts as an empty store."
+)
+
+LEDGER_GROUP_HELP: Final = "Read the append-only ledger of approvals and changes."
+LEDGER_SHOW_SUMMARY: Final = "Check the ledger chain, then list the newest events."
+LEDGER_SHOW_HELP: Final = (
+    "Check the ledger chain first and print chain: ok or chain: tampered, then list the newest "
+    "events, oldest first, as the ledger copy holds them. The exit status is 0 even when the "
+    "chain is tampered; use ledger verify for a status that fails."
+)
+LEDGER_VERIFY_SUMMARY: Final = "Recompute the ledger chain and compare it with its copy."
+LEDGER_VERIFY_HELP: Final = (
+    "Recompute every hash and link of the ledger and compare the copy of the ledger line by "
+    "line. Exit 0 when the chain holds, 1 when it is tampered, 2 when the store cannot be read. "
+    "With --anchor the head hash must also be the one you saved."
+)
+
+POLICY_GROUP_HELP: Final = "Show or check the security policy."
+POLICY_SHOW_SUMMARY: Final = "Show the policy in force: the user policy tightened by the project's."
+POLICY_SHOW_HELP: Final = (
+    "Print the policy that applies here: the user policy in the yakiire home, tightened by the "
+    "project policy in .yakiire/security-policy.json. A project policy can only tighten; each "
+    "key it would loosen is ignored and named in a note. A missing file is the default policy."
+)
+POLICY_CHECK_SUMMARY: Final = "Check that one policy file is valid."
+POLICY_CHECK_HELP: Final = (
+    "Read one policy file and say whether it is valid. Exit 0 when it is, 1 when it is not "
+    "(the message names the place and the kind of problem, never the value), 2 when the file "
+    "cannot be read."
+)
