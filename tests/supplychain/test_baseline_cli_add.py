@@ -331,6 +331,23 @@ def test_a_file_name_that_could_drive_a_display_is_shown_escaped(tmp_path: Path)
     assert "evil" in text
 
 
+def test_the_path_of_the_baseline_file_is_shown_escaped_on_the_screen(tmp_path: Path) -> None:
+    """The `file:` line of the screen is the one place the operator's own --file text is shown: a
+    folder name that holds an escape byte must not reach the terminal as a control sequence."""
+    harness = Harness(tmp_path)
+    (harness.cwd / "out").mkdir()
+    name = "out/ba\x1b[2Jse.json"
+
+    result = harness.add("--file", name)
+
+    assert result.exit_code == 0, result.stderr
+    text = "".join(harness.terminal.writes)
+    assert "\x1b" not in text
+    shown = [line for line in text.splitlines() if line.startswith("file: ")]
+    assert len(shown) == 1
+    assert shown[0].endswith("ba\\x1b[2Jse.json")
+
+
 # --- where the file goes ------------------------------------------------------------------------
 
 
