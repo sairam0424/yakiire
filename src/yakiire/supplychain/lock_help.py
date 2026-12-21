@@ -299,3 +299,37 @@ BASELINE_EXIT_PARAGRAPH: Final = (
     "written), ledger_write_failed, ledger_tampered, store_error, bad_text and bad_usage, and "
     "baseline_invalid for a baseline that the parser of scan --baseline would refuse."
 )
+
+# --- lock verify (unit U11) ---------------------------------------------------------------------
+
+OPT_VERIFY_ROOT: Final = (
+    "The folder that holds the source trees of the entries: each entry is read at its own source "
+    "path below it, and a relative folder is taken from the current folder. When the installer "
+    "gives a resolver of its own, that one is used. With neither, the command exits 2 with reason "
+    "resolver_unavailable."
+)
+OPT_OFFLINE: Final = "Accepted and ignored: this build never uses the network to verify."
+OPT_QUICK: Final = (
+    "Leave out the scan_stale findings. An entry whose only finding was scan_stale is shown as ok."
+)
+OPT_RESCAN: Final = "Not available yet: the command exits 2 with reason rescan_unavailable."
+OPT_FROZEN: Final = (
+    "Exit 1 when any entry is not ok. Without it the exit status is 0 whatever was found."
+)
+
+VERIFY_SUMMARY: Final = "Check that what is on disk still matches what skills.lock approved."
+VERIFY_HELP: Final = (
+    "Compare every entry of skills.lock with its source tree, with the revocation store and with "
+    "the policy, and print one line per finding: ok, drift (source_changed or installed_modified), "
+    "missing, refused, revoked, provenance_below_policy, scan_stale, tier_changed, commit_mismatch "
+    "or unlocked. Nothing is repaired and skills.lock is never written. A run with no drift and no "
+    "revocation in the store writes nothing, creates nothing and needs no store. For each drift "
+    "finding a drift row is written to the ledger and then security.integrity.drift is "
+    "published, with the observed hash when it could be computed; for each revocation found in "
+    "the store security.revocation.hit is published and no row is written; a revocation by the "
+    "policy is shown and publishes nothing. The ledger is written only after the home passed the "
+    "check of the note above. The exit status is 0 whatever was found; with --frozen it is 1 when "
+    "any entry is not ok. Exit status: 0; 1 with --frozen and a finding; 2 for a bad option, no "
+    "source of trees (resolver_unavailable), --rescan (rescan_unavailable), an unsafe home, or a "
+    "policy, lock, store or ledger that cannot be read or written."
+)
