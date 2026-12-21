@@ -54,6 +54,7 @@ OTHER_TIER_WORD_PACKAGES: Final = ("market/",)
 MODULE_LEVEL: Final = "<module>"
 LAYERS: Final = "install/layers.py"
 CATALOG_MODEL: Final = "install/catalog_model.py"
+GATE_PLAN: Final = "install/gate_plan.py"
 
 type Site = tuple[str, str, str]
 
@@ -63,6 +64,10 @@ REVIEWED_SITES: Final[frozenset[Site]] = frozenset(
         (LAYERS, "_with_always_on", "always_on"),
         (LAYERS, "merge_layers_capped", "merge_layers"),
         (CATALOG_MODEL, "always_on", "is_always_on"),
+        # the gated apply path (wave 8, tranche T5): one gate candidate per skill, from the capped
+        # catalog
+        (GATE_PLAN, "_skill_candidate", "candidate_of"),
+        (GATE_PLAN, "_skill_candidate", "skill_item"),
     }
 )
 
