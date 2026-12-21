@@ -372,8 +372,8 @@ def run_revoke(
     as_json: bool,
 ) -> CommandResult:
     """Revoke what the one selector names, record it, and list the user-lock entries it hits."""
+    from yakiire.supplychain import revocation
     from yakiire.supplychain.lock_context import open_ledger, resolve_home, write_home
-    from yakiire.supplychain.revocation import emit_managed_settings
 
     chosen = choose_selector(
         hash_hex=hash_hex,
@@ -417,7 +417,7 @@ def run_revoke(
             actor=actor,
         )
         keys, notes = _matching_keys(handle.conn, home, deps)
-        managed = emit_managed_settings(feed.entries) if emit_managed else None
+        managed = revocation.emit_managed_settings(feed.entries) if emit_managed else None
         return _import_result(outcome, feed, keys, notes, managed=managed, as_json=as_json)
     finally:
         handle.close()
