@@ -9,7 +9,7 @@ source module is imported at the top: the code under test is imported inside the
 import dataclasses
 import json
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -31,6 +31,20 @@ if TYPE_CHECKING:
 FIXTURES: Final = Path(__file__).resolve().parents[1] / "fixtures" / "security"
 FIXED_MS: Final = 1_800_000_000_000
 NO_SUCH_OPTION: Final = "No such option"
+
+
+# A help page read by a test must not depend on the machine: CI forces colour, and Rich then splits
+# an option such as --hash between escape codes. Unset the variables that force it, ask for none.
+PLAIN_HELP_ENV: Final[dict[str, str | None]] = {
+    "COLUMNS": "200",
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "CI": None,
+    "GITHUB_ACTIONS": None,
+    "FORCE_COLOR": None,
+    "PY_COLORS": None,
+    "TERMINAL_WIDTH": None,
+}
 
 
 class Session:
@@ -64,7 +78,7 @@ class Session:
     def lock_file(self) -> Path:
         return self.home / "skills.lock"
 
-    def invoke(self, *args: str) -> Result:
+    def invoke(self, *args: str, env: Mapping[str, str | None] | None = None) -> Result:
         from yakiire.core.clock import FixedClock
         from yakiire.supplychain.cli_lock import build_lock_app
         from yakiire.supplychain.lock_context import default_deps
@@ -77,7 +91,7 @@ class Session:
             sink=self.sink,
             cwd=self.cwd,
         )
-        return CliRunner().invoke(build_lock_app(deps), [*args, "--home", str(self.home)])
+        return CliRunner().invoke(build_lock_app(deps), [*args, "--home", str(self.home)], env=env)
 
     def approve(self, *extra: str, key: str = BASIC_KEY, hash_hex: str | None = None) -> Result:
         digest = basic_entry().folder_hash if hash_hex is None else hash_hex

@@ -27,6 +27,7 @@ from tests.supplychain.lock_support import BASIC_KEY, HEX_A, basic_entry
 from tests.supplychain.lock_write_support import (
     FIXED_MS,
     NO_SUCH_OPTION,
+    PLAIN_HELP_ENV,
     Session,
     assert_refused_before_any_write,
     detail_of,
@@ -384,7 +385,7 @@ def test_there_is_no_such_option_and_nothing_is_written(tmp_path: Path, option: 
 
 def test_the_help_lists_the_selectors_and_not_a_scope(tmp_path: Path) -> None:
     session = session_with_entries(tmp_path)
-    result = revoke(session, "--help")
+    result = session.invoke("revoke", "--help", env=PLAIN_HELP_ENV)
     assert result.exit_code == 0, result.stderr
     for option in (
         "--hash",
