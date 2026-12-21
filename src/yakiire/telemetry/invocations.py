@@ -1,9 +1,11 @@
-"""The invocation builder, part 1 (S05 milestone M2): constants, row types, loader, lane chains.
+"""The invocation builder, parts 1 and 2 (S05 milestone M2): constants, row types, loader, lanes,
+and the activations of a session with OTel.
 
 This module reads what the M1 pipeline stored (`tel_session`, `tel_event`, `tel_api_request`) and
-holds the types the builder passes between its stages. Later stages of the same module find the
-skill activations and the dirty sessions; `inv_ownership` and `inv_write` build and store the
-`tel_invocation` rows. Nothing here writes, begins a transaction or prints.
+holds the types the builder passes between its stages. `find_activations` pairs the OTel
+`skill_activated` rows with the hook rows (spec 5.4 steps 2 to 5); later stages of the same module
+find the dirty sessions; `inv_ownership` and `inv_write` build and store the `tel_invocation`
+rows. Nothing here writes, begins a transaction or prints.
 
 Time. Every timestamp the pipeline writes is `YYYY-MM-DDTHH:MM:SS.mmmZ`. A boundary that is
 compared as a string in SQL (a horizon, a window edge, a retention cutoff) goes through `norm_ts`
@@ -19,11 +21,22 @@ Types. Flags that the table keeps as 0 or 1 (`name_redacted`, `load_failed`, `is
 `has_otel`) are `bool` here; the writer turns them back into integers. Rows are frozen slots
 dataclasses and the attribute mapping of an event is read-only.
 
+Pairing (`find_activations`). Rows are grouped by `prompt_id` (None is a group of its own) and
+taken in (time, coalesce(seq, -1), dedupe_key) order, the time compared as an instant, never as
+text. Each `skill_activated` row takes the first still-unpaired hook row of the same base kind
+(nested counts as agent) within `JOIN_TOL_MS` and, unless its name is redacted, of the same name.
+One activation exists per `skill_activated` row; a hook row that no OTel row takes is an attempt
+and is not returned (D-S05-10). Stacked typed commands therefore give one activation.
+
 PROPOSALS where the spec is silent: an attribute whose JSON value is not a string, a number or a
 boolean (null, list, object, NaN, infinity) is left out of `EventRow.attrs`; a lane has no implicit
 root, so the chain of a sub-agent ends at the last parent seen on any row, and `main` appears in a
 chain only when some row names it; `Invocation` refuses a `kind` or `quality` outside `KINDS` and
-`QUALITIES`, the two sets the table's CHECK constraints allow.
+`QUALITIES`, the two sets the table's CHECK constraints allow; a `skill_activated` row with no
+usable name, an unknown or missing `invocation_trigger` or a timestamp that does not parse is
+skipped (a corrupt row must not stop a build, and none of them can make an invocation); the
+decision request of an activation is the first Skill `tool_result` row, in content order, of its
+`tool_use_id` whose `request_id` names a stored request.
 
 Standard library, `core.clock` and `telemetry.pipeline_types` only. No network, no process start.
 """
@@ -48,10 +61,23 @@ KINDS: Final[tuple[str, ...]] = ("agent", "user", "nested", "inferred")
 QUALITIES: Final[tuple[str, ...]] = ("full", "degraded", "hook_only", "otel_only")
 MAIN_LANE: Final[str] = "main"
 
+HOOK_CHOSEN: Final[str] = "skill.agent_chosen"
+HOOK_TYPED: Final[str] = "skill.user_typed"
+HOOK_LOADED: Final[str] = "skill.loaded"
+HOOK_LOAD_FAILED: Final[str] = "skill.load_failed"
+OTEL_ACTIVATED: Final[str] = "skill_activated"
+OTEL_TOOL_RESULT: Final[str] = "tool_result"
+SKILL_TOOL: Final[str] = "Skill"
+REDACTED_NAMES: Final[frozenset[str]] = frozenset({"custom_skill", "third-party"})
+
 WindowScope = Literal["prompt", "sticky"]
 WINDOW_SCOPES: Final[tuple[str, ...]] = ("prompt", "sticky")
 
 _MS_PER_DAY: Final[int] = 86_400_000
+_TRIGGER_KINDS: Final[Mapping[str, str]] = MappingProxyType(
+    {"claude-proactive": "agent", "user-slash": "user", "nested-skill": "nested"}
+)
+_HOOK_KINDS: Final[Mapping[str, str]] = MappingProxyType({HOOK_CHOSEN: "agent", HOOK_TYPED: "user"})
 _EMPTY_ATTRS: Final[Mapping[str, Scalar]] = MappingProxyType({})
 
 _SESSION_SQL: Final[str] = (
@@ -351,3 +377,205 @@ def lane_chains(
             current = parent
         chains[lane] = tuple(chain)
     return MappingProxyType(chains)
+
+
+@dataclass(frozen=True, slots=True)
+class Activation:
+    """One skill activation of a session with OTel, before ownership and cost.
+
+    `kind` is the kind of the `skill_activated` row; `paired` says whether a hook row took part;
+    `t0` is the earlier of the two timestamps, as the row wrote it; `source_dedupe_key` is the key
+    of the `skill_activated` row; `decision_request_key` is None for a typed skill and for an agent
+    skill whose decision request was not found.
+    """
+
+    skill_key: str
+    name_redacted: bool
+    kind: str
+    lane: str
+    prompt_id: str | None
+    tool_use_id: str | None
+    t0: str
+    source_dedupe_key: str
+    plugin_name: str | None
+    skill_source: str | None
+    skill_version: str | None
+    skill_sha256: str | None
+    decision_request_key: str | None
+    quality: str
+    paired: bool
+
+    def __post_init__(self) -> None:
+        if self.kind not in KINDS:
+            raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+        if self.quality not in QUALITIES:
+            raise ValueError(f"quality must be one of {', '.join(QUALITIES)}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Otel:
+    ms: int
+    row: EventRow
+    kind: str
+    name: str
+
+    @property
+    def base_kind(self) -> str:
+        return "agent" if self.kind == "nested" else self.kind
+
+
+@dataclass(frozen=True, slots=True)
+class _Hook:
+    ms: int
+    row: EventRow
+    kind: str
+    name: str | None
+
+
+def step7_key(a: Activation) -> tuple[str, str, str, str]:
+    """The order of spec 5.4 step 7: instant, skill, tool use id (None as ''), source row key."""
+    return (norm_ts(a.t0), a.skill_key, a.tool_use_id or "", a.source_dedupe_key)
+
+
+def _text_attr(row: EventRow, name: str) -> str | None:
+    value = row.attrs.get(name)
+    return value if isinstance(value, str) and value else None
+
+
+def _instant(row: EventRow) -> int | None:
+    try:
+        return parse_utc(row.ts)
+    except ValueError:
+        return None
+
+
+def _content_order(row: EventRow, ms: int) -> tuple[int, int, str]:
+    return (ms, -1 if row.seq is None else row.seq, row.dedupe_key)
+
+
+def _otel_rows(events: Sequence[EventRow]) -> list[_Otel]:
+    found: list[_Otel] = []
+    for row in events:
+        if row.event_name != OTEL_ACTIVATED:
+            continue
+        trigger = row.attrs.get("invocation_trigger")
+        kind = _TRIGGER_KINDS.get(trigger) if isinstance(trigger, str) else None
+        name = row.skill_key or _text_attr(row, "skill.name")
+        ms = _instant(row)
+        if kind is not None and name is not None and ms is not None:
+            found.append(_Otel(ms, row, kind, name))
+    return sorted(found, key=lambda item: _content_order(item.row, item.ms))
+
+
+def _hook_rows(events: Sequence[EventRow]) -> dict[str | None, list[_Hook]]:
+    found: list[_Hook] = []
+    for row in events:
+        kind = _HOOK_KINDS.get(row.event_name)
+        ms = _instant(row)
+        if kind is not None and ms is not None:
+            found.append(_Hook(ms, row, kind, row.skill_key or _text_attr(row, "skill")))
+    by_prompt: dict[str | None, list[_Hook]] = {}
+    for hook in sorted(found, key=lambda item: _content_order(item.row, item.ms)):
+        by_prompt.setdefault(hook.row.prompt_id, []).append(hook)
+    return by_prompt
+
+
+def _takes(otel: _Otel, hook: _Hook) -> bool:
+    if hook.kind != otel.base_kind or abs(otel.ms - hook.ms) > JOIN_TOL_MS:
+        return False
+    return otel.name in REDACTED_NAMES or otel.name == hook.name
+
+
+def _pair_all(
+    otel_rows: Sequence[_Otel], hooks: Mapping[str | None, Sequence[_Hook]]
+) -> list[tuple[_Otel, _Hook | None]]:
+    taken: dict[str | None, set[int]] = {}
+    pairs: list[tuple[_Otel, _Hook | None]] = []
+    for otel in otel_rows:
+        used = taken.setdefault(otel.row.prompt_id, set())
+        group = hooks.get(otel.row.prompt_id, ())
+        index = next(
+            (i for i, hook in enumerate(group) if i not in used and _takes(otel, hook)), None
+        )
+        if index is None:
+            pairs.append((otel, None))
+        else:
+            used.add(index)
+            pairs.append((otel, group[index]))
+    return pairs
+
+
+def _skill_results(events: Sequence[EventRow]) -> dict[str, list[EventRow]]:
+    by_tool_use: dict[str, list[EventRow]] = {}
+    for row in events:
+        is_skill_result = (
+            row.event_name == OTEL_TOOL_RESULT and row.attrs.get("tool_name") == SKILL_TOOL
+        )
+        if is_skill_result and row.tool_use_id:
+            by_tool_use.setdefault(row.tool_use_id, []).append(row)
+    return by_tool_use
+
+
+def _decision_request(
+    tool_use_id: str | None,
+    results: Mapping[str, Sequence[EventRow]],
+    request_keys: frozenset[str],
+) -> str | None:
+    if tool_use_id is None:
+        return None
+    for row in results.get(tool_use_id, ()):
+        if row.request_id is not None and row.request_id in request_keys:
+            return row.request_id
+    return None
+
+
+def _quality(otel: _Otel, hook: _Hook | None, decision: str | None) -> str:
+    if hook is None:
+        return "otel_only"
+    if otel.base_kind == "agent" and decision is None:
+        return "degraded"
+    return "full"
+
+
+def _activation(
+    otel: _Otel,
+    hook: _Hook | None,
+    results: Mapping[str, Sequence[EventRow]],
+    request_keys: frozenset[str],
+) -> Activation:
+    hook_name = None if hook is None else hook.name
+    tool_use_id = (None if hook is None else hook.row.tool_use_id) or otel.row.tool_use_id
+    decision = _decision_request(tool_use_id, results, request_keys)
+    return Activation(
+        skill_key=hook_name or otel.name,
+        name_redacted=hook_name is None and otel.name in REDACTED_NAMES,
+        kind=otel.kind,
+        lane=lane_of(otel.row),
+        prompt_id=otel.row.prompt_id,
+        tool_use_id=tool_use_id,
+        t0=hook.row.ts if hook is not None and hook.ms < otel.ms else otel.row.ts,
+        source_dedupe_key=otel.row.dedupe_key,
+        plugin_name=_text_attr(otel.row, "plugin.name"),
+        skill_source=_text_attr(otel.row, "skill.source"),
+        skill_version=None if hook is None else _text_attr(hook.row, "skill_version"),
+        skill_sha256=None if hook is None else _text_attr(hook.row, "skill_sha256"),
+        decision_request_key=decision,
+        quality=_quality(otel, hook, decision),
+        paired=hook is not None,
+    )
+
+
+def find_activations(session: SessionRows) -> tuple[Activation, ...]:
+    """The activations of a session with OTel, one per usable `skill_activated` row.
+
+    Pure: no SQL, no write, no change to `session`. A session without OTel gives `()` (its hook-only
+    path is built elsewhere). The result is ordered by `step7_key`, so it does not depend on the
+    order of `session.events`.
+    """
+    if not session.has_otel:
+        return ()
+    results = _skill_results(session.events)
+    request_keys = frozenset(request.request_key for request in session.requests)
+    pairs = _pair_all(_otel_rows(session.events), _hook_rows(session.events))
+    found = [_activation(otel, hook, results, request_keys) for otel, hook in pairs]
+    return tuple(sorted(found, key=step7_key))
