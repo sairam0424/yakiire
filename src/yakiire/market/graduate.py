@@ -164,11 +164,24 @@ def _bare(text: str) -> str:
     return text.removeprefix(HASH_PREFIX)
 
 
-def _check_direction(kind: MoveWord, plan: TierMovePlan) -> None:
-    rises = TIER_RANK[plan.to_tier] > TIER_RANK[plan.from_tier]
-    if kind == "graduation" and not rises:
+def _check_graduation_path(from_tier: Tier, to_tier: Tier) -> None:
+    """A graduation moves up, and a plugin enters always-on from core only.
+
+    The always-on gates take the plugin to be core already: C1 (age) is not asked again and A1
+    (tenure) reads the time the plugin entered its CURRENT tier, so a domain plugin would pass
+    with its domain time counted as core tenure (a security review). The rule is structural, not
+    a gate, so a reason that overrides failed gates does not lift it.
+    """
+    if TIER_RANK[to_tier] <= TIER_RANK[from_tier]:
         raise MoveError("a graduation moves a plugin up")
-    if kind == "demotion" and rises:
+    if to_tier is Tier.ALWAYS_ON and from_tier is not Tier.CORE:
+        raise MoveError("a plugin enters always-on from core only")
+
+
+def _check_direction(kind: MoveWord, plan: TierMovePlan) -> None:
+    if kind == "graduation":
+        _check_graduation_path(plan.from_tier, plan.to_tier)
+    elif TIER_RANK[plan.to_tier] > TIER_RANK[plan.from_tier]:
         raise MoveError("a demotion moves a plugin down")
 
 
@@ -296,11 +309,11 @@ def graduate_plugin(
 ) -> MoveCommit:
     """The graduation commit of `record` to `to_tier`; the gates must pass unless a reason is given.
 
-    A graduation moves a plugin up (`MoveError` otherwise). `config_sha256` is the digest of the
-    base configuration (`cfg` is that configuration; the gates are read from it).
+    A graduation moves a plugin up, and into always-on from core only (`MoveError` otherwise).
+    `config_sha256` is the digest of the base configuration (`cfg` is that configuration; the
+    gates are read from it).
     """
-    if TIER_RANK[to_tier] <= TIER_RANK[record.tier]:
-        raise MoveError("a graduation moves a plugin up")
+    _check_graduation_path(record.tier, to_tier)
     chosen = _override_reason(reason)
     result = evaluate_gates(to_tier, ev, cfg, now=now, budget=budget)
     if not result.passed and chosen is None:

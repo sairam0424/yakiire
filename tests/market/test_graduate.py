@@ -518,6 +518,49 @@ def test_a_graduation_that_does_not_go_up_is_refused_before_any_git_call() -> No
             )
 
 
+def test_a_plugin_enters_always_on_from_core_only_before_any_git_call() -> None:
+    ev = signals()
+    result = evaluate_gates(Tier.ALWAYS_ON, ev, CFG, now=NOW, budget=None)
+    with pytest.raises(MoveError, match="always-on from core only"):
+        graduate_plugin(
+            git=NO_GIT,
+            editor=NO_EDITOR,
+            base_commit="main",
+            record=domain_record(ev),
+            ev=ev,
+            cfg=CFG,
+            to_tier=Tier.ALWAYS_ON,
+            config_sha256=config_sha256(CFG),
+            now=NOW,
+            identity=IDENTITY,
+            reason="a reason does not lift a structural rule",
+        )
+    with pytest.raises(MoveError, match="always-on from core only"):
+        commit_tier_move(
+            kind="graduation",
+            result=result,
+            git=NO_GIT,
+            editor=NO_EDITOR,
+            base_commit="main",
+            record=domain_record(ev),
+            ev=ev,
+            to_tier=Tier.ALWAYS_ON,
+            area=None,
+            config_sha256=config_sha256(CFG),
+            now=NOW,
+            identity=IDENTITY,
+            reason=None,
+        )
+
+
+@pytest.mark.git
+def test_a_core_plugin_still_graduates_to_always_on(tmp_path: Path) -> None:
+    world = build_world(tmp_path, at_core=True)
+    ev = dataclasses.replace(signals(), current_tier=Tier.CORE)
+    moved = graduate(world, ev, record=core_record(ev), to_tier=Tier.ALWAYS_ON, reason="a reason")
+    assert (moved.plan.from_tier, moved.plan.to_tier) == (Tier.CORE, Tier.ALWAYS_ON)
+
+
 # --- a demotion goes through the same commit ----------------------------------------------------
 
 
