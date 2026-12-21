@@ -8,7 +8,8 @@ never load it.
 This part holds the plumbing every command shares, `ingest` (a replay of one OTLP/JSON file, or
 a drain of the hook spool), `rollup` (rebuild the invocations and the stored measures), `prune`
 (delete database rows past retention; the spool day files are never deleted, OD-W2-26 option A)
-and the two commands that ship before the network gate (S05-15): `otel-env` and `token create`.
+`measures` and `leaders` (reads of the stored data) and the two commands that ship before the
+network gate (S05-15): `otel-env` and `token create`.
 The command table is frozen by the M3 contract; the commands of later units are bound in
 `_register` only.
 
@@ -47,12 +48,15 @@ from yakiire.core.errors import ConfigError
 from yakiire.core.exitcodes import ExitCode
 from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes, write_private_file
 from yakiire.core.terminal import printable
+from yakiire.dash.read import LEADER_KEYS, WINDOW_DAYS, leader_rows, read_windows
 from yakiire.telemetry import otel_env, otlp, otlp_value
 from yakiire.telemetry.drain import _DEFAULT_MAX_BATCH as DRAIN_DEFAULT_MAX_BATCH
 from yakiire.telemetry.drain import STATE_FILE_NAME, drain_spool
 from yakiire.telemetry.inv_write import PruneSummary, read_install_identity
 from yakiire.telemetry.inv_write import prune as prune_rows
 from yakiire.telemetry.invocations import DeriveConfig
+from yakiire.telemetry.measure_display import NOT_AVAILABLE, present, render_text
+from yakiire.telemetry.measures import ANY, RETENTION_WINDOW, compute_measures, make_window
 from yakiire.telemetry.options import HomeOption
 from yakiire.telemetry.pipeline_types import (
     DecodeResult,
@@ -192,7 +196,8 @@ def mapped_errors(action: str) -> Iterator[None]:
 def open_readonly(paths: PipelinePaths) -> sqlite3.Connection:
     """The database of `paths` opened for reading, or exit 2 when there is none (nothing made)."""
     if not paths.db.is_file():
-        _fail(f"no telemetry database at {printable(str(paths.db))}", ExitCode.USAGE)
+        shown = printable(str(paths.db))
+        _fail(f"no telemetry database at {shown} (nothing collected yet)", ExitCode.USAGE)
     try:
         return open_store_readonly(paths.db)
     except ConfigError as exc:
@@ -576,6 +581,100 @@ def token_create(
     typer.echo(printable(str(target)))
 
 
+# --- measures and leaders ---------------------------------------------------
+
+READ_JSON_SCHEMA: Final[int] = 1  # `measures --json` and `leaders --json`
+LEADERS_MAX_LIMIT: Final[int] = 200
+LEADERS_DAYS_REFUSED: Final[str] = (
+    "stored windows exist for 28 and 7 days; use measures SKILL --days N"
+)
+NO_MEASURES_YET: Final[str] = "no stored measures yet (run `yakiire telemetry rollup`)"
+
+
+def measures_command(
+    skill: Annotated[str, typer.Argument(help="The skill to measure.")],
+    days: DaysOption = RETENTION_WINDOW,
+    as_of: AsOfOption = None,
+    agent: AgentOption = None,
+    team: TeamOption = None,
+    home: HomeOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Measure one skill over any window, computed live from the stored invocations."""
+    day = as_of if as_of is not None else today_utc()
+    with mapped_errors("read the telemetry database"):
+        conn = open_readonly(paths(home))
+        try:
+            found = compute_measures(conn, skill, day, days, agent or ANY, team or ANY)
+        except (ValueError, OverflowError) as exc:  # an empty skill, a bad day or length
+            _fail(f"cannot measure: {printable(str(exc))}", ExitCode.USAGE)
+        finally:
+            conn.close()
+    if as_json:
+        emit_json({"schema": READ_JSON_SCHEMA, **present(found, "owner")})
+    else:
+        typer.echo(render_text(found))  # prints the skill name through `printable` itself
+
+
+def _cell_text(value: object) -> str:
+    """A ranking cell as text: no data prints `n/a`, never 0; a float keeps two decimals."""
+    return (
+        NOT_AVAILABLE
+        if value is None
+        else f"{value:.2f}"
+        if isinstance(value, float)
+        else str(value)
+    )
+
+
+def leaders_command(
+    by: Annotated[
+        str, typer.Option("--by", help="Ranking: users, usage, cost, errors or retention.")
+    ] = "users",
+    days: DaysOption = RETENTION_WINDOW,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, max=LEADERS_MAX_LIMIT, help="Most skills listed.")
+    ] = 20,
+    agent: AgentOption = None,
+    home: HomeOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Rank the skills of the newest stored window (owner view: exact counts, no floor)."""
+    if days not in WINDOW_DAYS:
+        _fail(LEADERS_DAYS_REFUSED, ExitCode.USAGE)
+    if by not in LEADER_KEYS:
+        _fail(f"--by must be one of {', '.join(LEADER_KEYS)}", ExitCode.USAGE)
+    chosen = agent or ANY
+    with mapped_errors("read the stored measures"):
+        conn = open_readonly(paths(home))
+        try:
+            windows = read_windows(conn, window_days=days, agent=chosen)
+        finally:
+            conn.close()
+    rows = leader_rows(windows, by=by, surface="owner", limit=limit)
+    end = windows[0].window_end if windows else None
+    if as_json:
+        emit_json(
+            {"schema": READ_JSON_SCHEMA, "by": by, "days": days, "window_end": end, "rows": rows}
+        )
+    elif end is None:
+        typer.echo(NO_MEASURES_YET)
+    else:
+        first = make_window(end, days).start_day
+        typer.echo(
+            f"leaders by {by}  window {first}..{printable(end)} ({days}d)"
+            f"  agent {printable(chosen)}"
+        )
+        for row in rows:
+            value, invoked, users = (
+                _cell_text(row[key]) for key in ("value", "invocations", "users")
+            )
+            typer.echo(
+                f"{row['rank']:>3}  {printable(str(row['skill_key']))}  value {value}"
+                f"  invocations {invoked}  users {users}"
+            )
+
+
 # --- the app and its registration ---------------------------------------------------
 
 
@@ -598,6 +697,8 @@ def _register(app: typer.Typer) -> None:
     """Bind every pipeline command on `app`; later units add their commands here only."""
     app.command("ingest")(ingest_command)
     app.command("rollup")(rollup_command)
+    app.command("measures")(measures_command)
+    app.command("leaders")(leaders_command)
     app.command("prune")(prune_command)
     app.command("otel-env")(otel_env_command)
     app.add_typer(_build_token_app(), name="token")
