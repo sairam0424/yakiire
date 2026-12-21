@@ -290,6 +290,57 @@ def test_the_three_scopes_pass_in_every_spelling(scope: str) -> None:
     )
 
 
+def test_the_accepted_scopes_are_exactly_the_three_of_the_contract() -> None:
+    assert proc_rules.SCOPES == ("user", "project", "local")
+
+
+# `managed` is a scope claude reports in its registry (REGISTRY_SCOPES) but yakiire never passes
+# on the command line, so it is the value a widened rule would be tempted to add.
+NOT_SCOPES = ["managed", "User", "USER", "Local", "", " user", "user ", "users", "all", "global"]
+SCOPE_SPELLINGS = [
+    pytest.param(("-s",), id="short"),
+    pytest.param(("--scope",), id="long"),
+    pytest.param(("--scope=",), id="long-equals"),
+]
+
+
+def scope_options(spelling: tuple[str, ...], value: str) -> list[str]:
+    if spelling[0] == "--scope=":
+        return [f"--scope={value}"]
+    return [*spelling, value]
+
+
+@pytest.mark.parametrize("verb", ["install", "update", "uninstall"])
+@pytest.mark.parametrize("spelling", SCOPE_SPELLINGS)
+@pytest.mark.parametrize("value", NOT_SCOPES)
+def test_a_value_outside_the_three_scopes_is_refused_in_every_spelling(
+    verb: str, spelling: tuple[str, ...], value: str
+) -> None:
+    tail = ["plugin", verb, "x@y", *scope_options(spelling, value)]
+    violation = proc_rules.claude_violation(tail)
+    assert violation is not None
+    assert violation[0] == (4 if spelling[0] == "--scope=" else 5)
+    assert "managed" not in violation[1]
+
+
+@pytest.mark.parametrize("spelling", [SCOPE_SPELLINGS[1], SCOPE_SPELLINGS[2]])
+@pytest.mark.parametrize("value", NOT_SCOPES)
+def test_marketplace_add_refuses_a_value_outside_the_three_scopes_in_both_spellings(
+    spelling: tuple[str, ...], value: str
+) -> None:
+    tail = ["plugin", "marketplace", "add", SOURCE, *scope_options(spelling, value)]
+    violation = proc_rules.claude_violation(tail)
+    assert violation is not None
+    assert violation[0] == (5 if spelling[0] == "--scope=" else 6)
+
+
+@pytest.mark.parametrize("value", NOT_SCOPES)
+def test_a_scope_outside_the_three_never_reaches_a_started_claude(world: World, value: str) -> None:
+    with pytest.raises(ProcRefused, match="claude is refused: argument number "):
+        start(world, ["claude", "plugin", "install", "x@y", "-s", value])
+    assert calls(world) == []
+
+
 def test_the_shapes_are_the_ones_of_the_contract() -> None:
     words = {shape.words for shape in proc_rules.CLAUDE_SHAPES}
     assert words == {
