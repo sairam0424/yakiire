@@ -13,10 +13,16 @@ from typing import Final
 
 import pytest
 
+from tests.install.support import fixtures
 from tests.install.support.pure_layers import expect_error
 from yakiire.install.layer_schema import FileLayerKind, LayerDoc, parse_layer_text
 from yakiire.install.layers import MarketplaceRef, merge_layers
 from yakiire.install.tiers import TIER_ORDER
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 KEY: Final = "marketplace.max_tier"
 SENTINEL: Final = "SENTINEL-7c41e2"

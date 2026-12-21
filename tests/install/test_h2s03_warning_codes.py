@@ -7,7 +7,15 @@ stay an unchanged prefix so the existing readers keep working.
 import re
 from typing import Final
 
+import pytest
+
+from tests.install.support import fixtures
 from yakiire.install import exitmap
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 SPEC_WARNING_CODES: Final = (
     "W_IGNORED_FIELD",

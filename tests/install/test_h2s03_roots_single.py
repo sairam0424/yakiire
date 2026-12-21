@@ -7,8 +7,10 @@ The hole is made unreachable instead: exactly one file named `roots.py` exists b
 path is `install/roots.py`, and a function named `default_roots` is defined only there.
 
 Mutation check: add `install/sub/roots.py` holding `def default_roots(): ...` and the first two
-tests turn red while the name-keyed scan stays green. The last tests run the same helpers over a
-synthetic tree so that they are known to fail on such a file.
+tests turn red. The name-keyed scan is not designed to catch a nested `roots.py`: it can go red or
+stay green by accident (it keys its table on the bare file name, so the nested file may overwrite
+the top entry), which is why the two tests here are the real guard and not that scan. The last
+tests run the same helpers over a synthetic tree so that they are known to fail on such a file.
 """
 
 import ast

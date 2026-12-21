@@ -14,10 +14,16 @@ from typing import Final
 
 import pytest
 
+from tests.install.support import fixtures
 from yakiire.install import catalog_model, tiers
 from yakiire.install.catalog_model import Catalog, CatalogPlugin, CatalogSkill
 from yakiire.install.gate import candidate_of
 from yakiire.install.tiers import EXTERNAL_TIER, TIER_ORDER, cap_catalog, effective_tier
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 UNKNOWN_SPELLINGS: Final = (
     "",

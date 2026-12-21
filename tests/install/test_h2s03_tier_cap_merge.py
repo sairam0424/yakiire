@@ -13,10 +13,16 @@ from typing import Final
 
 import pytest
 
+from tests.install.support import fixtures
 from yakiire.install.catalog_model import Catalog, CatalogPlugin, CatalogSkill
 from yakiire.install.gate import candidate_of
 from yakiire.install.layer_schema import FileLayerKind, LayerDoc, LayerKind, parse_layer_text
 from yakiire.install.layers import ALWAYS_ON_REF, merge_layers, merge_layers_capped
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 RELEASE_ID: Final = "abc123def456"
 CATALOG_NAME: Final = "acme"

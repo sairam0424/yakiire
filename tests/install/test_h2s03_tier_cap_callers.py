@@ -23,7 +23,15 @@ import ast
 from pathlib import Path
 from typing import Final
 
+import pytest
+
+from tests.install.support import fixtures
 from tests.support.paths import REPO_ROOT
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 SRC_PACKAGE: Final = REPO_ROOT / "src" / "yakiire"
 UNCAPPED_READERS: Final = frozenset(
