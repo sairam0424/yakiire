@@ -11,8 +11,10 @@
 * `--no-scan` is a loosening command, not a bypass: it is refused for every tier that is named
   and is not `external` (an unknown spelling too), and for `external` it is an `ask` that only a
   human override can answer. An item with no tier at all is refused too.
-  An absent scanner is an allow with `W_UNSCANNED` (D-S03-24). Both compute the source hash in
-  the installer (a symlink or special file is refused, as for a staged skill).
+  A missing scanner is a broken install, not a loosening: it is denied as `scanner_missing` at
+  every tier, an item with no tier included (R-6b; it was an allow with `W_UNSCANNED`, D-S03-24).
+  Both the `--no-scan` and the missing-scanner path compute the source hash in the installer (a
+  symlink or special file is refused, as for a staged skill).
 * A revocation hook runs on every path, with the scanned or the installer hash, and a hit is a
   deny at every tier, whatever the approval.
 
@@ -39,6 +41,8 @@ Decision = Literal["allow", "ask", "deny"]
 DECISIONS: Final[tuple[Decision, ...]] = ("allow", "ask", "deny")
 
 UNSCANNED_WARNING: Final = "W_UNSCANNED"
+# The reason of the deny when no scanner is available and `--no-scan` was not given (R-6b).
+SCANNER_MISSING: Final = "scanner_missing"
 APPROVAL_OVERRIDE: Final = "override"
 # The one tier `--no-scan` may reach, and only as an override-only ask (S12: every other tier
 # relies on the scan). A tier named anything else, an unknown spelling included, is refused.
@@ -271,16 +275,14 @@ class ScanGate:
         if flagged and tier != NO_SCAN_TIER:
             return _deny("no_scan_refused_for_tier", {"gate": "skipped", "tier": tier})
         observed: dict[str, object] = {"gate": "skipped", "source_sha256": digest, "tier": tier}
-        if flagged:
-            return GateOutcome(
-                "ask",
-                "no_scan_requires_approval",
-                required={"approval": APPROVAL_OVERRIDE},
-                observed=observed,
-                warnings=(UNSCANNED_WARNING,),
-            )
+        if not flagged:
+            return _deny(SCANNER_MISSING, observed)
         return GateOutcome(
-            "allow", "scanner_absent", observed=observed, warnings=(UNSCANNED_WARNING,)
+            "ask",
+            "no_scan_requires_approval",
+            required={"approval": APPROVAL_OVERRIDE},
+            observed=observed,
+            warnings=(UNSCANNED_WARNING,),
         )
 
 
