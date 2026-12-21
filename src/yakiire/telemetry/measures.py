@@ -1,8 +1,8 @@
-"""The skill measures of S05, part 1: window, `SkillMeasures`, nearest rank, measures 1-4 and 11.
+"""The skill measures of S05: window, `SkillMeasures`, nearest rank, measures 1 to 9 and 11.
 
 This module reads `tel_invocation` (and `tel_session` for reach) and nothing else; it never writes,
-begins no transaction, prints nothing and imports no other pipeline module. Part 2 adds the
-remaining measures (5 to 10 and 12), `compute_measures` and the stored windows to this file.
+begins no transaction, prints nothing and imports no other pipeline module. Later units add the
+remaining measures (10 and 12), `compute_measures` and the stored windows to this file.
 
 Window (D9, spec 5.6). A window is `window_days` calendar days ending on `window_end`
 (`YYYY-MM-DD`) inclusive, so its first day is `window_end` minus `window_days - 1` days. A row of
@@ -35,6 +35,24 @@ Counts and ratios (spec 5.6):
   every row of that agent has kind `inferred`, else `hook` when any row has quality `full`,
   `degraded` or `hook_only`, else `otel` (D-S05-17).
 
+* measure 5 `cost`: over the rows with a non-NULL `cost_inv_micros` (n of them) `cost_mean_micros`
+  = sum / n as a float, `cost_p50_micros` and `cost_p90_micros`; `cost_decision_sum_micros`,
+  `cost_window_sum_micros` and `cost_tag_sum_micros` sum their column over its non-NULL values. Rows
+  of a session without OTel carry no cost, so a skill seen only there has every cost key None;
+* measure 6 `context`: `ctx_added_mean` (float) and `ctx_added_p50` over the non-NULL
+  `ctx_added_tokens`, `ctx_abs_p50` over the non-NULL `ctx_abs_tokens`;
+* measure 7 `latency`: `latency_p50_ms` and `latency_p90_ms` over the non-NULL `latency_ms`,
+  `load_p50_ms` over the non-NULL `load_ms`;
+* measure 8 `errors`: `errors_total` = sum of `error_count` (NULLs skipped), `inv_with_error` = rows
+  with `error_count >= 1`, `error_rate = inv_with_error / invocations` where `invocations` counts
+  EVERY row of the window (a ratio of invocation counts, not a user count). `errors_total` and
+  `error_rate` are None when no row carries an error count (D9: no data is None, never 0; a
+  PROPOSAL where the spec only names the zero-invocation case);
+* measure 9 `tools` and `models`: `tools` sums the parsed `tools_json` per tool, `models` counts
+  the invocations per `owner_model` (NULL skipped); both come ordered by `(-count, name)`. A
+  `tools_json` that is not text, not a JSON object, or holds a count that is not an integer of at
+  least 1 is skipped as a whole row and never raises (a PROPOSAL; the spec says only "skipped").
+
 Percentiles are nearest rank (`nearest_rank`, D17). Ties are broken by content (skill key, count),
 never by id or insertion order, so two runs over equal rows return equal results.
 
@@ -44,6 +62,7 @@ the display layer prints them through `core.terminal.printable` (S05-12).
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -109,6 +128,47 @@ _AGENTS_SQL: Final[str] = (
     "SELECT agent, COUNT(*), COUNT(CASE WHEN kind = 'inferred' THEN 1 END),"
     " COUNT(CASE WHEN quality IN ('full', 'degraded', 'hook_only') THEN 1 END)"
     " FROM tel_invocation WHERE skill_key = :skill AND " + _INV_FILTER + " GROUP BY agent"
+)
+_P50: Final[float] = 0.5
+_P90: Final[float] = 0.9
+
+#: The numeric columns whose non-NULL values a measure reads; one fixed statement per column.
+_VALUE_COLUMNS: Final[tuple[str, ...]] = (
+    "cost_inv_micros",
+    "ctx_added_tokens",
+    "ctx_abs_tokens",
+    "latency_ms",
+    "load_ms",
+)
+_VALUES_SQL: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        column: "SELECT "
+        + column
+        + " FROM tel_invocation WHERE skill_key = :skill AND "
+        + column
+        + " IS NOT NULL AND "
+        + _INV_FILTER
+        for column in _VALUE_COLUMNS
+    }
+)
+_COST_PARTS_SQL: Final[str] = (
+    "SELECT SUM(cost_decision_micros), SUM(cost_window_micros), SUM(cost_tag_micros)"
+    " FROM tel_invocation WHERE skill_key = :skill AND " + _INV_FILTER
+)
+_ERRORS_SQL: Final[str] = (
+    "SELECT COUNT(*), COUNT(error_count), SUM(error_count),"
+    " COUNT(CASE WHEN error_count >= 1 THEN 1 END)"
+    " FROM tel_invocation WHERE skill_key = :skill AND " + _INV_FILTER
+)
+_TOOLS_SQL: Final[str] = (
+    "SELECT tools_json FROM tel_invocation WHERE skill_key = :skill AND tools_json IS NOT NULL AND "
+    + _INV_FILTER
+)
+_MODELS_SQL: Final[str] = (
+    "SELECT owner_model, COUNT(*) FROM tel_invocation"
+    " WHERE skill_key = :skill AND owner_model IS NOT NULL AND "
+    + _INV_FILTER
+    + " GROUP BY owner_model"
 )
 
 
@@ -267,3 +327,112 @@ def _coverage(rows: int, inferred: int, hooked: int) -> str:
     if inferred == rows:
         return "inferred"
     return "hook" if hooked else "otel"
+
+
+def _values(
+    conn: sqlite3.Connection, skill_key: str, window: Window, column: str
+) -> list[int | float]:
+    """The non-NULL values of one numeric column over the skill's rows in the window."""
+    rows = conn.execute(_VALUES_SQL[column], window.params(skill=skill_key)).fetchall()
+    return [row[0] for row in rows]
+
+
+def _mean(values: Sequence[int | float]) -> float | None:
+    """The arithmetic mean as a float, or None for no values."""
+    return sum(values) / len(values) if values else None
+
+
+def measure_cost(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 5: the mean and percentiles of the invocation cost, plus the sums of its parts.
+
+    The mean and the percentiles read only the rows that carry a cost (n of them): a NULL cost is
+    neither a row of the mean nor a zero in it.
+    """
+    totals = _values(conn, skill_key, window, "cost_inv_micros")
+    parts = conn.execute(_COST_PARTS_SQL, window.params(skill=skill_key)).fetchone()
+    return {
+        "cost_mean_micros": _mean(totals),
+        "cost_p50_micros": nearest_rank(totals, _P50),
+        "cost_p90_micros": nearest_rank(totals, _P90),
+        "cost_decision_sum_micros": parts[0],
+        "cost_window_sum_micros": parts[1],
+        "cost_tag_sum_micros": parts[2],
+    }
+
+
+def measure_context(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 6: the context a skill adds (mean and median) and the absolute context (median)."""
+    added = _values(conn, skill_key, window, "ctx_added_tokens")
+    absolute = _values(conn, skill_key, window, "ctx_abs_tokens")
+    return {
+        "ctx_added_mean": _mean(added),
+        "ctx_added_p50": nearest_rank(added, _P50),
+        "ctx_abs_p50": nearest_rank(absolute, _P50),
+    }
+
+
+def measure_latency(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 7: the latency percentiles of an invocation and the median load time."""
+    latency = _values(conn, skill_key, window, "latency_ms")
+    load = _values(conn, skill_key, window, "load_ms")
+    return {
+        "latency_p50_ms": nearest_rank(latency, _P50),
+        "latency_p90_ms": nearest_rank(latency, _P90),
+        "load_p50_ms": nearest_rank(load, _P50),
+    }
+
+
+def measure_errors(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 8: the error total, the invocations with an error and their share of all of them.
+
+    The share divides by every invocation of the window, not by users and not by the rows that
+    carry an error count; it is None (like the total) when no row carries one.
+    """
+    row = conn.execute(_ERRORS_SQL, window.params(skill=skill_key)).fetchone()
+    invocations, with_count, total, failing = int(row[0]), int(row[1]), row[2], int(row[3])
+    return {
+        "errors_total": total,
+        "inv_with_error": failing,
+        "error_rate": _ratio(failing, invocations) if with_count else None,
+    }
+
+
+def _parse_tools(text: object) -> dict[str, int] | None:
+    """A `tools_json` as a mapping of tool name to call count, or None when it is malformed.
+
+    Malformed is: not text, not JSON (including a document nested past the parser's limit), not an
+    object, or an object with a count that is not an integer of at least 1. A bool is not a count.
+    """
+    if not isinstance(text, str):
+        return None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    counts: dict[str, int] = {}
+    for name, count in parsed.items():
+        if type(count) is not int or count < 1:
+            return None
+        counts[str(name)] = count
+    return counts
+
+
+def _ranked(counts: Mapping[str, int]) -> dict[str, int]:
+    """The counts as a new mapping ordered by `(-count, name)`: a tie is broken by the name."""
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def measure_tools(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 9: the tool calls made inside the skill and the models that owned its invocations."""
+    calls: dict[str, int] = {}
+    for row in conn.execute(_TOOLS_SQL, window.params(skill=skill_key)).fetchall():
+        parsed = _parse_tools(row[0])
+        for name, count in (parsed or {}).items():
+            calls[name] = calls.get(name, 0) + count
+    models = {
+        str(row[0]): int(row[1])
+        for row in conn.execute(_MODELS_SQL, window.params(skill=skill_key)).fetchall()
+    }
+    return {"tools": _ranked(calls), "models": _ranked(models)}
