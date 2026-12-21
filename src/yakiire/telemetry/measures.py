@@ -2,8 +2,8 @@
 
 This module reads `tel_invocation` (and `tel_session` for reach, `tel_skill_version` for measure 10
 and `tel_install_event` for measure 12) and nothing else; it never writes, begins no transaction,
-prints nothing and imports no other pipeline module. Later units add `compute_measures` and the
-stored windows to this file.
+prints nothing and imports no other pipeline module. `compute_measures` merges the twelve measures
+of one skill and window; a later unit adds the stored windows to this file.
 
 Window (D9, spec 5.6). A window is `window_days` calendar days ending on `window_end`
 (`YYYY-MM-DD`) inclusive, so its first day is `window_end` minus `window_days - 1` days. A row of
@@ -74,6 +74,14 @@ Counts and ratios (spec 5.6):
   `tools_json` that is not text, not a JSON object, or holds a count that is not an integer of at
   least 1 is skipped as a whole row and never raises (a PROPOSAL; the spec says only "skipped").
 
+Window quality (D18): the worst quality among the rows of the window (the rows every measure
+reads), by the order `full` < `degraded` < `otel_only` < `hook_only`; a window without rows is
+`full`, so a skill that was never seen is not reported as degraded.
+
+`compute_measures` runs its statements one after the other and begins no transaction (a read
+function never does), so a rollup that commits between two of them can show a count and a ratio of
+different moments; a caller that needs one snapshot calls it inside its own read transaction.
+
 Percentiles are nearest rank (`nearest_rank`, D17). Ties are broken by content (skill key, count),
 never by id or insertion order, so two runs over equal rows return equal results.
 
@@ -86,10 +94,10 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final
+from typing import Final, cast
 
 from yakiire.core.clock import format_utc_ms, parse_utc
 
@@ -105,6 +113,8 @@ MIN_GROUP: Final[int] = 3
 CO_USE_TOP: Final[int] = 10
 #: The agent or team filter value that keeps every row.
 ANY: Final[str] = "*"
+#: The row qualities from the best to the worst; a window takes the worst of its rows (D18).
+QUALITY_ORDER: Final[tuple[str, ...]] = ("full", "degraded", "otel_only", "hook_only")
 
 _MS_PER_DAY: Final[int] = 86_400_000
 
@@ -221,6 +231,9 @@ _SKILL_USERS_SQL: Final[str] = (
 )
 #: The install actions that leave a skill installed (a `remove` does not).
 _INSTALLED_ACTIONS: Final[frozenset[str]] = frozenset({"install", "update"})
+_QUALITIES_SQL: Final[str] = (
+    "SELECT DISTINCT quality FROM tel_invocation WHERE skill_key = :skill AND " + _INV_FILTER
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,3 +552,67 @@ def measure_installs(conn: sqlite3.Connection, skill_key: str, window: Window) -
         "adoption": adoption,
         "adopters": adopters,
     }
+
+
+def worst_quality(qualities: Iterable[str]) -> str:
+    """The worst of the row qualities by `QUALITY_ORDER` (D18); `full` when there is none.
+
+    A quality outside `QUALITY_ORDER` is a `ValueError` whose text does not carry the value.
+    """
+    rank = {quality: index for index, quality in enumerate(QUALITY_ORDER)}
+    worst = 0
+    for quality in qualities:
+        if quality not in rank:
+            raise ValueError("a row quality is not one of " + ", ".join(QUALITY_ORDER))
+        worst = max(worst, rank[quality])
+    return QUALITY_ORDER[worst]
+
+
+def window_quality(conn: sqlite3.Connection, skill_key: str, window: Window) -> str:
+    """The quality of a window: the worst quality among the rows the measures read (D18)."""
+    rows = conn.execute(_QUALITIES_SQL, window.params(skill=skill_key)).fetchall()
+    return worst_quality(str(row[0]) for row in rows)
+
+
+def compute_measures(
+    conn: sqlite3.Connection,
+    skill_key: str,
+    window_end: str,
+    window_days: int = RETENTION_WINDOW,
+    agent: str = ANY,
+    team: str = ANY,
+) -> SkillMeasures:
+    """The twelve measures of `skill_key` over the `window_days` days ending on `window_end`.
+
+    `agent` and `team` narrow the rows (`'*'` keeps every one). Read only: nothing is written and
+    no transaction is begun. A skill without rows gets zero counts and None for every ratio whose
+    denominator is zero, every percentile and every mean. An empty `skill_key`, a `window_end` that
+    is not a `YYYY-MM-DD` day and a `window_days` under 1 are a `ValueError`.
+    """
+    if not skill_key:
+        raise ValueError("skill_key must not be empty")
+    window = make_window(window_end, window_days, agent, team)
+    usage = measure_usage(conn, skill_key, window)
+    data: dict[str, object] = {
+        **usage,
+        **measure_retention(conn, skill_key, window),
+        **measure_reach(conn, window, cast(int, usage["users"])),
+        **measure_co_use(conn, skill_key, window),
+        **measure_cost(conn, skill_key, window),
+        **measure_context(conn, skill_key, window),
+        **measure_latency(conn, skill_key, window),
+        **measure_errors(conn, skill_key, window),
+        **measure_tools(conn, skill_key, window),
+        **measure_versions(conn, skill_key, window),
+        **measure_agents(conn, skill_key, window),
+        **measure_installs(conn, skill_key, window),
+    }
+    return SkillMeasures(
+        skill_key=skill_key,
+        window_end=window_end,
+        window_days=window_days,
+        agent=agent,
+        team=team,
+        quality=window_quality(conn, skill_key, window),
+        data=data,
+    )
