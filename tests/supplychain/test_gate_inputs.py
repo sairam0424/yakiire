@@ -2,8 +2,9 @@
 
 Design review S12G-4 to S12G-8 and decision D3 (OD-W2-15 option A), as tests:
 
-- the revocation feed (D3, S12G-5): no view, or a view that never saw a feed, means "no feed
-  configured" and rule 3 is skipped, with `observed["feed"] == "none"`; an age is judged strictly
+- the revocation feed (D3, S12G-5, D-6): no view means "no feed configured" and rule 3 is skipped,
+  with `observed["feed"] == "none"`, while a view that never saw a feed is a configured feed that
+  was never fetched: stale, a deny at the reviewed tiers; an age is judged strictly
   (more than 24 hours warns, more than 168 denies the reviewed tiers: exactly 24 and exactly 168
   are still fresh and still fine), an age that is not a number is stale, the limits come from the
   policy, and the state is observed at every tier but denies only at always-on and core;
@@ -113,10 +114,13 @@ def test_no_view_means_no_feed_configured_and_rule_3_is_skipped(tmp_path: Path) 
     assert got.observed["warnings"] == ()
 
 
-def test_a_view_that_never_saw_a_feed_is_the_same_as_no_view(tmp_path: Path) -> None:
-    got = _aged(tmp_path, None)
-    assert (got.decision, got.reason) == ("allow", "evidence_sufficient")
-    assert got.observed["feed"] == "none"
+def test_a_view_that_never_saw_a_feed_is_stale_and_not_the_same_as_no_view(
+    tmp_path: Path,
+) -> None:
+    got = make(tmp_path, Setup(Case("core", level=2, never_fetched=True))).decide()
+    assert (got.decision, got.reason) == ("deny", "revocation_feed_stale")
+    assert got.observed["feed"] == "stale"
+    assert got.observed["feed_age_hours"] is None
 
 
 @pytest.mark.parametrize(

@@ -315,7 +315,9 @@ def provenance_for(
 @dataclass(frozen=True, slots=True)
 class Case:
     """The knobs of one row of the matrix (S12 6.3). `revoked` makes the view name the tree's own
-    hash; `view` False passes `revocations=None` ("no feed configured")."""
+    hash; `view` False passes `revocations=None` ("no feed configured"). `feed_age_hours` None
+    means "the row does not care": the view reports a fresh feed. `never_fetched` makes the view
+    report no age at all, a feed that is configured and was never fetched (D-6): stale."""
 
     tier: Tier = "external"
     recommendation: Verdict = "SAFE"
@@ -326,6 +328,7 @@ class Case:
     revoked: bool = False
     feed_age_hours: float | None = None
     view: bool = True
+    never_fetched: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,14 +379,27 @@ def candidate_for(
     )
 
 
+FRESH_FEED_AGE_HOURS: Final = 1.0
+
+
+def _view_age(case: Case) -> float | None:
+    """The age the fake view reports: none for a feed never fetched, the row's age when it names
+    one, and a fresh feed when the row does not care (an age of None is no longer "no feed")."""
+    if case.never_fetched:
+        return None
+    return FRESH_FEED_AGE_HOURS if case.feed_age_hours is None else case.feed_age_hours
+
+
 def build(case: Case, tree: Tree) -> Inputs:
     """The inputs of the gate for this case: a candidate whose provenance gives `case.level`, a
     scan of the tree, the ledger, and the revocation view."""
     signers, result, source_ref = provenance_for(case.level, tree.sha256)
     approvals = [FakeEvent(folder_hash=tree.sha256, tier=case.tier)] if case.approved else []
+    if case.never_fetched and case.feed_age_hours is not None:
+        raise ValueError("a feed that was never fetched has no age")
     view = (
         FakeRevocations(
-            feed_age_hours=case.feed_age_hours,
+            feed_age_hours=_view_age(case),
             skill_sha256s=[tree.sha256] if case.revoked else [],
         )
         if case.view or case.revoked
@@ -449,7 +465,8 @@ def expected_by_5_6(case: Case) -> tuple[str, str]:
     required = REQUIRED_LEVEL[case.tier]
     reviewed = case.tier in ("always-on", "core")
     has_view = case.view or case.revoked  # without a view nobody tells the gate any feed age
-    stale = has_view and case.feed_age_hours is not None and case.feed_age_hours > FEED_DENY_HOURS
+    too_old = case.feed_age_hours is not None and case.feed_age_hours > FEED_DENY_HOURS
+    stale = has_view and (case.never_fetched or too_old)  # a view with no age: never fetched
     if case.revoked:
         return "deny", "revoked"
     if not case.complete:

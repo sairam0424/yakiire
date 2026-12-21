@@ -250,9 +250,14 @@ def _status_of(value: object) -> ScanStatus:
 
 
 def scan_status_for(conn: sqlite3.Connection, skill_sha256: str) -> ScanStatus | None:
-    """`pass`, `warn` or `fail` from the latest result recorded for this hash (the latest
-    `created_at`), `fail` when the hash or one of the files recorded for it is revoked, None when
-    the hash is unknown. A store that cannot be read raises `StoreError`."""
+    """`pass`, `warn` or `fail` from the latest result recorded for this hash, `fail` when the hash
+    or one of the files recorded for it is revoked, None when the hash is unknown. A store that
+    cannot be read raises `StoreError`.
+
+    "Latest" means the largest result id, not the largest `created_at`: the id is a ULID from a
+    generator that never sorts backwards inside a process, so a clock stepped back cannot let an
+    older result win over a newer one. Ids made by two processes still follow the wall clock at
+    millisecond resolution; that residual limit is documented in W12."""
     files = read_rows(
         conn,
         _WHERE_ARTIFACT,
@@ -273,8 +278,7 @@ def scan_status_for(conn: sqlite3.Connection, skill_sha256: str) -> ScanStatus |
     latest = read_rows(
         conn,
         _WHERE_RESULT,
-        "SELECT scan_status FROM sec_scan_result WHERE skill_sha256 = ? "
-        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        "SELECT scan_status FROM sec_scan_result WHERE skill_sha256 = ? ORDER BY id DESC LIMIT 1",
         (skill_sha256,),
     )
     return _status_of(latest[0][0]) if latest else None

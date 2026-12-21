@@ -152,13 +152,15 @@ def test_spec_codes_are_a_subset_and_the_rest_are_labelled_proposals() -> None:
     assert {"E_LOCAL_MODIFICATION", "E_CROSS_DEVICE", "E_MCP_IN_PLUGIN"} <= exitmap.PROPOSED_CODES
 
 
-def test_the_warning_codes_are_the_five_of_the_spec() -> None:
+def test_the_warning_codes_are_the_five_of_the_spec_and_two_proposed() -> None:
     assert exitmap.WARNING_CODES == (
         "W_IGNORED_FIELD",
         "W_COMPONENT_NOT_INSTALLED",
         "W_UNSCANNED",
         "W_DEP_RANGE_UNCHECKED",
         "W_MCP_SURFACE",
+        "W_REGISTRY_VERSION",
+        "W_GIT_UNSAFE_REPO",
     )
 
 

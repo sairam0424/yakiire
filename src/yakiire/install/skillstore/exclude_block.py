@@ -17,11 +17,31 @@ it is rewritten through a temporary file and one `os.replace` in the same folder
 name carries a random token (a taken name is retried a few times, then refused), every byte is
 written (a short write is not the end) and the file is fsynced before the replace. The only write
 outside the jail.
+
+Git is asked, and its exit class is read (R-11): only the `--show-toplevel` question is classified.
+An exit of 128 that says "not a git repository" is a plain `skipped`; one that says "dubious
+ownership" or names `safe.directory` is `skipped_unsafe_repo` (nothing is written and
+`exclude_warning` gives the `W_GIT_UNSAFE_REPO` line for the caller); any other non-zero exit is
+`E_AGENT_CMD_FAILED` with the return code, so a missing git (127) or a usage error (129) is never
+mistaken for a folder outside a repository. The `info` folder is lstat'ed first: a link or a file
+there is refused, never followed.
+
+The read, the edit, the temporary write and the `os.replace` run under an exclusive `flock` taken
+on a descriptor of the `info` folder itself (opened `O_DIRECTORY | O_NOFOLLOW`, and ours), so no
+file is added beside the exclude file and a refusal leaves the folder as it was. `flock` locks the
+open file description, so a second call contends even inside one process. A lock still held when
+the deadline (`lock_timeout_s`, 10 s by default) passes is `E_PATH_ESCAPE` with reason `lock_busy`
+and the exclude file is untouched. The file holds one block per common dir that each call replaces
+wholesale, so the lock only removes the interleaving of the read-modify-write: it does not make two
+worktrees keep each other's block.
 """
 
+import errno
+import fcntl
 import os
 import secrets
 import stat
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +51,9 @@ from yakiire.core import proc
 from yakiire.core.safeio import UnsafeFile, read_untrusted_text
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.fsjail import AuditSink, write_all
+from yakiire.install.plan_model import PlanWarning
 from yakiire.install.roots import real
+from yakiire.install.skillstore.locks import InstallLock
 
 BEGIN_MARKER: Final = "# BEGIN yakiire managed entries"
 END_MARKER: Final = "# END yakiire managed entries"
@@ -46,15 +68,56 @@ READ_CHUNK_BYTES: Final = 1 << 16
 FILE_MODE: Final = 0o644
 TEMP_TOKEN_BYTES: Final = 8
 TEMP_ATTEMPTS: Final = 8
+LOCK_TIMEOUT_S: Final = 10.0
+LOCK_POLL_S: Final = 0.05
+LOCK_BUSY_PATH: Final = "info"
+GIT_FATAL_EXIT: Final = 128
+NOT_A_REPO_TEXT: Final = "not a git repository"
+UNSAFE_REPO_TEXTS: Final = ("dubious ownership", "safe.directory")
+UNSAFE_REPO_WARNING: Final = "W_GIT_UNSAFE_REPO"
+UNSAFE_REPO_ITEM: Final = "exclude block"
+UNSAFE_REPO_SUBJECT: Final = (
+    "git refused the repository (dubious ownership): the exclude block was not written"
+)
 
 Runner = Callable[..., proc.RunResult]
+Clock = Callable[[], float]
+Sleep = Callable[[float], None]
 
 
 @dataclass(frozen=True, slots=True)
 class ExcludeResult:
     path: Path | None
-    action: Literal["written", "noop", "removed", "skipped"]
+    action: Literal["written", "noop", "removed", "skipped", "skipped_unsafe_repo"]
     entries: tuple[str, ...] = ()
+
+
+type _Skip = Literal["skipped", "skipped_unsafe_repo"]
+
+
+@dataclass(frozen=True, slots=True)
+class _Reply:
+    """What one git call answered: the exit status and both outputs as stripped text."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Wait:
+    """How long to wait for the folder lock, read from which clock, paused with which sleep."""
+
+    timeout_s: float
+    clock: Clock
+    sleep: Sleep
+
+
+def exclude_warning(result: ExcludeResult) -> PlanWarning | None:
+    """The `W_GIT_UNSAFE_REPO` line for a repository git refused, else None."""
+    if result.action != "skipped_unsafe_repo":
+        return None
+    return PlanWarning(UNSAFE_REPO_WARNING, None, UNSAFE_REPO_ITEM, UNSAFE_REPO_SUBJECT)
 
 
 def block_entries(names: Sequence[str], *, prefix: str = "") -> tuple[str, ...]:
@@ -77,16 +140,25 @@ def write_exclude_block(
     audit: AuditSink | None = None,
     run: Runner = proc.run,
     timeout_s: float = GIT_TIMEOUT_S,
+    lock_timeout_s: float = LOCK_TIMEOUT_S,
+    clock: Clock = time.monotonic,
+    sleep: Sleep = time.sleep,
 ) -> ExcludeResult:
-    """Write (or, with no names, remove) the managed block; `skipped` outside a repository."""
+    """Write (or, with no names, remove) the managed block.
+
+    `skipped` is a folder outside a repository; `skipped_unsafe_repo` is a repository git refuses
+    for its ownership (see `exclude_warning`); any other git failure raises `E_AGENT_CMD_FAILED`.
+    The rewrite is serialised per common dir: a folder lock that stays held past `lock_timeout_s`
+    raises `E_PATH_ESCAPE` (reason `lock_busy`) and leaves the exclude file as it was.
+    """
     git = _Git(run, _git_env(home), timeout_s)
     root = real(scope_root)
     found = _locate(git, root)
-    if found is None:
-        return ExcludeResult(None, "skipped")
+    if isinstance(found, str):
+        return ExcludeResult(None, found)
     path, prefix = found
     entries = block_entries(names, prefix=prefix) if names else ()
-    action = _rewrite(path, entries, audit)
+    action = _rewrite(path, entries, audit, _Wait(lock_timeout_s, clock, sleep))
     return ExcludeResult(path, action, entries)
 
 
@@ -96,6 +168,11 @@ class _Git:
 
     def out(self, cwd: Path, *args: str) -> str | None:
         """Stdout of `git <args>` (one line, stripped), or None when git exits non-zero."""
+        reply = self.run(cwd, *args)
+        return None if reply.returncode != 0 else reply.stdout
+
+    def run(self, cwd: Path, *args: str) -> _Reply:
+        """`git <args>` as it answered: exit status, stdout and stderr (both stripped text)."""
         try:
             result = self._run(
                 ["git", *args],
@@ -108,10 +185,11 @@ class _Git:
             raise install_error(
                 "E_AGENT_CMD_FAILED", f"git could not be run: {exc}", {"program": "git"}
             ) from exc
-        if result.returncode != 0:
-            return None
-        text = result.stdout
-        return (text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text)).strip()
+        return _Reply(result.returncode, _text(result.stdout), _text(result.stderr))
+
+
+def _text(output: bytes | str) -> str:
+    return (output.decode("utf-8", "replace") if isinstance(output, bytes) else output).strip()
 
 
 def _git_env(home: Path) -> dict[str, str]:
@@ -129,11 +207,26 @@ def _git_env(home: Path) -> dict[str, str]:
     return env
 
 
-def _locate(git: _Git, root: Path) -> tuple[Path, str] | None:
-    top = git.out(root, "rev-parse", "--show-toplevel")
-    if top is None:
-        return None
-    toplevel = real(top)
+def _skip_class(reply: _Reply) -> _Skip:
+    """What a failed `--show-toplevel` means: a skip for the two known sentences, else an error."""
+    if reply.returncode == GIT_FATAL_EXIT:
+        said = reply.stderr.lower()
+        if any(text in said for text in UNSAFE_REPO_TEXTS):
+            return "skipped_unsafe_repo"
+        if NOT_A_REPO_TEXT in said:
+            return "skipped"
+    raise install_error(
+        "E_AGENT_CMD_FAILED",
+        f"git exited with status {reply.returncode}",
+        {"program": "git", "returncode": reply.returncode},
+    )
+
+
+def _locate(git: _Git, root: Path) -> tuple[Path, str] | _Skip:
+    top = git.run(root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return _skip_class(top)
+    toplevel = real(top.stdout)
     if not root.is_relative_to(toplevel):
         raise _refuse("toplevel", f"{toplevel} is not the scope root or a parent of it")
     git_dir_text = git.out(root, "rev-parse", "--git-dir")
@@ -201,6 +294,14 @@ def _small_text(path: Path) -> str:
 
 
 def _rewrite(
+    path: Path, entries: tuple[str, ...], audit: AuditSink | None, wait: _Wait
+) -> Literal["written", "noop", "removed"]:
+    _require_info_dir(path.parent)
+    with _lock_info_dir(path.parent, wait):
+        return _rewrite_locked(path, entries, audit)
+
+
+def _rewrite_locked(
     path: Path, entries: tuple[str, ...], audit: AuditSink | None
 ) -> Literal["written", "noop", "removed"]:
     existing = _read_exclude(path)
@@ -238,7 +339,6 @@ def _read_exclude(path: Path) -> bytes | None:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        _require_info_dir(path.parent)
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         raise _refuse("exclude_not_regular", f"{path} is not a plain file of ours")
@@ -263,6 +363,7 @@ def _read_capped(fd: int, path: Path) -> bytes:
 
 
 def _require_info_dir(info_dir: Path) -> None:
+    """The `info` folder is a real folder (a link or a file is refused, never followed), or made."""
     try:
         info = os.lstat(info_dir)
     except FileNotFoundError:
@@ -270,6 +371,43 @@ def _require_info_dir(info_dir: Path) -> None:
         return
     if not stat.S_ISDIR(info.st_mode):
         raise _refuse("info_not_a_folder", f"{info_dir} is not a folder")
+
+
+def _lock_info_dir(info_dir: Path, wait: _Wait) -> InstallLock:
+    """The exclusive lock on the `info` folder; one still held at the deadline is `lock_busy`."""
+    fd = _open_info_dir(info_dir)
+    deadline = wait.clock() + wait.timeout_s
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return InstallLock(fd)
+            except BlockingIOError:
+                if wait.clock() >= deadline:
+                    raise install_error(
+                        "E_PATH_ESCAPE",
+                        f"another install holds the lock of {info_dir}",
+                        {"reason": "lock_busy", "path": LOCK_BUSY_PATH},
+                    ) from None
+                wait.sleep(LOCK_POLL_S)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_info_dir(info_dir: Path) -> int:
+    """A descriptor of the `info` folder: a real folder (never a link) and ours, else refused."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(info_dir, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _refuse("info_not_a_folder", f"{info_dir} is not a folder") from exc
+        raise
+    if os.fstat(fd).st_uid != os.geteuid():
+        os.close(fd)
+        raise _refuse("info_not_ours", f"{info_dir} is not a folder of ours")
+    return fd
 
 
 def _atomic_write(path: Path, data: bytes) -> None:

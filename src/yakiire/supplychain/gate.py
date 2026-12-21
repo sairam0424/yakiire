@@ -11,7 +11,7 @@ The rules, in the order the gate applies them (GATE_RULE_ORDER); the first that 
  1. the policy forbids the asset, or a revocation matches    deny  revoked
     the tree cannot be hashed                               deny  tree_unhashable
     a symlink or a special file is in the tree              deny  tree_has_links
-    the scan is of another tree                             deny  input_mismatch
+    the scan is of another tree, or ran under another tier  deny  input_mismatch
  2. no scan, or an incomplete scan                          deny  scan_incomplete
     DO_NOT_INSTALL                                          deny  scan_do_not_install
  3. always-on or core, the feed older than the policy
@@ -37,9 +37,21 @@ into an allow, and the ledger is asked only for an ask.
 
 Decisions of the owner and the review that shape it: `revocations=None` means "no feed configured"
 and skips rule 3 (OD-W2-15 option A, D3); the argument has no default, so that leaving it out is a
-type error (S12G-6); the age of a feed is judged strictly (more than the limit), and an age that is
-not a finite number is stale; `now` must carry a time zone and is recorded as UTC. The scan
-argument is a `ScanResult`; no scan at all is an incomplete scan.
+type error (S12G-6); a view that reports no age is a feed that was configured and never fetched, and
+that is stale (D-6), so the caller passes `revocations=None` when it has no feed configured; the age
+of a feed is judged strictly (more than the limit), and an age that is not a finite number is stale;
+`now` must carry a time zone and is recorded as UTC. The scan argument is a `ScanResult`; no scan at
+all is an incomplete scan. A scan is bound to the candidate twice: by the folder hash of the tree
+and by the tier it ran under (`ScanResult.tier`, which decides which baseline counted). A scan whose
+tier is set and is not the candidate's tier is an `input_mismatch`; a scan with no tier applied no
+baseline at all, which is the strictest scan, so it stays valid at every tier.
+
+A plugin lock entry also names the folder hash of each skill it holds, and `verify` asks the
+revocation view about every one of them (D-5). The gate does the same at install: a candidate may
+carry `member_hashes`, they are judged beside the tree hash (the policy sees them, the view is asked
+once for each) and a hit denies as `revoked`, after the hit on the tree or a file. The gate does not
+bind the members to the tree and cannot tell a plugin that has members from one that has none: an
+empty tuple skips the check, and the caller that installs a plugin supplies the list.
 """
 
 import math
@@ -106,6 +118,7 @@ GATE_REASONS: Final = frozenset(GATE_RULE_ORDER)
 
 _REVIEWED: Final[tuple[Tier, ...]] = ("always-on", "core")
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
 _AGING: Final = "revocation_feed_aging"
 
 
@@ -130,7 +143,12 @@ class SourceRef:
 class InstallCandidate:
     """What is about to be installed. `tree` is the folder exactly as published (S03
     `source_sha256`, `yakiire-evals/` included): the gate hashes it, and that hash is the only one
-    that approvals, revocations and the lock ever see (D-X-8)."""
+    that approvals, revocations and the lock ever see (D-X-8).
+
+    `member_hashes` are the folder hashes of the skills that a plugin holds (64 lowercase hex
+    characters each, else ValueError), as the caller read them: the gate checks each against the
+    revocation view, like `verify` does, and does not bind them to `tree`. The default, an empty
+    tuple, checks nothing more (D-5)."""
 
     kind: Literal["plugin", "skill"]
     name: str
@@ -140,6 +158,12 @@ class InstallCandidate:
     version: str | None
     source: SourceRef
     provenance: ProvenanceResult | None
+    member_hashes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for index, digest in enumerate(self.member_hashes):
+            if not isinstance(digest, str) or _SHA256.fullmatch(digest) is None:
+                raise ValueError(f"member_hashes[{index}] must be 64 lowercase hex characters")
 
 
 def _plain(value: object) -> object:
@@ -188,6 +212,7 @@ class _Facts:
     manifest: TreeManifest | None
     scan_present: bool
     scan_hash: str | None
+    scan_tier: Tier | None
     recommendation: Recommendation | None
     is_complete: bool | None
     risk_class: str | None
@@ -215,9 +240,11 @@ def _manifest_of(tree: Path) -> TreeManifest | None:
 
 
 def _feed_of(policy: Policy, revocations: RevocationView | None) -> _Feed:
-    age = None if revocations is None else revocations.feed_age_hours
-    if age is None:
+    if revocations is None:
         return _Feed("none", None)
+    age = revocations.feed_age_hours
+    if age is None:
+        return _Feed("stale", None)  # configured and never fetched: "None is not fresh" (D-6)
     if not math.isfinite(age):
         return _Feed("stale", None)
     limits = policy.effective_feed_age
@@ -226,6 +253,41 @@ def _feed_of(policy: Policy, revocations: RevocationView | None) -> _Feed:
     if age > limits.warn:
         return _Feed("aging", age)
     return _Feed("fresh", age)
+
+
+def _revocation_hit(
+    revocations: RevocationView | None,
+    c: InstallCandidate,
+    scanned: str | None,
+    files: tuple[str, ...],
+    identity: str | None,
+) -> RevocationHit | None:
+    """The first revocation that matches: the tree, its files, name, origin and signer first, then
+    each member folder hash on its own (the way `verify` asks), so the tree hit keeps priority."""
+    if revocations is None:
+        return None
+    hit = revocations.is_revoked(
+        skill_sha256=scanned,
+        file_sha256s=files,
+        name=c.name,
+        asset_kind=c.kind,
+        origin=c.origin,
+        identity=identity,
+    )
+    if hit is not None:
+        return hit
+    for digest in c.member_hashes:
+        member_hit = revocations.is_revoked(
+            skill_sha256=digest,
+            file_sha256s=(),
+            name=None,
+            asset_kind=None,
+            origin=None,
+            identity=None,
+        )
+        if member_hit is not None:
+            return member_hit
+    return None
 
 
 def _signer_of(policy: Policy, result: ProvenanceResult | None) -> TrustedSigner | None:
@@ -249,23 +311,12 @@ def _gather(
         asset_kind=c.kind,
         name=c.name,
         catalog_id=f"{c.name}@{c.origin}",
-        skill_sha256s=() if scanned is None else (scanned,),
+        skill_sha256s=(*(() if scanned is None else (scanned,)), *c.member_hashes),
         file_sha256s=files,
         origin=c.origin,
         signer_identity=identity,
     )
-    hit = (
-        None
-        if revocations is None
-        else revocations.is_revoked(
-            skill_sha256=scanned,
-            file_sha256s=files,
-            name=c.name,
-            asset_kind=c.kind,
-            origin=c.origin,
-            identity=identity,
-        )
-    )
+    hit = _revocation_hit(revocations, c, scanned, files, identity)
     index_matches = scanned is not None and result is not None and result.content_hash == scanned
     level = provenance_level(
         result,
@@ -278,6 +329,7 @@ def _gather(
         manifest=manifest,
         scan_present=scan is not None,
         scan_hash=None if scan is None else scan.target.folder_hash,
+        scan_tier=None if scan is None else scan.tier,
         recommendation=None if scan is None else scan.risk.recommendation,
         is_complete=None if scan is None else scan.completeness.is_complete,
         risk_class=None if scan is None else scan.features.risk_class,
@@ -307,6 +359,8 @@ def _tree(f: _Facts) -> _Verdict | None:
         return "deny", "tree_has_links"
     if f.scan_present and f.scan_hash != manifest.folder_hash:
         return "deny", "input_mismatch"
+    if f.scan_tier is not None and f.scan_tier != f.candidate.tier:
+        return "deny", "input_mismatch"  # a baseline of another tier may have hidden findings
     return None
 
 
@@ -435,6 +489,7 @@ def _refused_tier(c: InstallCandidate, policy: Policy, now: datetime) -> GateDec
         manifest=None,
         scan_present=False,
         scan_hash=None,
+        scan_tier=None,
         recommendation=None,
         is_complete=None,
         risk_class=None,
@@ -460,7 +515,8 @@ def evaluate_install(
     """The decision for one candidate (S12 5.6, 6.3). See the module text for the rules.
 
     `revocations` has no default: pass the view of the revocation store, or None when no feed is
-    configured. A view or a ledger that cannot be read raises (`StoreError`) and so does a naive
+    configured (a view whose feed age is None is a feed that was never fetched: stale, D-6). A view
+    or a ledger that cannot be read raises (`StoreError`) and so does a naive
     `now` (`ValueError`); a ledger that does not verify makes an ask a deny.
     """
     if now.tzinfo is None or now.utcoffset() is None:

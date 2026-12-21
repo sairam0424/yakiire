@@ -128,7 +128,152 @@ T2: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2)
+# Tranche T3 (21 December 2026): wave 7 of segment 2 (the S03 install hardening: the tier cap of a
+# marketplace, the typed stage errors, the registry and installed-state findings). Six existing
+# install source files change behaviour that the findings name, and one existing test pins the
+# list of warning codes that the wave extends. The held answers D-4 (option 1) and
+# NEW-SCANNER-ABSENT (yes) were taken from the recommended options of the plan by the main loop on
+# 21 December 2026, on the owner's instruction to decide; nothing here is the owner's own answer
+# until the owner merges the pull request, and that merge is the approval of these rows. The base
+# is main as the owner merged PR #37.
+T3: Final = Tranche(
+    name="T3",
+    base="41c38dee881699b7715070d57a9947b58d3a37ad",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/exitmap.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: two proposed warning "
+                "codes, W_REGISTRY_VERSION and W_GIT_UNSAFE_REPO (R-11, R-12)"
+            ),
+            "src/yakiire/install/frozen.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: the frozen check "
+                "continues past an absent skills.lock entry instead of returning (R-12)"
+            ),
+            "src/yakiire/install/layer_schema.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: the key "
+                "marketplace.max_tier, accepted in a local layer only (D-4)"
+            ),
+            "src/yakiire/install/layers.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: merge_layers_capped, "
+                "which caps the declared tier of a catalog by the local max_tier (D-4)"
+            ),
+            "src/yakiire/install/skillstore/stage.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: typed "
+                "E_SKILL_INVALID reasons for a long name, a full disk and a name collision, and "
+                "a layout walk on directory descriptors (R-10)"
+            ),
+            "src/yakiire/install/state_file.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: installed claims are "
+                "grouped by scope and name, with an additive scoped map (R-12)"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_errors_exit_map.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: the pinned list of "
+                "warning codes gains W_REGISTRY_VERSION and W_GIT_UNSAFE_REPO (R-11, R-12)"
+            ),
+        }
+    ),
+)
+
+# Tranche T4 (21 December 2026): wave 5 of segment 2 (the S12 hardening: the revocation feed and
+# the gate inputs, the ledger and store findings, and the argument and environment rules of
+# core.proc). Eight existing source files and seven existing tests change because a finding
+# changes the behaviour that they pin (for example, a mirror one line behind the head approval was
+# accepted and now fails closed). The held answers D-5 (option 1), D-6 (option 2), D-8 (stage 2)
+# and S12G-4 (option 1) were taken from the recommended options of the plan by the main loop on 21
+# December 2026, on the owner's instruction to decide; nothing here is the owner's own answer until
+# the owner merges the pull request, and that merge is the approval of these rows. T3 belongs to
+# wave 7; the base is main as merged with PR #38 (the file of the last row arrived with PR #41).
+T4: Final = Tranche(
+    name="T4",
+    base="2b62f360301409526bae9960920ac68182ce3e15",
+    src=MappingProxyType(
+        {
+            "src/yakiire/core/proc.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: pick_env refuses "
+                "denied variable names, cosign joins the programs with an environment rule, a "
+                "timeout cap, a PATH refusal that names the entry, and the claude and "
+                "skillspector arguments are vetted by the tables of two sibling modules "
+                "(PROC-5, PROC-10, R-9, D-8)"
+            ),
+            "src/yakiire/supplychain/dbguard.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: write_transaction "
+                "refuses a nested transaction without rolling the caller back (R-8)"
+            ),
+            "src/yakiire/supplychain/gate.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: a feed that was "
+                "never fetched is stale at the reviewed tiers, member skill hashes are checked "
+                "against revocations, and a scan that ran under another tier is refused "
+                "(D-6, D-5, S12-gate-inputs)"
+            ),
+            "src/yakiire/supplychain/ledger.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: a head approval "
+                "without its mirror line fails closed (S12G-4 option 1)"
+            ),
+            "src/yakiire/supplychain/lock_revoke_cmd.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: lock revoke --import "
+                "passes authentic=True to import_feed, because the operator names the file and "
+                "no signature is checked in this version (D-6)"
+            ),
+            "src/yakiire/supplychain/revocation.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the largest serial "
+                "is refused, import_feed needs an authentic feed and keys its state per feed, "
+                "and the feed age is that of the oldest configured feed (D-6, S12G-5)"
+            ),
+            "src/yakiire/supplychain/store.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: scan_status_for "
+                "orders by insertion id, not by wall clock (R-8)"
+            ),
+            "src/yakiire/supplychain/views.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the text of the "
+                "revocation view says the feed age is that of the oldest configured feed, a "
+                "docstring only (D-6)"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/core/test_proc.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the expected "
+                "program set gains cosign, and the import pin lets proc.py import exactly its "
+                "two stdlib-only sibling modules, each of which imports only the standard "
+                "library (PROC-10, D-8)"
+            ),
+            "tests/install/skillstore/test_runner.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: a hostile token "
+                "moves from the arguments of claude plugin list, which the claude rules now "
+                "refuse, into the absolute path of plugin marketplace add (D-8)"
+            ),
+            "tests/supplychain/gate_support.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the fake revocation "
+                "view can report a feed that was never fetched, and a row that names no age "
+                "gets a fresh feed (D-6)"
+            ),
+            "tests/supplychain/store_support.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the helper that "
+                "imports a feed passes the new authenticity argument (D-6)"
+            ),
+            "tests/supplychain/test_gate_inputs.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: a view that never "
+                "saw a feed is now stale, not the same as no view (D-6)"
+            ),
+            "tests/supplychain/test_ledger_refusals.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: a mirror one line "
+                "behind the head approval is now refused, not accepted (S12G-4)"
+            ),
+            "tests/supplychain/test_revocation_feed.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the largest serial "
+                "is no longer accepted, and the feed age is that of the oldest feed (D-6, "
+                "S12G-5)"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))
