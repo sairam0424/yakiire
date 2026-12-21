@@ -42,6 +42,7 @@ from typing import Final
 from yakiire.core.errors import ConfigError
 from yakiire.core.ids import UlidGenerator
 from yakiire.install.adapters.base import AGENTS_SKILLS, require_skill_name
+from yakiire.install.apply_report import UNDELETABLE_REASONS, detail_notes
 from yakiire.install.dir_links import (
     DIR_MODES,
     apply_exclude,
@@ -85,7 +86,6 @@ _PER_OP_CODES: Final = frozenset(
 )
 # A removal that meets these is that op's failure; a poisoned target is never one of them.
 _REMOVE_PER_OP_CODES: Final = frozenset({"E_TARGET_NOT_MANAGED", "E_CROSS_DEVICE"})
-_UNDELETABLE_REASONS: Final = frozenset({"not_writable", "write_failed"})
 REASON_LOCK_BUSY: Final = "lock_busy"
 REASON_NO_EVIDENCE: Final = "no_gate_evidence"
 REASON_MISMATCH: Final = "target_mismatch"
@@ -253,7 +253,9 @@ class GatedDirectoryApplier:
             )
         except InstallError as error:
             if _is_per_op_remove_failure(error):
-                return OpResult(op, False, error_code=error.code, notes=(error.message,))
+                # No details field on a result: the reason and path travel as notes.
+                notes = (*detail_notes(error.details), error.message)
+                return OpResult(op, False, error_code=error.code, notes=notes)
             raise
         remaining = tuple(row for row in live if row.key != here)
         return OpResult(op, True, notes=(*notes, *self._write_exclude(op, scope_root, remaining)))
@@ -292,7 +294,7 @@ class GatedDirectoryApplier:
 def _is_per_op_remove_failure(error: InstallError) -> bool:
     if error.code in _REMOVE_PER_OP_CODES:
         return True
-    return error.code == "E_PATH_ESCAPE" and error.details.get("reason") in _UNDELETABLE_REASONS
+    return error.code == "E_PATH_ESCAPE" and error.details.get("reason") in UNDELETABLE_REASONS
 
 
 def _require_supported(op: PlannedOp) -> None:

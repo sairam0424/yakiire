@@ -39,8 +39,15 @@ with the reason `record_failed` (exit 1); the rerun adopts the folder. A refused
 source hash is the token's and the installed hash is the adapter's.
 
 `before_remove` is the withdraw hook of a remove (D-7a, writer side, W8-U8): it runs before the
-adapter deletes anything and must fail with an `InstallError` to refuse; an error of another type
-propagates (nothing of that op was deleted) instead of being guessed into a code.
+adapter deletes anything and fails the op to refuse, with its own `InstallError` or, for any other
+`Exception` (a ledger sink raising a store error), with `E_TARGET_NOT_MANAGED` and the reason
+`withdraw_failed`: nothing of that op is deleted, the row stays installed and the run goes on.
+
+An undeletable leftover (E_PATH_ESCAPE with the reason `not_writable` or `write_failed`) is the
+failure of its one op: the adapter result carries `reason`, `path` and `errno` as notes and
+`_error_of` puts them back into the error details, so the report exits 4 beside completed ops and
+the later ops still run. A database error while recording a noop or skip op is kept as a
+`record-failed:<type>` note on that op.
 """
 
 import sqlite3
@@ -57,6 +64,7 @@ from yakiire.install.apply_report import (
     REASON_RECORD_FAILED,
     ApplyReport,
     OpOutcome,
+    details_of,
     is_security_failure,
 )
 from yakiire.install.dir_applier import (
@@ -90,6 +98,7 @@ type SkippedGateSink = Callable[..., object]
 PASSIVE_OPS: Final = frozenset({"noop", "skip"})
 REASON_SKIP_NOT_RECORDED: Final = "skip_not_recorded"
 REASON_POISONED_TARGET: Final = "poisoned_target"
+REASON_WITHDRAW_FAILED: Final = "withdraw_failed"
 NOTE_HALTED: Final = "halted_after_security_failure"
 CODE_LOCAL_MODIFICATION: Final = "E_LOCAL_MODIFICATION"
 CODE_NO_CODE: Final = "E_AGENT_CMD_FAILED"  # a failed result that names no code of its own
@@ -283,7 +292,7 @@ def _run_op(
     try:
         _require_listed_folder(op, folders)
         if op.op == "remove" and ctx.before_remove is not None:
-            ctx.before_remove(op)
+            _withdraw(op, ctx.before_remove)
         result = adapter.apply(op)
     except InstallError as error:
         return _Step(OpOutcome(op, "failed", error=error))
@@ -304,13 +313,30 @@ def _require_listed_folder(op: PlannedOp, folders: frozenset[Path]) -> None:
         )
 
 
+def _withdraw(op: PlannedOp, hook: Callable[[PlannedOp], None]) -> None:
+    """Run the withdraw hook; its failure of any kind fails this op and leaves the folder alone."""
+    try:
+        hook(op)
+    except InstallError:
+        raise
+    except Exception as error:  # caller code (a ledger sink): fail the op, never the whole run
+        raise install_error(
+            "E_TARGET_NOT_MANAGED",
+            f"{op.name}: the approval could not be withdrawn ({type(error).__name__}): "
+            "nothing was deleted",
+            {"reason": REASON_WITHDRAW_FAILED, "item": _item_of(op), "error": type(error).__name__},
+        ) from error
+
+
 def _passive(op: PlannedOp, ctx: ApplyContext) -> _Step:
     """A noop or skip op: no adapter call, but one record call so the state files refresh."""
     result = OpResult(op, True)
     recorded = _record(op, result, (), ctx)
-    refreshed = None if isinstance(recorded, str) else recorded.state_refreshed
     status: Literal["noop", "skipped"] = "noop" if op.op == "noop" else "skipped"
-    return _Step(OpOutcome(op, status, result=result), refreshed=refreshed)
+    if isinstance(recorded, str):  # the op stands, but the failed refresh must leave a trace
+        noted = replace(result, notes=(f"record-failed:{recorded}",))
+        return _Step(OpOutcome(op, status, result=noted))
+    return _Step(OpOutcome(op, status, result=result), refreshed=recorded.state_refreshed)
 
 
 def _record(
@@ -389,9 +415,10 @@ def _failed_result(op: PlannedOp, result: OpResult, ctx: ApplyContext) -> _Step:
 
 
 def _error_of(op: PlannedOp, result: OpResult) -> InstallError:
-    """The typed error of a failed result; a busy lock keeps its `lock_busy` reason."""
+    """The typed error of a failed result, with the `reason`, `path` and `errno` its notes carry."""
     code = result.error_code or CODE_NO_CODE
     details: dict[str, object] = {"item": _item_of(op), "agent": op.agent}
+    details.update(details_of(result.notes))
     if LOCK_BUSY in result.notes:
         details["reason"] = LOCK_BUSY
     message = result.notes[-1] if result.notes else f"{op.name} was not applied"

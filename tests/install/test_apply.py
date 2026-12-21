@@ -5,6 +5,7 @@ the real recorder and the real `SkillsDirAdapter`; the only doubles are a spy th
 adapter was handed (and can be made to fail) and a recorder that counts, or fails, its calls.
 """
 
+import errno
 import os
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
@@ -25,7 +26,9 @@ from yakiire.install.adapters.claude import RegistryRead
 from yakiire.install.adapters.skills_dir import SkillsDirAdapter
 from yakiire.install.apply import ApplyContext, ApplyOptions, apply_plan
 from yakiire.install.apply_report import ApplyReport
+from yakiire.install.dir_applier import ApplyHooks
 from yakiire.install.errors import InstallError, install_error
+from yakiire.install.fsjail import FsJail
 from yakiire.install.gate import CandidateLike, GateCandidate, GateOutcome
 from yakiire.install.gate_plan import GateKey, key_of
 from yakiire.install.gate_token import GateToken, gate_to_tokens
@@ -92,7 +95,13 @@ class CountingRecorder(InstallRecorder):
         db = apply_world.db
         super().__init__(db.store, db.events, StateFiles(apply_world.world.yakiire_home))
         self.calls: list[PlannedOp] = []
+        self.actors: list[str] = []
+        self.drift_actors: list[str] = []
         self._fail_times = fail_times
+
+    def record_drift(self, row_id: str, *, actor: str, observed: str = "drifted") -> RecordOutcome:
+        self.drift_actors.append(actor)
+        return super().record_drift(row_id, actor=actor, observed=observed)
 
     def record(
         self,
@@ -105,6 +114,7 @@ class CountingRecorder(InstallRecorder):
         native_skills: Mapping[str, str] | None = None,
     ) -> RecordOutcome:
         self.calls.append(op)
+        self.actors.append(actor)
         if self._fail_times > 0:
             self._fail_times -= 1
             raise sqlite3.OperationalError("disk I/O error")
@@ -485,6 +495,165 @@ def test_the_plan_order_is_the_apply_order(apply_world: aw.ApplyWorld) -> None:
     report = installed(apply_world, ops, tokens, probe=probe)
     assert probe.seen == list(ops)
     assert [outcome.op for outcome in report.outcomes] == list(ops)
+
+
+# --- fix round 1: leftovers, a failing hook, a passive record failure, the plumbing -----------
+
+
+def refuse_delete_of(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the jail refuse to delete the folder `name`, the way a read-only parent does."""
+    original = FsJail.rmtree_at
+
+    def refuse(self: FsJail, parent_fd: int, folder: str, *, shown: str) -> None:
+        if folder != name:
+            original(self, parent_fd, folder, shown=shown)
+            return
+        raise install_error(
+            "E_PATH_ESCAPE",
+            f"cannot write {shown}: denied",
+            {"reason": "not_writable", "path": shown, "errno": errno.EACCES},
+        )
+
+    monkeypatch.setattr(FsJail, "rmtree_at", refuse)
+
+
+def removals(apply_world: aw.ApplyWorld, skills: Sequence[str]) -> list[PlannedOp]:
+    return [aw.skill_op(apply_world, "codex", skill, op="remove") for skill in skills]
+
+
+def test_an_undeletable_leftover_fails_one_op_keeps_its_reason_and_lets_the_later_op_run(
+    apply_world: aw.ApplyWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify"), ("codex", "other")])
+    installed(apply_world, ops, tokens)
+    refuse_delete_of("slugify", monkeypatch)
+    probe = Probe()
+    report = run(apply_world, removals(apply_world, ["slugify", "other"]), {}, probe)
+    assert statuses(report) == ["failed", "applied"]
+    error = report.outcomes[0].error
+    assert error is not None
+    assert error.code == "E_PATH_ESCAPE"
+    assert error.details["reason"] == "not_writable"
+    assert str(error.details["path"]).endswith("slugify")
+    assert error.details["errno"] == errno.EACCES
+    assert report.exit_status == 4
+    assert [op.skill for op in probe.seen] == ["slugify", "other"]
+    assert canonical(apply_world, "slugify").is_dir()
+    assert not canonical(apply_world, "other").exists()
+    rows = {row.skill: row.status for row in apply_world.db.store.installs()}
+    assert rows == {"slugify": "installed", "other": "removed"}
+
+
+def test_an_undeletable_leftover_alone_exits_1(
+    apply_world: aw.ApplyWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify")])
+    installed(apply_world, ops, tokens)
+    refuse_delete_of("slugify", monkeypatch)
+    report = run(apply_world, removals(apply_world, ["slugify"]), {})
+    assert statuses(report) == ["failed"]
+    assert report.exit_status == 1
+
+
+def test_a_withdraw_hook_that_raises_anything_fails_only_that_op(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify"), ("codex", "other")])
+    installed(apply_world, ops, tokens)
+
+    def broken(op: PlannedOp) -> None:
+        if op.skill == "slugify":
+            raise RuntimeError("the ledger is locked")
+
+    probe = Probe()
+    report = run(
+        apply_world, removals(apply_world, ["slugify", "other"]), {}, probe, before_remove=broken
+    )
+    assert statuses(report) == ["failed", "applied"]
+    error = report.outcomes[0].error
+    assert error is not None
+    assert error.code == "E_TARGET_NOT_MANAGED"
+    assert error.details["reason"] == "withdraw_failed"
+    assert isinstance(error.__cause__, RuntimeError)
+    assert report.exit_status == 4
+    assert [op.skill for op in probe.seen] == ["other"]
+    assert canonical(apply_world, "slugify").is_dir()
+    assert not canonical(apply_world, "other").exists()
+    rows = {row.skill: row.status for row in apply_world.db.store.installs()}
+    assert rows == {"slugify": "installed", "other": "removed"}
+
+
+def test_a_database_failure_while_recording_a_noop_is_kept_as_a_note(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    noop = aw.skill_op(apply_world, "codex", "slugify", op="noop")
+    report = run(apply_world, [noop], {}, recorder=CountingRecorder(apply_world, fail_times=1))
+    assert statuses(report) == ["noop"]
+    assert "record-failed:OperationalError" in notes_of(report, 0)
+    assert not report.state_refreshed
+
+
+def edit_locally(apply_world: aw.ApplyWorld, skill: str) -> Path:
+    skill_file = canonical(apply_world, skill) / "SKILL.md"
+    skill_file.write_text(skill_file.read_text(encoding="utf-8") + "\nedited\n", encoding="utf-8")
+    return skill_file
+
+
+def test_the_actor_of_the_options_reaches_the_recorder_for_a_record_and_for_a_drift(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify")])
+    recorder = CountingRecorder(apply_world)
+    options = ApplyOptions(actor="agent_run")
+    installed(apply_world, ops, tokens, recorder=recorder, options=options)
+    edit_locally(apply_world, "slugify")
+    update = [replace(ops[0], op="update")]
+    report = run(apply_world, update, tokens, recorder=recorder, options=options)
+    assert statuses(report) == ["failed"]
+    assert recorder.actors == ["agent_run"]
+    assert recorder.drift_actors == ["agent_run"]
+
+
+def test_the_force_option_lets_an_update_replace_a_locally_edited_folder(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify")])
+    installed(apply_world, ops, tokens)
+    skill_file = edit_locally(apply_world, "slugify")
+    update = [replace(ops[0], op="update")]
+    report = run(apply_world, update, tokens, options=ApplyOptions(force=True))
+    assert statuses(report) == ["applied"]
+    assert "edited" not in skill_file.read_text(encoding="utf-8")
+
+
+def test_the_hooks_of_the_context_reach_the_applier_and_a_copy_tampered_after_the_gate_fails(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify")])
+    source = Path(tokens[key_of(ops[0])].candidate.tree)
+
+    def tamper() -> None:
+        (source / "tampered.md").write_text("changed after the gate\n", encoding="utf-8")
+
+    report = run(apply_world, ops, tokens, hooks=ApplyHooks(after_gate=tamper))
+    assert statuses(report) == ["failed"]
+    error = report.outcomes[0].error
+    assert error is not None
+    assert error.code == "E_SECURITY_GATE"
+    assert error.details["reason"] == "scan_to_copy_race"
+    assert report.exit_status == 3
+    assert count(apply_world, "ins_install") == 0
+    assert count(apply_world, "ins_event") == 0
+    assert not canonical(apply_world, "slugify").exists()
+
+
+def test_the_exclude_writer_of_the_context_receives_the_live_project_skills(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    ops, tokens = planned(apply_world, [("codex", "slugify")])
+    excluded = aw.new_recorder()
+    installed(apply_world, ops, tokens, exclude_writer=excluded)
+    assert excluded.calls == [(apply_world.roots.scope_root("project"), ("slugify",))]
 
 
 # --- the withdraw hook and the stubs of part 2 ------------------------------------------------

@@ -10,7 +10,10 @@ wave; the owner may change the rules in this file):
 
 - no failed outcome: 0 (a dry run only has `would_apply` outcomes, so it is 0 too);
 - a failed outcome whose error is a security failure (see `is_security_failure`): the highest
-  status among those, so a gate refusal exits 3 and is never hidden by the partial status 4;
+  status among those, so a gate refusal exits 3 and is never hidden by the partial status 4. A busy
+  lock and a folder the operating system will not let us write or delete (`not_writable`,
+  `write_failed`: an undeletable leftover) are ordinary failures of one op, not attacks, so they
+  are not security failures (W8-U6a fix round 1 widens the I14 text, which named only `lock_busy`);
 - other failures next to at least one op that completed (applied, noop or would_apply): 4, partial;
 - other failures and nothing completed: the status of the first failure.
 
@@ -19,6 +22,7 @@ A skipped op did not complete, so failures next to skipped ops only take the las
 not, the directory stays and a rerun adopts it; it exits 1.
 """
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -33,6 +37,13 @@ SECURITY_CODES: Final = frozenset({"E_SECURITY_GATE", "E_PATH_ESCAPE"})
 
 LOCK_BUSY: Final = "lock_busy"
 REASON_RECORD_FAILED: Final = "record_failed"
+# The operating system refused a write or a delete: a leftover we cannot remove, not a path attack.
+UNDELETABLE_REASONS: Final = frozenset({"not_writable", "write_failed"})
+ORDINARY_PATH_REASONS: Final = frozenset({LOCK_BUSY, *UNDELETABLE_REASONS})
+
+# An adapter result has no details field, so the details that decide a failure's class travel as
+# `key:value` notes; `detail_notes` writes them and `details_of` reads them back.
+DETAIL_KEYS: Final = ("reason", "path", "errno")
 
 # The failure reasons that are not an error code, and the status each one exits with.
 _REASON_STATUS: Final[dict[str, int]] = {REASON_RECORD_FAILED: exitmap.EXIT_FAILURE}
@@ -42,12 +53,30 @@ _COMPLETED: Final[frozenset[str]] = frozenset({"applied", "noop", "would_apply"}
 def is_security_failure(error: InstallError) -> bool:
     """True for a refusal of the gate or of the path rules, which no other failure may hide.
 
-    `E_PATH_ESCAPE` with `details.reason == 'lock_busy'` is only a busy lock (another run holds it),
-    not a path attack, so it is an ordinary failure.
+    `E_PATH_ESCAPE` with a `details.reason` in `ORDINARY_PATH_REASONS` is only a busy lock (another
+    run holds it) or a folder the system will not let us write or delete, not a path attack, so it
+    is an ordinary failure.
     """
     if error.code not in SECURITY_CODES:
         return False
-    return not (error.code == "E_PATH_ESCAPE" and error.details.get("reason") == LOCK_BUSY)
+    return not (
+        error.code == "E_PATH_ESCAPE" and error.details.get("reason") in ORDINARY_PATH_REASONS
+    )
+
+
+def detail_notes(details: Mapping[str, object]) -> tuple[str, ...]:
+    """The details that classify a failure and say where it happened, as `key:value` notes."""
+    return tuple(f"{key}:{details[key]}" for key in DETAIL_KEYS if key in details)
+
+
+def details_of(notes: Iterable[str]) -> dict[str, object]:
+    """The details `detail_notes` wrote (`errno` as a number); any other note is ignored."""
+    found: dict[str, object] = {}
+    for note in notes:
+        key, separator, value = note.partition(":")
+        if separator and key in DETAIL_KEYS:
+            found[key] = int(value) if key == "errno" and value.lstrip("-").isdigit() else value
+    return found
 
 
 @dataclass(frozen=True, slots=True)
