@@ -15,7 +15,7 @@ import pytest
 
 from yakiire.install.catalog_model import Catalog, CatalogPlugin, CatalogSkill
 from yakiire.install.gate import candidate_of
-from yakiire.install.layer_schema import FileLayerKind, LayerDoc, parse_layer_text
+from yakiire.install.layer_schema import FileLayerKind, LayerDoc, LayerKind, parse_layer_text
 from yakiire.install.layers import ALWAYS_ON_REF, merge_layers, merge_layers_capped
 
 RELEASE_ID: Final = "abc123def456"
@@ -23,6 +23,18 @@ CATALOG_NAME: Final = "acme"
 LOCAL_REF: Final = "local:.yakiire.local.yaml"
 NEAR_LOCAL_REF: Final = "local:near/.yakiire.local.yaml"
 COMPANY_REF: Final = "company:config/company.yaml"
+
+# every layer kind that is not the local one; the parser refuses `max_tier` in each of them, so
+# these documents are built by hand to prove the fold does not lean on that refusal alone
+NON_LOCAL_KINDS: Final[tuple[LayerKind, ...]] = (
+    "company",
+    "persona",
+    "group",
+    "repo",
+    "dir",
+    "user",
+    "env",
+)
 
 # (cap, tier of the plugin declared always-on, of the one declared domain, of the one declared core)
 CAP_TABLE: Final = (
@@ -84,6 +96,11 @@ def local(marketplace: str, ref: str = LOCAL_REF) -> LayerDoc:
 
 def company(marketplace: str) -> LayerDoc:
     return layer("company", COMPANY_REF, marketplace)
+
+
+def hand_built(kind: LayerKind, **marketplace: object) -> LayerDoc:
+    """A layer of `kind` that carries a marketplace block the parser would have refused."""
+    return LayerDoc(kind=kind, ref=f"{kind}:hand-built", marketplace=marketplace)
 
 
 def item_tiers(catalog: Catalog) -> dict[str, str | None]:
@@ -278,3 +295,39 @@ def test_the_input_catalog_and_the_layers_are_left_untouched() -> None:
         catalog.release_id,
     )
     assert capped.hash_memo is catalog.hash_memo
+
+
+@pytest.mark.parametrize("kind", NON_LOCAL_KINDS)
+def test_a_cap_and_a_name_in_a_non_local_layer_bind_nothing(kind: LayerKind) -> None:
+    docs = [hand_built(kind, name=CATALOG_NAME, max_tier="always-on")]
+
+    config, capped = merge_layers_capped(docs, declared_catalog())
+
+    assert set(item_tiers(capped).values()) == {"external"}
+    assert config.plugins == ()
+
+
+@pytest.mark.parametrize("kind", NON_LOCAL_KINDS)
+def test_a_cap_in_a_non_local_layer_does_not_raise_the_local_name_to_a_cap(
+    kind: LayerKind,
+) -> None:
+    docs = [local(f"name: {CATALOG_NAME}"), hand_built(kind, max_tier="always-on")]
+
+    config, capped = merge_layers_capped(docs, declared_catalog())
+
+    assert set(item_tiers(capped).values()) == {"external"}
+    assert config.plugins == ()
+
+
+@pytest.mark.parametrize("kind", NON_LOCAL_KINDS)
+def test_a_later_non_local_layer_cannot_raise_or_rename_the_local_cap(kind: LayerKind) -> None:
+    docs = [
+        local(f"name: {CATALOG_NAME}, max_tier: core"),
+        hand_built(kind, name="other", max_tier="always-on"),
+    ]
+
+    config, capped = merge_layers_capped(docs, declared_catalog())
+
+    tiers = item_tiers(capped)
+    assert (tiers["alpha"], tiers["beta"], tiers["gamma"]) == ("core", "domain", "core")
+    assert config.plugins == ()

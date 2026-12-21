@@ -1,15 +1,22 @@
 """D-4 omission guard: nothing in src may read a declared tier without the cap.
 
-`Catalog.always_on()` and `merge_layers(docs, catalog)` act on the tier the marketplace declares
-about itself. Today `merge_layers` has no caller in src, and `always_on()` has one: the auto-join
-inside `layers.py`. `merge_layers_capped` is the entry point that applies the local cap first, so
-the only reviewed sites are that auto-join and the one call inside `merge_layers_capped`. A new
-caller anywhere else in `src/yakiire` (a call, a bare reference such as `map(merge_layers, ...)`
-or an import of the name) fails here and has to be reviewed on purpose.
+A marketplace names its own tier in `metadata.tier`, and these names act on that word as it
+stands: `Catalog.always_on()` (and the `CatalogPlugin.is_always_on` it filters by), `merge_layers`
+(which auto-joins the always-on plugins), `Catalog.plugin_item`, `Catalog.skill_item` (the tier of
+an item is the plugin's declared tier) and `gate.candidate_of` (the tier the install gate judges).
+`merge_layers_capped` is the entry point that lowers the catalog to the local cap first, and the
+catalog it returns is the one every item has to be built from.
 
-The items (`plugin_item`, `skill_item`, `gate.candidate_of`) are not frozen: the gated apply path
-has to build them, and it must build them from the capped catalog that `merge_layers_capped`
-returns, which is what makes their tier an effective tier.
+Today the only reviewed sites are three: the auto-join inside `layers.py`, the single
+`merge_layers` call inside `merge_layers_capped`, and the `is_always_on` filter inside
+`Catalog.always_on`. `plugin_item`, `skill_item` and `candidate_of` have no caller in src at all
+yet. A new use anywhere else in `src/yakiire` (a call, a bare reference such as
+`map(merge_layers, ...)`, an import of the name, or `getattr(catalog, "always_on")`) fails here:
+the gated apply path that builds the items must be added to the list on purpose, with review, and
+it has to build them from the capped catalog.
+
+The scan is by name, so it does not see a raw read of `plugin.tier`; that field is read in too
+many places to freeze and stays a matter for review.
 """
 
 import ast
@@ -19,17 +26,28 @@ from typing import Final
 from tests.support.paths import REPO_ROOT
 
 SRC_PACKAGE: Final = REPO_ROOT / "src" / "yakiire"
-UNCAPPED_READERS: Final = frozenset({"always_on", "merge_layers"})
+UNCAPPED_READERS: Final = frozenset(
+    {
+        "always_on",
+        "is_always_on",
+        "merge_layers",
+        "plugin_item",
+        "skill_item",
+        "candidate_of",
+    }
+)
 MODULE_LEVEL: Final = "<module>"
 LAYERS: Final = "install/layers.py"
+CATALOG_MODEL: Final = "install/catalog_model.py"
 
 type Site = tuple[str, str, str]
 
-# (file under src/yakiire, enclosing function, name): exactly the two reviewed sites
+# (file under src/yakiire, enclosing function, name): exactly the reviewed sites
 REVIEWED_SITES: Final[frozenset[Site]] = frozenset(
     {
         (LAYERS, "_with_always_on", "always_on"),
         (LAYERS, "merge_layers_capped", "merge_layers"),
+        (CATALOG_MODEL, "always_on", "is_always_on"),
     }
 )
 
@@ -69,6 +87,14 @@ class _Finder(ast.NodeVisitor):
         for alias in node.names:
             self._note(alias.name)
 
+    def visit_Call(self, node: ast.Call) -> None:
+        # getattr(catalog, "always_on"): the name is a string, not an attribute node
+        if isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) >= 2:
+            attribute = node.args[1]
+            if isinstance(attribute, ast.Constant) and isinstance(attribute.value, str):
+                self._note(attribute.value)
+        self.generic_visit(node)
+
 
 def sites_in(source: str, rel: str) -> frozenset[Site]:
     finder = _Finder(rel)
@@ -84,11 +110,24 @@ def sites_under(package: Path) -> frozenset[Site]:
     return frozenset(found)
 
 
-def test_only_the_two_reviewed_sites_use_the_uncapped_readers() -> None:
+def test_only_the_reviewed_sites_use_the_uncapped_readers() -> None:
     found = sites_under(SRC_PACKAGE)
 
     assert sorted(found - REVIEWED_SITES) == [], "a new caller of an uncapped tier reader"
     assert sorted(REVIEWED_SITES - found) == [], "a reviewed site is gone: update this list"
+
+
+def test_the_five_named_readers_and_the_always_on_filter_are_all_frozen() -> None:
+    required = {
+        "always_on",
+        "is_always_on",
+        "merge_layers",
+        "plugin_item",
+        "skill_item",
+        "candidate_of",
+    }
+
+    assert required <= UNCAPPED_READERS
 
 
 def test_a_call_in_another_module_is_found() -> None:
@@ -152,19 +191,89 @@ def test_a_definition_a_string_and_a_comment_are_not_uses() -> None:
         '    note = "merge_layers(docs); catalog.always_on()"  # merge_layers\n'
         "    return note\n"
         "\n"
+        "def candidate_of(item):\n"
+        "    return item\n"
+        "\n"
         "class Box:\n"
         "    def always_on(self):\n"
         "        return ()\n"
+        "\n"
+        "    def plugin_item(self, plugin):\n"
+        "        return plugin\n"
+        "\n"
+        "    def skill_item(self, skill):\n"
+        "        return skill\n"
+        "\n"
+        "    @property\n"
+        "    def is_always_on(self):\n"
+        "        return False\n"
     )
 
     assert sites_in(source, "install/defs.py") == frozenset()
 
 
-def test_the_items_are_not_frozen_because_the_gated_apply_path_must_build_them() -> None:
+def test_the_item_builders_and_the_gate_candidate_are_frozen_too() -> None:
+    # the gated apply path will build these from the capped catalog; until it is reviewed into
+    # REVIEWED_SITES, a caller that builds them from the raw catalog has to fail here
     source = (
         "def candidates(catalog, plugin, skill):\n"
         "    item = catalog.plugin_item(plugin)\n"
         "    return candidate_of(item), candidate_of(catalog.skill_item(skill))\n"
     )
 
-    assert sites_in(source, "install/apply.py") == frozenset()
+    found = sites_in(source, "install/apply.py")
+
+    assert found == {
+        ("install/apply.py", "candidates", "plugin_item"),
+        ("install/apply.py", "candidates", "skill_item"),
+        ("install/apply.py", "candidates", "candidate_of"),
+    }
+    assert not found <= REVIEWED_SITES
+
+
+def test_an_import_of_the_gate_candidate_builder_is_found() -> None:
+    source = "from yakiire.install.gate import candidate_of\n"
+
+    assert sites_in(source, "install/apply.py") == {
+        ("install/apply.py", MODULE_LEVEL, "candidate_of")
+    }
+
+
+def test_the_always_on_filter_property_is_found_outside_its_reviewed_function() -> None:
+    source = "def eager(catalog):\n    return [p for p in catalog.plugins if p.is_always_on]\n"
+
+    found = sites_in(source, "install/eager.py")
+
+    assert found == {("install/eager.py", "eager", "is_always_on")}
+    assert not found <= REVIEWED_SITES
+
+
+def test_a_getattr_by_string_is_found() -> None:
+    source = (
+        "def sneaky(catalog):\n"
+        '    reader = getattr(catalog, "always_on")\n'
+        '    return reader(), getattr(catalog, "name")\n'
+    )
+
+    assert sites_in(source, "install/sneaky.py") == {("install/sneaky.py", "sneaky", "always_on")}
+
+
+def test_a_caller_added_to_a_package_tree_is_found_by_the_tree_scan(tmp_path: Path) -> None:
+    package = tmp_path / "yakiire"
+    (package / "install").mkdir(parents=True)
+    (package / "install" / "tiers.py").write_text(
+        "def probe(catalog, plugin):\n    return catalog.plugin_item(plugin)\n", encoding="utf-8"
+    )
+    (package / "install" / "apply.py").write_text(
+        "from yakiire.install.gate import candidate_of\n\n"
+        "def build(item):\n    return candidate_of(item)\n",
+        encoding="utf-8",
+    )
+
+    found = sites_under(package)
+
+    assert sorted(found - REVIEWED_SITES) == [
+        ("install/apply.py", "<module>", "candidate_of"),
+        ("install/apply.py", "build", "candidate_of"),
+        ("install/tiers.py", "probe", "plugin_item"),
+    ]

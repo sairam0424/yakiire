@@ -425,6 +425,12 @@ def merge_layers_capped(
     Returns the folded configuration and the capped catalog. The caller has to hand that catalog,
     not the one it passed in, to the planner and to `gate.candidate_of`: only its items carry
     effective tiers. Pure: no file, no environment.
+
+    `config.marketplace` is the plain fold of every layer and says what the layers wrote, not what
+    bound: with a nameless local block, or a local name that is not this catalog's, its `max_tier`
+    can show a value that was NOT applied (the catalog is then `external`). The applied cap is the
+    tier of the returned catalog's items, so a caller (display, doctor) must never read
+    `config.marketplace.max_tier` as the effective cap. The mismatch only ever fails safe.
     """
     local = _patched([doc for doc in docs if doc.kind == "local"], "marketplace")
     cap = _text(local.get("max_tier")) if _text(local.get("name")) == catalog.name else None
