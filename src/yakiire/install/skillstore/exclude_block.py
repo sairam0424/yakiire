@@ -17,6 +17,14 @@ it is rewritten through a temporary file and one `os.replace` in the same folder
 name carries a random token (a taken name is retried a few times, then refused), every byte is
 written (a short write is not the end) and the file is fsynced before the replace. The only write
 outside the jail.
+
+Git is asked, and its exit class is read (R-11): only the `--show-toplevel` question is classified.
+An exit of 128 that says "not a git repository" is a plain `skipped`; one that says "dubious
+ownership" or names `safe.directory` is `skipped_unsafe_repo` (nothing is written and
+`exclude_warning` gives the `W_GIT_UNSAFE_REPO` line for the caller); any other non-zero exit is
+`E_AGENT_CMD_FAILED` with the return code, so a missing git (127) or a usage error (129) is never
+mistaken for a folder outside a repository. The `info` folder is lstat'ed first: a link or a file
+there is refused, never followed.
 """
 
 import os
@@ -31,6 +39,7 @@ from yakiire.core import proc
 from yakiire.core.safeio import UnsafeFile, read_untrusted_text
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.fsjail import AuditSink, write_all
+from yakiire.install.plan_model import PlanWarning
 from yakiire.install.roots import real
 
 BEGIN_MARKER: Final = "# BEGIN yakiire managed entries"
@@ -46,6 +55,14 @@ READ_CHUNK_BYTES: Final = 1 << 16
 FILE_MODE: Final = 0o644
 TEMP_TOKEN_BYTES: Final = 8
 TEMP_ATTEMPTS: Final = 8
+GIT_FATAL_EXIT: Final = 128
+NOT_A_REPO_TEXT: Final = "not a git repository"
+UNSAFE_REPO_TEXTS: Final = ("dubious ownership", "safe.directory")
+UNSAFE_REPO_WARNING: Final = "W_GIT_UNSAFE_REPO"
+UNSAFE_REPO_ITEM: Final = "exclude block"
+UNSAFE_REPO_SUBJECT: Final = (
+    "git refused the repository (dubious ownership): the exclude block was not written"
+)
 
 Runner = Callable[..., proc.RunResult]
 
@@ -53,8 +70,27 @@ Runner = Callable[..., proc.RunResult]
 @dataclass(frozen=True, slots=True)
 class ExcludeResult:
     path: Path | None
-    action: Literal["written", "noop", "removed", "skipped"]
+    action: Literal["written", "noop", "removed", "skipped", "skipped_unsafe_repo"]
     entries: tuple[str, ...] = ()
+
+
+type _Skip = Literal["skipped", "skipped_unsafe_repo"]
+
+
+@dataclass(frozen=True, slots=True)
+class _Reply:
+    """What one git call answered: the exit status and both outputs as stripped text."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def exclude_warning(result: ExcludeResult) -> PlanWarning | None:
+    """The `W_GIT_UNSAFE_REPO` line for a repository git refused, else None."""
+    if result.action != "skipped_unsafe_repo":
+        return None
+    return PlanWarning(UNSAFE_REPO_WARNING, None, UNSAFE_REPO_ITEM, UNSAFE_REPO_SUBJECT)
 
 
 def block_entries(names: Sequence[str], *, prefix: str = "") -> tuple[str, ...]:
@@ -78,12 +114,16 @@ def write_exclude_block(
     run: Runner = proc.run,
     timeout_s: float = GIT_TIMEOUT_S,
 ) -> ExcludeResult:
-    """Write (or, with no names, remove) the managed block; `skipped` outside a repository."""
+    """Write (or, with no names, remove) the managed block.
+
+    `skipped` is a folder outside a repository; `skipped_unsafe_repo` is a repository git refuses
+    for its ownership (see `exclude_warning`); any other git failure raises `E_AGENT_CMD_FAILED`.
+    """
     git = _Git(run, _git_env(home), timeout_s)
     root = real(scope_root)
     found = _locate(git, root)
-    if found is None:
-        return ExcludeResult(None, "skipped")
+    if isinstance(found, str):
+        return ExcludeResult(None, found)
     path, prefix = found
     entries = block_entries(names, prefix=prefix) if names else ()
     action = _rewrite(path, entries, audit)
@@ -96,6 +136,11 @@ class _Git:
 
     def out(self, cwd: Path, *args: str) -> str | None:
         """Stdout of `git <args>` (one line, stripped), or None when git exits non-zero."""
+        reply = self.run(cwd, *args)
+        return None if reply.returncode != 0 else reply.stdout
+
+    def run(self, cwd: Path, *args: str) -> _Reply:
+        """`git <args>` as it answered: exit status, stdout and stderr (both stripped text)."""
         try:
             result = self._run(
                 ["git", *args],
@@ -108,10 +153,11 @@ class _Git:
             raise install_error(
                 "E_AGENT_CMD_FAILED", f"git could not be run: {exc}", {"program": "git"}
             ) from exc
-        if result.returncode != 0:
-            return None
-        text = result.stdout
-        return (text.decode("utf-8", "replace") if isinstance(text, bytes) else str(text)).strip()
+        return _Reply(result.returncode, _text(result.stdout), _text(result.stderr))
+
+
+def _text(output: bytes | str) -> str:
+    return (output.decode("utf-8", "replace") if isinstance(output, bytes) else output).strip()
 
 
 def _git_env(home: Path) -> dict[str, str]:
@@ -129,11 +175,26 @@ def _git_env(home: Path) -> dict[str, str]:
     return env
 
 
-def _locate(git: _Git, root: Path) -> tuple[Path, str] | None:
-    top = git.out(root, "rev-parse", "--show-toplevel")
-    if top is None:
-        return None
-    toplevel = real(top)
+def _skip_class(reply: _Reply) -> _Skip:
+    """What a failed `--show-toplevel` means: a skip for the two known sentences, else an error."""
+    if reply.returncode == GIT_FATAL_EXIT:
+        said = reply.stderr.lower()
+        if any(text in said for text in UNSAFE_REPO_TEXTS):
+            return "skipped_unsafe_repo"
+        if NOT_A_REPO_TEXT in said:
+            return "skipped"
+    raise install_error(
+        "E_AGENT_CMD_FAILED",
+        f"git exited with status {reply.returncode}",
+        {"program": "git", "returncode": reply.returncode},
+    )
+
+
+def _locate(git: _Git, root: Path) -> tuple[Path, str] | _Skip:
+    top = git.run(root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        return _skip_class(top)
+    toplevel = real(top.stdout)
     if not root.is_relative_to(toplevel):
         raise _refuse("toplevel", f"{toplevel} is not the scope root or a parent of it")
     git_dir_text = git.out(root, "rev-parse", "--git-dir")
@@ -203,6 +264,7 @@ def _small_text(path: Path) -> str:
 def _rewrite(
     path: Path, entries: tuple[str, ...], audit: AuditSink | None
 ) -> Literal["written", "noop", "removed"]:
+    _require_info_dir(path.parent)
     existing = _read_exclude(path)
     text = "" if existing is None else existing.decode("utf-8", "surrogateescape")
     eol = "\r\n" if "\r\n" in text else "\n"
@@ -238,7 +300,6 @@ def _read_exclude(path: Path) -> bytes | None:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        _require_info_dir(path.parent)
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         raise _refuse("exclude_not_regular", f"{path} is not a plain file of ours")
@@ -263,6 +324,7 @@ def _read_capped(fd: int, path: Path) -> bytes:
 
 
 def _require_info_dir(info_dir: Path) -> None:
+    """The `info` folder is a real folder (a link or a file is refused, never followed), or made."""
     try:
         info = os.lstat(info_dir)
     except FileNotFoundError:
