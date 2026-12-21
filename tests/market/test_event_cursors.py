@@ -17,11 +17,13 @@ What is pinned here, against this file's own copy of S02 4.5 and of the cursor r
   consumer that never acknowledged (no `security` cursor in wave 2, OD-W2-39 A);
 - a stored row that is not a flat object is an `EventError`, not a crash.
 
-Mutation check, each turns the named tests red: `conn.commit()` inside `emit` (the rollback and
-the second-connection tests), `>` turned into `<` in the cursor statement (the forward-only
-tests), no token pattern on the payload values (the path-like and free-text cases), a read that
-ignores the cursor (the once-per-consumer tests), a cursor keyed by the event name instead of the
-consumer (the two-consumer tests).
+Mutation check, each turns the named tests red (and none of them can hang the run: the `drain`
+helper is bounded and fails when a cursor does not move): `conn.commit()` inside `emit` (the
+rollback test and the emit-only second-connection test), `conn.commit()` inside `ack` (the cursor
+rollback test and the ack second-connection test), `>` turned into `<` in the cursor statement
+(the forward-only tests and the drain tests), no token pattern on the payload values (the
+path-like and free-text cases), a read that ignores the cursor (the once-per-consumer and the
+drain tests), a cursor keyed by the event name instead of the consumer (the two-consumer tests).
 """
 
 import dataclasses
@@ -133,11 +135,20 @@ def event_count(connection: sqlite3.Connection) -> int:
 
 
 def drain(connection: sqlite3.Connection, consumer: str, limit: int = 2) -> list[str]:
+    """Read and acknowledge batch by batch until the consumer is caught up; return what it saw.
+
+    A correct cursor needs at most one round per event plus the final empty read. A cursor that
+    never moves (or a read that ignores it) would loop for ever, so the loop is bounded by that
+    number and fails the test instead of hanging the run.
+    """
     seen: list[str] = []
-    while batch := read_events(connection, consumer, limit=limit):
+    for _ in range(event_count(connection) + 1):
+        batch = read_events(connection, consumer, limit=limit)
+        if not batch:
+            return seen
         seen.extend(event.event_id for event in batch)
         ack(connection, consumer, batch[-1].event_id, now=NOW)
-    return seen
+    pytest.fail(f"consumer {consumer!r} never caught up: the cursor did not move past what it read")
 
 
 # --- the contract ------------------------------------------------------------------------------
@@ -359,6 +370,23 @@ def test_a_rollback_removes_the_cursor_move_too(conn: sqlite3.Connection) -> Non
     assert conn.in_transaction
     conn.rollback()
     assert cursor_rows(conn) == [("catalog", first, NOW)]
+
+
+def test_emit_alone_is_invisible_to_a_second_connection_until_the_caller_commits(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "market.db"
+    writer = open_db(path)
+    reader = open_db(path)
+    try:
+        put(writer, m3world.FakeIds())
+        assert writer.in_transaction
+        assert event_count(reader) == 0
+        writer.commit()
+        assert event_count(reader) == 1
+    finally:
+        writer.close()
+        reader.close()
 
 
 def test_emit_and_ack_commit_nothing_for_a_second_connection(tmp_path: Path) -> None:
