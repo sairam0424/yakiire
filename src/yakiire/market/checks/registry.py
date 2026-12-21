@@ -1,0 +1,39 @@
+"""The registry of the CI checks: the one place that lists them.
+
+This module is pure. `all_checks()` is what the engine runs when it is not handed a list of its
+own; the tests of the engine hand it fake checks and never touch this table.
+
+Every check unit adds exactly two lines here, in its own commit: one import of its module and one
+entry in `_REGISTERED`. Nothing else in this file changes, and the order of the entries does not
+matter, because `ordered_checks` sorts by id. No check is registered yet.
+"""
+
+import re
+from collections.abc import Iterable
+from typing import Final
+
+from yakiire.market.ci_model import Check
+
+__all__ = ["all_checks", "ordered_checks"]
+
+_MK_REGISTRY_ID: Final = re.compile(r"MK-[0-9]{3}")
+
+_REGISTERED: Final[tuple[Check, ...]] = ()
+
+
+def ordered_checks(checks: Iterable[Check]) -> tuple[Check, ...]:
+    """The checks sorted by id. An id that is not `MK-nnn`, or that two checks share, is refused."""
+    items = tuple(checks)
+    seen: set[str] = set()
+    for check in items:
+        if _MK_REGISTRY_ID.fullmatch(check.id) is None:
+            raise ValueError("a check id must have the form MK-nnn")
+        if check.id in seen:
+            raise ValueError(f"two checks share the id {check.id}")
+        seen.add(check.id)
+    return tuple(sorted(items, key=lambda check: check.id))
+
+
+def all_checks() -> tuple[Check, ...]:
+    """Every registered check, sorted by id."""
+    return ordered_checks(_REGISTERED)
