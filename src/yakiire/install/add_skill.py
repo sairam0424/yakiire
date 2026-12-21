@@ -13,14 +13,19 @@ ORDER. Everything that can refuse the call runs before the first write, in this 
 3. `deps.catalog_for(None)` loads the catalog; a skill it does not hold is E_UNKNOWN_SKILL;
 4. the planner (`plan_reconcile`) runs over the base config plus ONE request for the skill. The
    planner derives the scope from the layer reference of the request and rejects a bare `manual`,
-   so the request is declared by `manual:user` or `manual:project`; the ops of the item are then
-   marked `declared_by == ("manual",)`, the one value the planner's prune step spares (PROPOSAL).
-   A project scope without a project root is the planner's own refusal;
+   so the request is declared by `manual:user` or `manual:project`. Only the item is kept: the
+   plan holds the ops of this skill in the requested scope and agent and nothing else, so no other
+   item of the config is gated, applied or approved by this call (the approval of step 5 covers
+   exactly the ops that run). An op that came from the request itself is marked
+   `declared_by == ("manual",)`, the one value the planner's prune step spares (PROPOSAL), unless a
+   layer already declares the same row: then the manual duplicate is dropped and the layer's op
+   keeps its layer references, so the row is pruned when the layer drops it. A project scope
+   without a project root is the planner's own refusal;
 5. `expect_sha256`, when given, must be 64 lowercase hex characters (E_APPROVAL_MISMATCH reason
    `bad_format`) and equal the planned `source_sha256` of EVERY op of the item, noop ops included,
    else E_APPROVAL_MISMATCH with details `expected` and `planned`. The check also runs on a dry run
    and always before a stage dir exists (an op that carries no hash cannot confirm an approval:
-   a plan whose item ops have no hash at all refuses too, PROPOSAL);
+   a plan with one unhashed op, or none hashed at all, refuses too, PROPOSAL);
 6. a dry run returns `InstallResult(plan, None, ...)` having written nothing and gated nothing
    (PROPOSAL: a dry run is the plan, not a scan);
 7. otherwise `gate_plan` (one token per distinct item, E_SECURITY_GATE before any write) and then
@@ -130,7 +135,7 @@ def add_skill(
     catalog = deps.catalog_for(None)
     if not catalog.skills_named(name):
         raise _unknown(name)
-    plan = _marked_manual(
+    plan = _item_plan(
         plan_reconcile(
             _config_with(deps.base_cfg, name, scope, agent),
             catalog,
@@ -141,8 +146,10 @@ def add_skill(
             disk=deps.disk_for(),
         ),
         name,
+        scope,
+        agent,
     )
-    planned = _planned_hash(plan, name, expect_sha256)
+    planned = _planned_hash(plan, expect_sha256)
     if dry_run:
         return InstallResult(plan, None, planned, True)
     tokens = gate_plan(plan, catalog, deps.gate, deps.asker, override=deps.override)
@@ -160,12 +167,15 @@ def _require_configured(marketplace: str | None, configured: str, name: str) -> 
         raise _unknown(name, marketplace=scrub_text(marketplace))
 
 
+def _ref_of(scope: Scope) -> str:
+    return USER_REF if scope == "user" else PROJECT_REF
+
+
 def _config_with(
     base: EffectiveConfig, name: str, scope: Scope, agent: AgentId | None
 ) -> EffectiveConfig:
-    ref = USER_REF if scope == "user" else PROJECT_REF
     request = ItemRequest(
-        "skill", name, agents=None if agent is None else (agent,), declared_by=(ref,)
+        "skill", name, agents=None if agent is None else (agent,), declared_by=(_ref_of(scope),)
     )
     return replace(base, skills=(*base.skills, request))
 
@@ -174,37 +184,53 @@ def _is_item_op(op: PlannedOp, name: str) -> bool:
     return op.kind == "skill" and op.skill == name
 
 
-def _item_ops(plan: InstallPlan, name: str) -> tuple[PlannedOp, ...]:
-    return tuple(op for op in plan.ops if _is_item_op(op, name))
+def _row_key(op: PlannedOp) -> tuple[object, ...]:
+    return (op.agent, op.scope_root, op.kind, op.marketplace, op.plugin, op.skill)
 
 
-def _marked_manual(plan: InstallPlan, name: str) -> InstallPlan:
-    """The plan with the item's ops declared by `manual`: the row of a hand-made install is the
-    one kind the planner's prune step leaves alone (`declared_by == ("manual",)`)."""
+def _item_plan(plan: InstallPlan, name: str, scope: Scope, agent: AgentId | None) -> InstallPlan:
+    """The plan reduced to the requested item, in the requested scope and agent.
+
+    The planner plans the whole config, but this call was asked for one skill: another item of the
+    config is never gated, applied or covered by the approval of this call. Of the kept ops, one
+    that the request itself produced is declared by `manual` (the row of a hand-made install is
+    the one kind the planner's prune step leaves alone), unless a layer declares the same row too:
+    then the duplicate is dropped and the layer's op stays, with its layer references.
+    """
+    ref = _ref_of(scope)
     ops = tuple(
-        replace(op, declared_by=(MANUAL,)) if _is_item_op(op, name) else op for op in plan.ops
+        op
+        for op in plan.ops
+        if _is_item_op(op, name) and op.scope == scope and (agent is None or op.agent == agent)
     )
-    return replace(plan, ops=ops)
+    layered = {_row_key(op) for op in ops if op.declared_by != (ref,)}
+    kept = tuple(
+        replace(op, declared_by=(MANUAL,)) if op.declared_by == (ref,) else op
+        for op in ops
+        if op.declared_by != (ref,) or _row_key(op) not in layered
+    )
+    return replace(plan, ops=kept)
 
 
-def _planned_hash(plan: InstallPlan, name: str, expect_sha256: str | None) -> str | None:
+def _planned_hash(plan: InstallPlan, expect_sha256: str | None) -> str | None:
     """The one hash of the item's ops (None when there is none or they differ); the approved
     hash, when given, must be exactly it, so a mismatch raises before any stage dir exists."""
-    hashes = tuple(
-        sorted({op.source_sha256 for op in _item_ops(plan, name) if op.source_sha256 is not None})
-    )
+    hashes = tuple(sorted({op.source_sha256 for op in plan.ops if op.source_sha256 is not None}))
+    unhashed = any(op.source_sha256 is None for op in plan.ops if op.op != "skip")
     if expect_sha256 is not None:
-        _require_approved(expect_sha256, hashes)
+        _require_approved(expect_sha256, hashes, unhashed)
     return hashes[0] if len(hashes) == 1 else None
 
 
-def _require_approved(expected: str, hashes: tuple[str, ...]) -> None:
+def _require_approved(expected: str, hashes: tuple[str, ...], unhashed: bool) -> None:
     if SHA256_PATTERN.fullmatch(expected) is None:
         raise install_error(
             "E_APPROVAL_MISMATCH", BAD_FORMAT_MESSAGE, {"reason": REASON_BAD_FORMAT}
         )
-    if hashes != (expected,):
+    if unhashed or hashes != (expected,):
         planned: object = hashes[0] if len(hashes) == 1 else list(hashes)
         raise install_error(
-            "E_APPROVAL_MISMATCH", APPROVAL_MESSAGE, {"expected": expected, "planned": planned}
+            "E_APPROVAL_MISMATCH",
+            APPROVAL_MESSAGE,
+            {"expected": expected, "planned": planned, "unhashed": unhashed},
         )

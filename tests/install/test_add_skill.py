@@ -9,7 +9,7 @@ they were, so every refusal test compares a snapshot taken before and after.
 
 import ast
 from collections.abc import Mapping
-from dataclasses import FrozenInstanceError, dataclass, field
+from dataclasses import FrozenInstanceError, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -33,7 +33,7 @@ from yakiire.install.gate_plan import GateKey
 from yakiire.install.gate_token import GateToken
 from yakiire.install.reconcile import plan_reconcile
 from yakiire.install.roots import Roots, Scope
-from yakiire.install.seam import AgentId, InstalledState, PlanOptions
+from yakiire.install.seam import AgentId, InstalledState, ItemRequest, PlanOptions
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
 world = fixtures.world
@@ -42,6 +42,9 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 SKILL: Final = "analyze"
 PLUGIN: Final = "data-analyst"
+OTHER_SKILL: Final = "sql-explain"
+LAYER_REF: Final = "user:yakiire.yaml"
+PROJECT_LAYER_REF: Final = "repo:.yakiire/yakiire.yaml"
 WRONG_HASH: Final = "d" * 64
 TABLES: Final = ("ins_install", "ins_event")
 BANNED_NAMES: Final = frozenset(
@@ -434,6 +437,107 @@ def test_a_prune_run_of_the_planner_leaves_the_hand_made_row_alone(
         disk=rig.deps.disk_for(),
     )
     assert [op.op for op in pruned.ops] == []
+
+
+# --- one item only ----------------------------------------------------------------------------
+
+
+def with_skills(rig: Rig, *requests: ItemRequest) -> Rig:
+    """The rig with a base config that already asks for `requests` (layers of the config)."""
+    deps = replace(rig.deps, base_cfg=pr.build_config(skills=requests))
+    return replace(rig, deps=deps)
+
+
+def layer_request(name: str, ref: str, *agents: AgentId) -> ItemRequest:
+    return ItemRequest("skill", name, agents=agents or None, declared_by=(ref,))
+
+
+def test_another_item_of_the_config_is_never_planned_gated_or_applied(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    other = layer_request(OTHER_SKILL, LAYER_REF, "codex")
+    rig = with_skills(build_rig(apply_world), other)
+    result = run(apply_world, rig)
+    assert result.report is not None
+    sc.require_applied(result.report)
+    assert {op.skill for op in result.plan.ops} == {SKILL}
+    assert {outcome.op.skill for outcome in result.report.outcomes} == {SKILL}
+    assert len(rig.gate.seen) == 1
+    assert rig.contexts == [1]
+    assert {row.skill for row in rig.deps.state_for().rows} == {SKILL}
+
+
+def test_a_dry_run_plan_holds_only_the_requested_item(apply_world: aw.ApplyWorld) -> None:
+    other = layer_request(OTHER_SKILL, LAYER_REF, "codex")
+    rig = with_skills(build_rig(apply_world), other)
+    result = run(apply_world, rig, dry_run=True)
+    assert {op.skill for op in result.plan.ops} == {SKILL}
+
+
+def test_a_layer_that_declares_the_skill_keeps_its_references_and_stays_prunable(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    layer = layer_request(SKILL, LAYER_REF, "codex")
+    rig = with_skills(build_rig(apply_world), layer)
+    result = run(apply_world, rig)
+    assert result.report is not None
+    sc.require_applied(result.report)
+    (op,) = result.plan.ops
+    assert op.declared_by == (LAYER_REF,)
+    (row,) = rig.deps.state_for().rows
+    assert row.declared_by == (LAYER_REF,)
+    pruned = pr.run_plan(
+        rig.loader.catalog,
+        apply_world.roots,
+        pr.build_config(),
+        hosts=rig.deps.hosts,
+        state=rig.deps.state_for(),
+        opts=PlanOptions(prune=True),
+        disk=rig.deps.disk_for(),
+    )
+    assert [op.op for op in pruned.ops] == ["remove"]
+
+
+def test_a_layer_for_another_agent_does_not_claim_the_row_of_this_one(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    layer = layer_request(SKILL, LAYER_REF, "opencode")
+    rig = with_skills(build_rig(apply_world, "codex", "opencode"), layer)
+    result = run(apply_world, rig, agent="codex", dry_run=True)
+    (op,) = result.plan.ops
+    assert (op.agent, op.declared_by) == ("codex", ("manual",))
+
+
+def test_the_same_skill_in_another_scope_is_left_out_of_the_plan(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    layer = layer_request(SKILL, PROJECT_LAYER_REF, "codex")
+    rig = with_skills(build_rig(apply_world), layer)
+    result = run(apply_world, rig, scope="user", dry_run=True)
+    (op,) = result.plan.ops
+    assert (op.scope, op.declared_by) == ("user", ("manual",))
+
+
+def test_an_unhashed_op_refuses_an_approval_that_the_other_ops_would_confirm(
+    apply_world: aw.ApplyWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = build_rig(apply_world, "codex", "opencode")
+    oracle = oracle_of(rig)
+    real = plan_reconcile
+
+    def unhash_one(*args: Any, **kwargs: Any) -> Any:
+        plan = real(*args, **kwargs)
+        first, *rest = plan.ops
+        return replace(plan, ops=(replace(first, source_sha256=None), *rest))
+
+    monkeypatch.setattr("yakiire.install.add_skill.plan_reconcile", unhash_one)
+    before = facts_of(apply_world)
+    error = expect_error(
+        "E_APPROVAL_MISMATCH",
+        lambda: run(apply_world, rig, agent=None, dry_run=True, expect_sha256=oracle),
+    )
+    assert error.details["unhashed"] is True
+    assert_untouched(apply_world, rig, before)
 
 
 # --- the capped catalog -----------------------------------------------------------------------
