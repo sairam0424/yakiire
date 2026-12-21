@@ -1,8 +1,9 @@
-"""The skill measures of S05: window, `SkillMeasures`, nearest rank, measures 1 to 9 and 11.
+"""The skill measures of S05: window, `SkillMeasures`, nearest rank and measures 1 to 12.
 
-This module reads `tel_invocation` (and `tel_session` for reach) and nothing else; it never writes,
-begins no transaction, prints nothing and imports no other pipeline module. Later units add the
-remaining measures (10 and 12), `compute_measures` and the stored windows to this file.
+This module reads `tel_invocation` (and `tel_session` for reach, `tel_skill_version` for measure 10
+and `tel_install_event` for measure 12) and nothing else; it never writes, begins no transaction,
+prints nothing and imports no other pipeline module. Later units add `compute_measures` and the
+stored windows to this file.
 
 Window (D9, spec 5.6). A window is `window_days` calendar days ending on `window_end`
 (`YYYY-MM-DD`) inclusive, so its first day is `window_end` minus `window_days - 1` days. A row of
@@ -34,6 +35,26 @@ Counts and ratios (spec 5.6):
 * measure 11 `agent`: `agents` = invocations per agent and `coverage` per agent = `inferred` when
   every row of that agent has kind `inferred`, else `hook` when any row has quality `full`,
   `degraded` or `hook_only`, else `otel` (D-S05-17).
+
+* measure 10 `versions`: one `{version, invocations, users}` per non-NULL `skill_version` of the
+  window rows, ordered by `(-invocations, version)`; `latest_version` = the version of
+  `tel_skill_version` with the greatest `released_at` for the skill (compared as the stored text,
+  one writer; a tie is broken by the greater version name; None without a release row; NOT cut at
+  the window: a spec literal); `share_on_latest` = invocations on `latest_version` / invocations
+  that carry a version (None without a latest version and without any invocation that has one;
+  0.0 when the latest version has no invocation);
+* measure 12 `installs`, read at `window_end`: an install event of the skill counts when its day
+  (`substr(ts, 1, 10)`, so a timestamp with or without milliseconds works) is not after
+  `window_end` and its agent and team pass the filters. `installs_active` = the `(user_key, agent)`
+  pairs whose latest event is `install` or `update` (latest = greatest `ts`, a tie broken by the
+  greater `event_key`, never by id or insertion order; `ts` is one writer's text, so it compares as
+  text); `installs_new` and `installs_removed` = the `install` and the `remove` rows whose day lies
+  inside the window (an `update` is not new); `adoption` = the number of users of the skill that
+  are also installed users, divided by the number of installed users, where the users of the skill
+  are the distinct non-NULL `user_key` of the window rows of measure 1 and the installed users are
+  the distinct `user_key` of the active pairs; `adopters` = that first number (D10, so a public
+  view can hide adoption without rebuilding it). `adoption` and `adopters` are None when no pair
+  is active (D9).
 
 * measure 5 `cost`: over the rows with a non-NULL `cost_inv_micros` (n of them) `cost_mean_micros`
   = sum / n as a float, `cost_p50_micros` and `cost_p90_micros`; `cost_decision_sum_micros`,
@@ -170,6 +191,36 @@ _MODELS_SQL: Final[str] = (
     + _INV_FILTER
     + " GROUP BY owner_model"
 )
+_VERSIONS_SQL: Final[str] = (
+    "SELECT skill_version, COUNT(*), COUNT(DISTINCT user_key) FROM tel_invocation"
+    " WHERE skill_key = :skill AND skill_version IS NOT NULL AND "
+    + _INV_FILTER
+    + " GROUP BY skill_version"
+)
+_LATEST_VERSION_SQL: Final[str] = (
+    "SELECT version FROM tel_skill_version WHERE skill_key = :skill"
+    " ORDER BY released_at DESC, version DESC LIMIT 1"
+)
+_INSTALL_FILTER: Final[str] = (
+    "skill_key = :skill AND (:agent = '*' OR agent = :agent) AND (:team = '*' OR team_key = :team)"
+)
+_INSTALL_STATE_SQL: Final[str] = (
+    "SELECT user_key, agent, action FROM tel_install_event WHERE "
+    + _INSTALL_FILTER
+    + " AND substr(ts, 1, 10) <= :end ORDER BY ts, event_key"
+)
+_INSTALL_COUNT_SQL: Final[str] = (
+    "SELECT COUNT(CASE WHEN action = 'install' THEN 1 END),"
+    " COUNT(CASE WHEN action = 'remove' THEN 1 END) FROM tel_install_event WHERE "
+    + _INSTALL_FILTER
+    + " AND substr(ts, 1, 10) >= :start AND substr(ts, 1, 10) <= :end"
+)
+_SKILL_USERS_SQL: Final[str] = (
+    "SELECT DISTINCT user_key FROM tel_invocation"
+    " WHERE skill_key = :skill AND user_key IS NOT NULL AND " + _INV_FILTER
+)
+#: The install actions that leave a skill installed (a `remove` does not).
+_INSTALLED_ACTIONS: Final[frozenset[str]] = frozenset({"install", "update"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,3 +487,55 @@ def measure_tools(conn: sqlite3.Connection, skill_key: str, window: Window) -> d
         for row in conn.execute(_MODELS_SQL, window.params(skill=skill_key)).fetchall()
     }
     return {"tools": _ranked(calls), "models": _ranked(models)}
+
+
+def measure_versions(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 10: the invocations and users per skill version, the latest release and its share.
+
+    The share divides by the invocations that carry a version, not by every invocation.
+    """
+    rows = conn.execute(_VERSIONS_SQL, window.params(skill=skill_key)).fetchall()
+    counted = sorted(
+        ((str(row[0]), int(row[1]), int(row[2])) for row in rows),
+        key=lambda item: (-item[1], item[0]),
+    )
+    released = conn.execute(_LATEST_VERSION_SQL, {"skill": skill_key}).fetchone()
+    latest = None if released is None else str(released[0])
+    with_version = sum(count for _, count, _ in counted)
+    on_latest = sum(count for version, count, _ in counted if version == latest)
+    return {
+        "versions": [
+            {"version": version, "invocations": count, "users": users}
+            for version, count, users in counted
+        ],
+        "latest_version": latest,
+        "share_on_latest": None if latest is None else _ratio(on_latest, with_version),
+    }
+
+
+def measure_installs(conn: sqlite3.Connection, skill_key: str, window: Window) -> dict[str, object]:
+    """Measure 12: the active installs at `window_end`, the new and removed ones, and adoption.
+
+    `adoption` and `adopters` are None when no `(user_key, agent)` pair is installed; a pair
+    that is installed by users who never used the skill gives 0.0 and 0.
+    """
+    params = window.params(skill=skill_key)
+    latest_action: dict[tuple[str, str], str] = {}
+    for user, agent, action in conn.execute(_INSTALL_STATE_SQL, params).fetchall():
+        latest_action[(str(user), str(agent))] = str(action)
+    active = [pair for pair, action in latest_action.items() if action in _INSTALLED_ACTIONS]
+    installed_users = {user for user, _ in active}
+    new, removed = conn.execute(_INSTALL_COUNT_SQL, params).fetchone()
+    adopters: int | None = None
+    adoption: float | None = None
+    if active:
+        skill_users = {str(row[0]) for row in conn.execute(_SKILL_USERS_SQL, params).fetchall()}
+        adopters = len(skill_users & installed_users)
+        adoption = adopters / len(installed_users)
+    return {
+        "installs_active": len(active),
+        "installs_new": int(new),
+        "installs_removed": int(removed),
+        "adoption": adoption,
+        "adopters": adopters,
+    }
