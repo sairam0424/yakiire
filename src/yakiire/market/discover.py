@@ -22,7 +22,14 @@ What is read of a plugin:
 - the plugin hash: `'sha256:' + ports.hasher.manifest(folder).folder_hash`. A `HashRefused` becomes
   `content_hash` None and a `hash-refused` issue whose detail is the refusal reason. The links and
   special files the hasher skipped are carried on the record, relative to the plugin folder, and
-  are not issues here (the layout scan reports them once).
+  are not issues here (the layout scan reports them once). The same call serves every skill folder.
+- the limits of `cfg.limits`: `max_plugin_bytes` goes to the hasher as `budget_bytes`, which refuses
+  from the sizes in the listing before it reads a byte (`hash-refused`). A lowered `max_files`
+  (more files than it) and a lowered `max_file_bytes` (a file larger than it) are judged on the
+  manifest the hasher returned, from `len(files)` and `FileDigest.size`, never by reading a file:
+  each is a `limit-exceeded` issue (detail `max_files` or `max_file_bytes`, both when both are
+  over) on that folder, and the folder then has no hash, as after a refusal. A limit equal to the
+  count or the size is met, not exceeded. The hasher keeps its own caps whatever the config says.
 - each `skills/<s>/` folder: the listing fields from `read_stage1` (the prefix of SKILL.md, not the
   body), the line count streamed from the bytes in 64 KiB chunks (never decoded, so a body that is
   not UTF-8 costs nothing), its own folder hash, whether it has a `scripts/` folder, and its listing
@@ -73,7 +80,7 @@ from yakiire.core.folderhash import MAX_FILE_BYTES, HashRefused, TreeManifest, t
 from yakiire.core.skillfmt.errors import SkillIOError
 from yakiire.core.skillfmt.models import Stage1
 from yakiire.core.skillfmt.parser import SKILL_MD, read_stage1
-from yakiire.market.config_model import MarketConfig
+from yakiire.market.config_model import LimitsSection, MarketConfig
 from yakiire.market.errors import LayoutError
 from yakiire.market.layout import MK_KEBAB, PLUGIN_NAME_MAX, PLUGINS_DIR
 from yakiire.market.listing import (
@@ -460,14 +467,32 @@ def _utf8_too_long(text: str) -> bool:
     return len(text.encode("utf-8", "surrogatepass")) > _NAME_BYTES_MAX
 
 
+def _limit_issues(
+    tree: TreeManifestLike, rel: str, limits: LimitsSection
+) -> tuple[DiscoveryIssue, ...]:
+    """The `limit-exceeded` issues of a manifest over a limit that the config lowered."""
+    found: list[DiscoveryIssue] = []
+    if len(tree.files) > limits.max_files:
+        found.append(DiscoveryIssue("limit-exceeded", rel, "max_files"))
+    if any(digest.size > limits.max_file_bytes for digest in tree.files):
+        found.append(DiscoveryIssue("limit-exceeded", rel, "max_file_bytes"))
+    return tuple(found)
+
+
 def _hash_of(
-    path: Path, rel: str, ports: Ports
+    path: Path, rel: str, ports: Ports, limits: LimitsSection
 ) -> tuple[TreeManifestLike | None, tuple[DiscoveryIssue, ...]]:
-    """The manifest of a folder, or the `hash-refused` issue when the hasher refuses it."""
+    """The manifest of a folder within the limits, else None and the issues that say why.
+
+    The hasher gets `limits.max_plugin_bytes` as its budget; a `HashRefused` is a `hash-refused`
+    issue, and a manifest over a lowered `max_files` or `max_file_bytes` is `limit-exceeded`.
+    """
     try:
-        return ports.hasher.manifest(path), ()
+        tree = ports.hasher.manifest(path, budget_bytes=limits.max_plugin_bytes)
     except HashRefused as refusal:
         return None, (DiscoveryIssue("hash-refused", rel, refusal.reason.value),)
+    exceeded = _limit_issues(tree, rel, limits)
+    return (None, exceeded) if exceeded else (tree, ())
 
 
 def _prefixed(tree: TreeManifestLike | None) -> str | None:
@@ -515,7 +540,12 @@ def _stage1_issues(stage1: Stage1, rel: str) -> list[DiscoveryIssue]:
 
 
 def _read_skill(
-    plugin_abs: str, plugin_rel: str, plugin_label: str, dir_name: str, ports: Ports
+    plugin_abs: str,
+    plugin_rel: str,
+    plugin_label: str,
+    dir_name: str,
+    ports: Ports,
+    limits: LimitsSection,
 ) -> _SkillRead:
     skill_abs = os.path.join(plugin_abs, _SKILLS_DIR, dir_name)
     rel = f"{plugin_rel}/{_SKILLS_DIR}/{dir_name}"
@@ -542,7 +572,7 @@ def _read_skill(
         if line_problem:
             issues.append(DiscoveryIssue("skill-unreadable", rel, line_problem))
         has_hooks = frontmatter_has_hooks(_head_text(skill_md))
-    tree, hash_issues = _hash_of(Path(skill_abs), rel, ports)
+    tree, hash_issues = _hash_of(Path(skill_abs), rel, ports, limits)
     qualified = qualified_name(plugin_label, name)
     record = SkillRecord(
         name=name,
@@ -612,11 +642,11 @@ def _read_plugin(
         issues.append(DiscoveryIssue("name-too-long", rel, "plugin"))
     manifest = _load_manifest(plugin_abs, rel, cfg.limits.max_config_bytes)
     issues.extend(manifest.issues)
-    tree, hash_issues = _hash_of(Path(plugin_abs), rel, ports)
+    tree, hash_issues = _hash_of(Path(plugin_abs), rel, ports, cfg.limits)
     issues.extend(hash_issues)
     label = manifest.name or placement.name
     skills = tuple(
-        _read_skill(plugin_abs, rel, label, name, ports)
+        _read_skill(plugin_abs, rel, label, name, ports, cfg.limits)
         for name in _subfolders(os.path.join(plugin_abs, _SKILLS_DIR))
     )
     for read in skills:
