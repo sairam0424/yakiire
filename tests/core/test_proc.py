@@ -377,6 +377,7 @@ def test_the_allowed_programs_of_wave_two() -> None:
         "agent",
         "gemini",
         "skillspector",
+        "cosign",
     }
     assert frozenset(expected) == proc.PROGRAM_NAMES
     assert isinstance(proc.PROGRAM_NAMES, frozenset)
@@ -983,14 +984,35 @@ def parsed() -> ast.Module:
     return ast.parse(PROC_SOURCE.read_text(encoding="utf-8"), filename=str(PROC_SOURCE))
 
 
+# The module may import exactly these two sibling modules of its own folder, and each of them
+# imports only the standard library, so the module still has no dependency outside it. They hold
+# the denied environment names and the argument rules of the outside programs (wave 5).
+SIBLING_MODULES = frozenset({"yakiire.core.proc_env", "yakiire.core.proc_rules"})
+
+
+def imported_modules(tree: ast.Module) -> set[str]:
+    """Every module a file imports, as a dotted name; a relative import is refused."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0 and node.module
+            names.add(node.module)
+    return names
+
+
 def test_the_module_imports_only_the_standard_library() -> None:
-    tree = parsed()
-    imports = [node for node in ast.walk(tree) if isinstance(node, ast.Import)]
-    froms = [node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
-    assert all(node.level == 0 and node.module for node in froms)
-    roots = {alias.name.partition(".")[0] for node in imports for alias in node.names}
-    roots |= {node.module.partition(".")[0] for node in froms if node.module}
-    assert roots <= set(sys.stdlib_module_names)
+    names = imported_modules(parsed())
+    outside = {name for name in names if name.partition(".")[0] not in sys.stdlib_module_names}
+    assert outside <= SIBLING_MODULES
+    for module in sorted(SIBLING_MODULES):
+        path = PROC_SOURCE.with_name(module.rpartition(".")[2] + ".py")
+        if path.exists():
+            sibling = imported_modules(
+                ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            )
+            assert {name.partition(".")[0] for name in sibling} <= set(sys.stdlib_module_names)
 
 
 def test_the_module_starts_a_process_in_one_place_and_never_through_a_shell() -> None:

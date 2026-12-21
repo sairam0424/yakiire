@@ -269,7 +269,8 @@ def apply_feed(
 ) -> "FeedImport":
     from yakiire.supplychain.revocation import import_feed, parse_feed
 
-    return import_feed(conn, parse_feed(text), source, parse_utc(now))
+    # authentic=True stands in for a verified fetcher, which does not exist in segment 2
+    return import_feed(conn, parse_feed(text), source, parse_utc(now), authentic=True)
 
 
 def probe(

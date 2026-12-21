@@ -52,9 +52,9 @@ class RevocationView(Protocol):
 
     @property
     def feed_age_hours(self) -> float | None:
-        """Hours since the signed `generated_at` of the newest accepted feed (S12G-5), or None when
-        no feed was ever seen. None is not "fresh": a caller that has a feed configured treats it as
-        stale."""
+        """Hours since the signed `generated_at` of the oldest configured feed (S12G-5, D-6), or
+        None when no feed was ever seen. A fresh feed never hides a stale one. None is not "fresh":
+        a caller that has a feed configured treats it as stale."""
         ...
 
     def is_revoked(

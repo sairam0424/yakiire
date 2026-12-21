@@ -17,7 +17,9 @@ The rules:
   shell, ever. argv[0] never starts with a hyphen, and its base name is one of PROGRAM_NAMES.
 * Where the program comes from (PROC-1). A bare name is looked up by proc itself on the PATH of the
   given environment, and every folder of that PATH must be absolute (an empty or relative folder
-  would mean the working folder): the absolute regular executable file found is what starts. A name
+  would mean the working folder; the refusal names the number of the first such folder, counted
+  from 1, never the folder, and says so when there is no PATH at all): the absolute regular
+  executable file found is what starts. A name
   with a separator is started only when it is an absolute path whose folder (links resolved) is one
   of the caller's `trusted_dirs`. The running Python is allowed by its exact path only, and only in
   isolated mode: `-I` as its first flag (PROC-4), so that a `-m` or `-c` never imports a module
@@ -29,6 +31,10 @@ The rules:
   are absolute, and GIT_CEILING_DIRECTORIES (the caller's choice) names absolute folders only. A
   product caller pins the real values, so private-marketplace credentials still work, and a test
   pins temporary ones, so the owner's own git configuration is never read.
+* `pick_env` refuses, by the index of the name, a variable of core.proc_env (PROC-5: the dynamic
+  loader, the shell and interpreter start-up hooks, git's switches for another program or another
+  repository), and a cosign argv is refused unless its environment sets HOME (absolute), keeps
+  TUF_ROOT absolute when present and holds no COSIGN_* or SIGSTORE_* variable (PROC-10).
 * What git and gh run is hardened by proc, not by the caller (PROC-3). Every git and gh child gets
   GIT_CONFIG_COUNT/KEY_n/VALUE_n (core.fsmonitor=false, core.hooksPath=/dev/null,
   protocol.ext.allow=never), which beat the `.git/config` of the working folder, and
@@ -54,6 +60,18 @@ The rules:
   that write the owner's working tree (switch, mv, add, rm, commit), config, remote, log, merge-base
   and update-ref, and every option that writes a file or starts a program (--output, --exec,
   --receive-pack, --ext-diff, -S, --web, --body-file, --input, --hostname).
+* The arguments of `claude` are vetted against the exact shapes of core.proc_rules, not against
+  ARGUMENT_RULES: `--version`, `plugin list [--json]`, `plugin install|update|uninstall KEY
+  [-s|--scope SCOPE]`, `plugin marketplace add ABS_PATH --scope SCOPE` and `plugin marketplace
+  update NAME`, with plain names and one of three scopes. Anything else (an interactive start,
+  `mcp`, an extra argument, a name that could read as an option) is refused as
+  `claude is refused: argument number N ...`, the program and the index and never the argument.
+  `exec_replace` and `spawn_detached` vet through the same rules, so handing the terminal over to an
+  interactive `claude` is refused too until a row for it exists. `skillspector` has one shape,
+  `scan ABS --no-llm --format json --fail-on-incomplete --output ABS` (the command line of
+  supplychain.skillspector.build_argv), and an environment of PATH and HOME only; everything else
+  is refused the same way, as `skillspector is refused: argument number N ...` or `... env ...`.
+  The other agent programs keep the generic checks only.
 * The program leads a session of its own. A timeout, or any exception while waiting, kills the whole
   process group, and the output is capped while it is read, not after. While `run` feeds standard
   input on the main thread, a program that closes its input early cannot end the caller with a
@@ -62,20 +80,24 @@ The rules:
 * An error names the program and the limit, never an argument and never the value of a variable: a
   token handed over by the name of its variable cannot reach an exception text.
 
-Known limits (the design review of wave 2): the environment names are not filtered (PROC-5: the
-caller lists them), a program that leaves its process group or starts a daemon is not followed
-(PROC-7), the folder of a detached log is trusted as it is (PROC-8), and cosign is not yet in
-PROGRAM_NAMES (PROC-10). Off the main thread Python cannot change a signal disposition, so a
-caller whose SIGPIPE is the default (the CLI sets it) and that calls `run` with `stdin` from a
-worker thread is ended by the signal when the program closes its input before reading all of it
-(the SIGPIPE finding of the verifier, pinned in tests/core/test_proc_signals.py): a process with
-such threads keeps SIGPIPE ignored, which is the state Python starts with.
+Known limits (the design review of wave 2): only `pick_env` filters names (PROC-5): the mapping a
+caller builds itself and passes as `env` to `run`, `spawn_detached` or `exec_replace` is taken as
+it is, so a caller that puts PYTHONPATH or LD_PRELOAD in it gets them in the child; a program that
+leaves its process group or starts a daemon is not followed (PROC-7), the folder of a detached log
+is trusted as it is (PROC-8), and cosign has an environment rule and no argument rows (PROC-10:
+the generic checks of the argv still apply). Off the main thread Python cannot change a signal
+disposition, so a caller whose SIGPIPE is the default (the CLI sets it) and that calls `run` with
+`stdin` from a worker thread is ended by the signal when the program closes its input before
+reading all of it (the SIGPIPE finding of the verifier, pinned in
+tests/core/test_proc_signals.py): a process with such threads keeps SIGPIPE ignored, which is the
+state Python starts with.
 GIT_ALLOW_PROTOCOL=https:ssh also stops git's `file` transport, so a clone, fetch or push from or
 to a local path or a file:// URL fails inside git ("transport 'file' not allowed"): a test that
 needs a local bare repository starts git in some other way until the owner decides how the pinned
 list may be widened.
 
-The module imports nothing but the standard library.
+The module imports nothing but the standard library, core.proc_env and core.proc_rules, which
+import nothing but the standard library either.
 """
 
 import contextlib
@@ -92,8 +114,27 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
+from yakiire.core.proc_env import COSIGN_PROGRAM, cosign_env_violation, is_denied_env_name
+from yakiire.core.proc_rules import (
+    ARGUMENT_VETTED,
+    SKILLSPECTOR_PROGRAM,
+    argument_violation,
+    skillspector_env_violation,
+)
+
 PROGRAM_NAMES: Final[frozenset[str]] = frozenset(
-    {"git", "gh", "claude", "codex", "opencode", "cursor-agent", "agent", "gemini", "skillspector"}
+    {
+        "git",
+        "gh",
+        "claude",
+        "codex",
+        "opencode",
+        "cursor-agent",
+        "agent",
+        "gemini",
+        "skillspector",
+        COSIGN_PROGRAM,
+    }
 )
 GIT_PROGRAM: Final = "git"
 GH_PROGRAM: Final = "gh"
@@ -109,6 +150,7 @@ GIT_HARDENING: Final = (
     ("protocol.ext.allow", "never"),
 )
 GIT_DIR_OPTION: Final = "--git-dir"
+MAX_TIMEOUT_S: Final = 86_400.0
 END_OF_OPTIONS: Final = {GIT_PROGRAM: ("--", "--end-of-options"), GH_PROGRAM: ("--",)}
 PYTHON_ISOLATED_FLAG: Final = "-I"
 HANDED_OVER_SIGNALS: Final = (signal.SIGPIPE, signal.SIGXFSZ)
@@ -262,13 +304,18 @@ class _Vetted:
 
 def pick_env(names: Iterable[str], *, source: Mapping[str, str] | None = None) -> dict[str, str]:
     """A new environment holding the named variables that `source` (the real environment by
-    default) has. Nothing else comes along: the environment is never inherited."""
+    default) has. Nothing else comes along: the environment is never inherited.
+
+    A name on the deny-list of core.proc_env (the variables that make a program load code or run
+    another program, PROC-5) is refused by its index, whether or not `source` has it."""
     if isinstance(names, str):
         raise ProcRefused("pick_env takes a list of variable names, not one string")
     available: Mapping[str, str] = os.environ if source is None else source
     picked: dict[str, str] = {}
     for index, name in enumerate(names):
         _require_name(index, name)
+        if is_denied_env_name(name):
+            raise ProcRefused(f"environment variable name number {index} is not allowed")
         if name in available:
             picked[name] = available[name]
     return picked
@@ -291,7 +338,8 @@ def run(
     Raises ProcRefused before anything starts, ProgramNotFound when it cannot be started,
     ProcTimeout when it is not done in `timeout_s` seconds and OutputTooLarge when stdout and stderr
     together pass `max_output_bytes`; the last two end the whole process group. ValueError for a
-    limit that is not positive. A non-zero exit status is the caller's to judge, not an error.
+    limit that is not positive, and for a `timeout_s` above MAX_TIMEOUT_S (one day), before
+    anything starts. A non-zero exit status is the caller's to judge, not an error.
     """
     vetted = _vet(argv, env, trusted_dirs)
     program, argv, env = vetted.program, vetted.argv, vetted.env
@@ -411,6 +459,10 @@ def _vet(argv: Sequence[str], env: Mapping[str, str], trusted_dirs: TrustedDirs)
         _vet_python(items)
     elif program in (GIT_PROGRAM, GH_PROGRAM):
         _vet_arguments(program, items)
+    elif program in ARGUMENT_VETTED:
+        violation = argument_violation(program, items[1:])
+        if violation is not None:
+            _refuse_argument(program, *violation)
     return _Vetted(program, items, _hardened(program, env))
 
 
@@ -438,9 +490,21 @@ def _vet_env(env: Mapping[str, str]) -> None:
             raise ProcRefused(f"environment variable number {index} has no valid value")
 
 
+_OWN_ENV_RULES: Final[Mapping[str, Callable[[Mapping[str, str]], str | None]]] = MappingProxyType(
+    {COSIGN_PROGRAM: cosign_env_violation, SKILLSPECTOR_PROGRAM: skillspector_env_violation}
+)
+
+
 def _vet_env_rule(program: str, env: Mapping[str, str]) -> None:
     """The git configuration rule: git and gh never read the configuration of the caller's home,
-    and the places they read it from are absolute (a relative one would be a file in the cwd)."""
+    and the places they read it from are absolute (a relative one would be a file in the cwd).
+    cosign has a rule of its own (PROC-10): HOME and TUF_ROOT absolute, no COSIGN_ or SIGSTORE_.
+    skillspector has one too (D-8): PATH, and HOME when present and absolute, nothing else."""
+    if program in _OWN_ENV_RULES:
+        violation = _OWN_ENV_RULES[program](env)
+        if violation is not None:
+            raise ProcRefused(f"{program} is refused: {violation}")
+        return
     if program not in (GIT_PROGRAM, GH_PROGRAM):
         return
     required = GIT_REQUIRED_NAMES + (GH_REQUIRED_NAMES if program == GH_PROGRAM else ())
@@ -500,9 +564,14 @@ def _resolve(program: str, first: str, env: Mapping[str, str], trusted: frozense
                 "and in a trusted folder"
             )
         return _executable(program, first)
-    folders = env.get("PATH", "").split(os.pathsep) if "PATH" in env else []
-    if not folders or not all(map(os.path.isabs, folders)):
-        raise ProcRefused(f"{program} is refused: PATH must be set and name absolute folders only")
+    if "PATH" not in env:
+        raise ProcRefused(f"{program} is refused: PATH is not set")
+    folders = env["PATH"].split(os.pathsep)
+    for number, folder in enumerate(folders, 1):
+        if not os.path.isabs(folder):
+            raise ProcRefused(
+                f"{program} is refused: PATH entry number {number} is not an absolute folder"
+            )
     for folder in folders:
         candidate = os.path.join(folder, first)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
@@ -591,6 +660,8 @@ def _vet_option(
 def _require_limits(timeout_s: float, max_output_bytes: int) -> None:
     if not 0 < timeout_s < float("inf"):  # also False for nan
         raise ValueError(f"timeout_s must be positive and finite, got {timeout_s}")
+    if timeout_s > MAX_TIMEOUT_S:
+        raise ValueError(f"timeout_s must be at most {MAX_TIMEOUT_S:g} seconds, got {timeout_s}")
     if max_output_bytes < 1:
         raise ValueError(f"max_output_bytes must be positive, got {max_output_bytes}")
 
