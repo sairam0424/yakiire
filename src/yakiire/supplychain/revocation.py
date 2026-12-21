@@ -448,24 +448,51 @@ def add_local_revocation(
 # --- reading ------------------------------------------------------------------------------------
 
 
-def feed_age_hours(conn: sqlite3.Connection, *, now_ms: int) -> float | None:
-    """Hours since the signed `generated_at` of the newest stored feed, or None with no feed.
+def _feed_keys(given: str | Collection[str] | None) -> frozenset[str] | None:
+    """The configured feed state keys as a set; None, an empty collection or an empty text means
+    that no list was given. A bare text is one key, not its letters."""
+    if given is None:
+        return None
+    values = (given,) if isinstance(given, str) else given
+    return frozenset(each for each in values if each) or None
 
-    A time in the future beyond the skew is `math.inf` (stale): the gate treats a non-finite age
-    as stale. A stored time that is not a UTC time is a `StoreError`.
+
+def feed_age_hours(
+    conn: sqlite3.Connection, *, now_ms: int, configured: Collection[str] | None = None
+) -> float | None:
+    """Hours since the signed `generated_at` of the OLDEST considered feed (D-6, S12G-5), or None
+    when there is no row to consider and no configured feed.
+
+    The oldest stamp decides, so that a fresh feed cannot hide a stale one. Which rows are
+    considered depends on `configured`, the state keys the caller has set up (`marketplace`,
+    `local`, `import`):
+
+    - Without it every stored row counts, including a one-off `import` made long ago: a caller
+      that has a list of feeds MUST pass it (W8/W10 own that list), or an old import ages the
+      whole answer.
+    - With it only those keys count, and a configured key that has no row was never fetched: the
+      answer is `math.inf` (stale) at once. An empty collection is the same as None.
+
+    A stamp in the future beyond the skew is also `math.inf`: the gate treats a non-finite age as
+    stale. A considered stored time that is not a UTC time is a `StoreError`.
     """
-    newest: int | None = None
-    for row in read_rows(conn, _WHERE_STATE, "SELECT generated_at FROM sec_feed_state"):
+    keys = _feed_keys(configured)
+    stamps: dict[str, int] = {}
+    for row in read_rows(conn, _WHERE_STATE, "SELECT source, generated_at FROM sec_feed_state"):
+        source = str(row[0])
+        if keys is not None and source not in keys:
+            continue
         try:
-            stamp = parse_utc(str(row[0]))
+            stamps[source] = parse_utc(str(row[1]))
         except ValueError:
             raise StoreError(_WHERE_STATE, "a stored feed time is not a UTC time") from None
-        newest = stamp if newest is None else max(newest, stamp)
-    if newest is None:
-        return None
-    if newest > now_ms + MAX_CLOCK_SKEW_MS:
+    if keys is not None and not keys <= stamps.keys():
         return math.inf
-    return max(0, now_ms - newest) / _HOUR_MS
+    if not stamps:
+        return None
+    if max(stamps.values()) > now_ms + MAX_CLOCK_SKEW_MS:
+        return math.inf
+    return max(0, now_ms - min(stamps.values())) / _HOUR_MS
 
 
 def _source_of(value: object) -> RevocationSource:
@@ -543,15 +570,27 @@ def is_revoked(
 
 
 class StoreRevocations:
-    """The `RevocationView` of the install gate over a connection to the security store."""
+    """The `RevocationView` of the install gate over a connection to the security store.
 
-    def __init__(self, conn: sqlite3.Connection, clock: Clock) -> None:
+    `configured_feeds` are the feed state keys the caller has set up (see `feed_age_hours`): with
+    them the age is that of the oldest of those feeds and a configured feed that was never
+    fetched is stale; without them (the default) every stored feed row counts. A caller that has
+    feeds configured MUST pass them (W8/W10), or a stale one-off import ages the whole view."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        clock: Clock,
+        *,
+        configured_feeds: Collection[str] = (),
+    ) -> None:
         self._conn = conn
         self._clock = clock
+        self._configured = _feed_keys(configured_feeds)
 
     @property
     def feed_age_hours(self) -> float | None:
-        return feed_age_hours(self._conn, now_ms=self._clock.now_ms())
+        return feed_age_hours(self._conn, now_ms=self._clock.now_ms(), configured=self._configured)
 
     def is_revoked(
         self,

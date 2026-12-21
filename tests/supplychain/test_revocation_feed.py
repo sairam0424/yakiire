@@ -276,7 +276,8 @@ def test_the_age_of_the_feed_is_read_from_generated_at_and_not_from_the_fetch_ti
     assert feed_age_hours(conn, now_ms=T0) == pytest.approx(240.0)
     assert StoreRevocations(conn, FixedClock(T0)).feed_age_hours == pytest.approx(240.0)
     apply_feed(conn, feed_text(serial=1, generated_at="2026-12-15T10:00:00Z"), source="import")
-    assert feed_age_hours(conn, now_ms=T0) == pytest.approx(24.0)
+    # D-6: the oldest feed decides, so the fresh import (24 hours) does not hide the stale one
+    assert feed_age_hours(conn, now_ms=T0) == pytest.approx(240.0)
 
 
 def test_a_stored_time_in_the_future_or_garbage_is_stale_or_an_error(tmp_path: Path) -> None:
