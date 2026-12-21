@@ -1,0 +1,4 @@
+schema: yakiire.market.area/1
+name: data
+title: Data
+reviewers: ["@acme/data-team", "@alice"]
