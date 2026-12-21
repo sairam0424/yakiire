@@ -1,9 +1,9 @@
 """Keys, ordinals and the cardinality guard of the invocation writer (S05 milestone M2, 5.4).
 
-This is the first part of the writer of `tel_invocation` rows; the transaction, the write and the
-retention of later parts are added to this module. Everything here is a plain function: `inv_key`
-and `assign_keys` are pure, `apply_cardinality_guard` reads the table and writes nothing, begins no
-transaction and prints nothing.
+This is the writer of `tel_invocation` rows; the retention is added to this module by a later part.
+Everything here is a plain function: `inv_key` and `assign_keys` are pure, `apply_cardinality_guard`
+reads the table and writes nothing, begins no transaction and prints nothing; `transaction` owns one
+`BEGIN IMMEDIATE` transaction and `write_invocations` writes inside the transaction of its caller.
 
 Keys (spec 5.4 step 10). `inv_key` is the first 32 hex digits of the SHA-256 of
 `session_id|prompt_id|skill_key|kind|ordinal` (a missing prompt id is the empty text). The ordinal
@@ -33,17 +33,48 @@ order of arrival rather than of time, can each stay under the cap and together p
 that is rebuilt after later sessions of the same user-day were stored sees their keys first. The
 query has no index for (user key, day) and scans `tel_invocation` once per pair; the schema file is
 not edited here.
+
+Transaction (convention 4b of the frozen contract). `transaction(conn)` is a context manager. It
+raises `ValueError('connection is already in a transaction')` before any statement when the
+connection has one open, runs `BEGIN IMMEDIATE`, and commits on a clean exit. After a commit on a
+file database it calls `store.tighten_modes`, so the database, `-wal` and `-shm` files stay at mode
+0600 (S05-11); an in-memory database skips that step. A busy or locked database (primary result code
+5 or 6, or the messages "database is locked" and "database is busy"; raised by the BEGIN, by the
+body or by the COMMIT) becomes `StoreBusy` after a rollback. Any other failure rolls back and is
+raised unchanged. The busy test is a private copy of the private one in `store`; it reads the
+result code with `getattr` because an error raised by hand carries none. A function called inside
+the transaction, such as `write_invocations`, begins and commits nothing.
+
+Write and seal (spec 5.4 step 12, D7). `write_invocations` deletes the rows of the session that
+started at or after `cfg.horizon`, then inserts the given rows with `INSERT OR IGNORE`, each with a
+new ULID and the given `built_at` (in the millisecond form). A row that started before the horizon
+is sealed: it is never deleted, never rewritten and never replaced, so a new row with the key of a
+stored sealed row is dropped and counted in `kept_sealed`, and an old invocation seen for the first
+time is inserted once and is sealed from then on. `kept_sealed` counts every insert that SQLite
+ignored because its key was stored; that also covers a second row of the same call with the same
+key (the `|` residual of `inv_key` above), which is dropped and never an error.
+
+Documented residual, not fixed: when the raw activation of a sealed invocation was pruned
+(`skill_activated` lives 90 days) and the same (session, prompt, skill, kind) group later gets a NEW
+activation, its ordinal restarts at 0 and its key can equal the sealed key, so the new row is
+dropped. That needs a session older than 90 days that is rebuilt after new events, in practice a
+session without a prompt id.
 """
 
 from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Final
 
-from yakiire.telemetry.invocations import SKILLS_PER_USER_DAY, DeriveConfig, Invocation
+from yakiire.core.ids import new_ulid
+from yakiire.telemetry.invocations import SKILLS_PER_USER_DAY, DeriveConfig, Invocation, norm_ts
+from yakiire.telemetry.pipeline_types import StoreBusy
+from yakiire.telemetry.store import tighten_modes
 
 OTHER_KEY: Final[str] = "other"
 
@@ -52,6 +83,21 @@ _KEY_LENGTH: Final[int] = 32
 _STORED_KEYS_SQL: Final[str] = (
     "SELECT DISTINCT skill_key, session_id, t0 < ?3 FROM tel_invocation"
     " WHERE coalesce(user_key, '') = ?1 AND day = ?2 AND skill_key <> ?4"
+)
+_BUSY_CODES: Final[frozenset[int]] = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+_PRIMARY_CODE_MASK: Final[int] = 0xFF
+_BUSY_TEXTS: Final[tuple[str, ...]] = ("database is locked", "database is busy")
+_COLUMN_COUNT: Final[int] = 39  # id, the 37 fields of `Invocation`, built_at
+_DELETE_SQL: Final[str] = "DELETE FROM tel_invocation WHERE session_id = ? AND t0 >= ?"
+_INSERT_SQL: Final[str] = (
+    "INSERT OR IGNORE INTO tel_invocation (id, inv_key, session_id, prompt_id, lane, user_key,"
+    " team_key, agent, skill_key, plugin_name, skill_source, name_redacted, kind, tool_use_id,"
+    " skill_version, skill_sha256, t0, t1, day, batch_size, batch_rank, decision_request_key,"
+    " cost_decision_micros, cost_window_micros, cost_inv_micros, cost_tag_micros, ctx_abs_tokens,"
+    " ctx_added_tokens, window_requests, owner_model, latency_ms, load_ms, load_failed,"
+    " tool_calls, error_count, tools_json, is_eval, quality, built_at) VALUES ("
+    + ", ".join(["?"] * _COLUMN_COUNT)
+    + ")"
 )
 
 
@@ -125,3 +171,132 @@ def apply_cardinality_guard(
         else:
             guarded.append(replace(row, skill_key=OTHER_KEY))
     return guarded
+
+
+def database_path(conn: sqlite3.Connection) -> Path | None:
+    """The file of the `main` database of `conn`, None for an in-memory database.
+
+    The one helper that build, rollup and prune use to find the file for `store.tighten_modes`.
+    """
+    for row in conn.execute("PRAGMA database_list"):
+        if row[1] == "main":
+            return Path(row[2]) if row[2] else None
+    return None
+
+
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    """True for SQLite's busy or locked errors (primary result code 5 or 6, extended codes too).
+
+    The message is the fallback for an error that carries no code. Every other operational error,
+    such as "no such table", is not busy.
+    """
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int) and (code & _PRIMARY_CODE_MASK) in _BUSY_CODES:
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in _BUSY_TEXTS)
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run the body inside ONE `BEGIN IMMEDIATE` transaction and commit it (see the module text).
+
+    A connection that already has a transaction is a `ValueError`, raised before any statement.
+    """
+    if conn.in_transaction:
+        raise ValueError("connection is already in a transaction")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        yield
+        conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if _is_busy(exc):
+            raise StoreBusy(
+                f"the telemetry database is busy, retry after {StoreBusy.retry_after} seconds"
+            ) from exc
+        raise
+    except BaseException:
+        conn.rollback()
+        raise
+    database = database_path(conn)
+    if database is not None:
+        tighten_modes(database)
+
+
+@dataclass(frozen=True, slots=True)
+class WriteSummary:
+    """What one `write_invocations` call did: rows deleted, rows inserted, inserts left out."""
+
+    deleted: int
+    inserted: int
+    kept_sealed: int
+
+
+def _values(row: Invocation, row_id: str, built_at: str) -> tuple[object, ...]:
+    """The bound values of `_INSERT_SQL`, in its column order; booleans become 0 or 1."""
+    return (
+        row_id,
+        row.inv_key,
+        row.session_id,
+        row.prompt_id,
+        row.lane,
+        row.user_key,
+        row.team_key,
+        row.agent,
+        row.skill_key,
+        row.plugin_name,
+        row.skill_source,
+        int(row.name_redacted),
+        row.kind,
+        row.tool_use_id,
+        row.skill_version,
+        row.skill_sha256,
+        row.t0,
+        row.t1,
+        row.day,
+        row.batch_size,
+        row.batch_rank,
+        row.decision_request_key,
+        row.cost_decision_micros,
+        row.cost_window_micros,
+        row.cost_inv_micros,
+        row.cost_tag_micros,
+        row.ctx_abs_tokens,
+        row.ctx_added_tokens,
+        row.window_requests,
+        row.owner_model,
+        row.latency_ms,
+        row.load_ms,
+        int(row.load_failed),
+        row.tool_calls,
+        row.error_count,
+        row.tools_json,
+        int(row.is_eval),
+        row.quality,
+        built_at,
+    )
+
+
+def write_invocations(
+    conn: sqlite3.Connection,
+    session_id: str,
+    rows: Sequence[Invocation],
+    cfg: DeriveConfig,
+    *,
+    built_at: str,
+) -> WriteSummary:
+    """Replace the unsealed invocations of one session with `rows` (see the module text).
+
+    Transaction-less: the caller owns the BEGIN and the commit (see `transaction`). `rows` are keyed
+    (`assign_keys`) and belong to `session_id`, else a `ValueError` is raised before any statement,
+    as it is for a `built_at` that is not a `...Z` timestamp.
+    """
+    if any(row.session_id != session_id for row in rows):
+        raise ValueError("rows must belong to the session being written")
+    stamp = norm_ts(built_at)
+    deleted = conn.execute(_DELETE_SQL, (session_id, cfg.horizon)).rowcount
+    inserted = 0
+    for row in rows:
+        inserted += conn.execute(_INSERT_SQL, _values(row, new_ulid(), stamp)).rowcount
+    return WriteSummary(deleted=deleted, inserted=inserted, kept_sealed=len(rows) - inserted)
