@@ -83,7 +83,7 @@ class CompositeRow(NamedTuple):
     provisional: bool
 
 
-_PASS_COMPONENTS: Final = {
+_PASS_COMPONENTS: Final[dict[str, float | None]] = {
     "lint": 0.9,
     "eval": 0.8389,
     "ablation": 1.0,

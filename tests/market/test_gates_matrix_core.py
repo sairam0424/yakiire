@@ -44,6 +44,7 @@ from yakiire.market.gate_models import (
     QualityScore,
     RetentionEvidence,
     ScanEvidence,
+    ScanRecommendation,
     SkillAblation,
     UsageEvidence,
 )
@@ -103,7 +104,7 @@ def _with(ev: GateEvidence, **changes: Any) -> GateEvidence:
     return dataclasses.replace(ev, **changes)
 
 
-def _gates(gates: EffectiveGates = CORE, **changes: Any) -> EffectiveGates:
+def _gates(gates: EffectiveGates = CORE, /, **changes: Any) -> EffectiveGates:
     return dataclasses.replace(gates, **changes)
 
 
@@ -202,7 +203,7 @@ def _ablation(*skills: tuple[str, dict[str, str]]) -> tuple[SkillAblation, ...]:
 
 
 def test_the_twelve_builders_are_listed_in_id_order() -> None:
-    listed = (
+    listed: tuple[Callable[..., GateRow], ...] = (
         gate_rows.c1_age,
         gate_rows.c2_soak,
         gate_rows.c3_eval,
@@ -590,7 +591,8 @@ def test_c4_a_configuration_with_no_supported_model_passes_nothing() -> None:
 
 def test_c4_requires_the_supported_models_as_a_keyword() -> None:
     with pytest.raises(TypeError):
-        gate_rows.c4_ablation(_evidence(), CORE, GOOD_QUALITY, NOW)
+        without_the_keyword: Any = gate_rows.c4_ablation
+        without_the_keyword(_evidence(), CORE, GOOD_QUALITY, NOW)
 
 
 # --- C5, C8 to C12: counts and flags ----------------------------------------------------------
@@ -698,7 +700,7 @@ def test_c9_always_on_reads_its_own_floor_of_the_gates() -> None:
     ],
 )
 def test_c10_needs_a_safe_and_complete_scan(
-    recommendation: str, complete: bool, expected: bool
+    recommendation: ScanRecommendation, complete: bool, expected: bool
 ) -> None:
     ev = _with(_evidence(), scan=ScanEvidence(recommendation, complete))
     row = _row(gate_rows.c10_scan, ev)

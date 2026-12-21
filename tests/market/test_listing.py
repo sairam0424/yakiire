@@ -51,6 +51,7 @@ from yakiire.market.ports import (
     LintCounts,
     PluginScannerPort,
     Ports,
+    ScanRecommendation,
     ScanVerdict,
     SkillDoc,
     SkillInspector,
@@ -263,7 +264,7 @@ def test_each_code_component_is_detected_alone(surface: str) -> None:
 
 
 def test_all_ten_code_components_together_come_back_in_stable_order() -> None:
-    combined = {
+    combined: dict[str, Any] = {
         "file_names": ["hooks.json", ".lsp.json"],
         "dir_names": ["workflows", "bin", "hooks", "monitors"],
         "manifest": {"lspServers": {}, "hooks": {}, "experimental": {"monitors": []}},
@@ -478,13 +479,15 @@ def test_the_value_types_are_frozen_hashable_and_compare_by_value() -> None:
 
 
 @pytest.mark.parametrize("recommendation", ["SAFE", "CAUTION", "DO_NOT_INSTALL"])
-def test_a_scan_verdict_accepts_the_three_recommendations(recommendation: str) -> None:
+def test_a_scan_verdict_accepts_the_three_recommendations(
+    recommendation: ScanRecommendation,
+) -> None:
     assert (
         ScanVerdict(recommendation=recommendation, complete=True).recommendation == recommendation
     )
 
 
 @pytest.mark.parametrize("recommendation", ["safe", "UNKNOWN", "", "Safe "])
-def test_a_scan_verdict_refuses_any_other_recommendation(recommendation: str) -> None:
+def test_a_scan_verdict_refuses_any_other_recommendation(recommendation: Any) -> None:
     with pytest.raises(ValueError, match="recommendation"):
         ScanVerdict(recommendation=recommendation, complete=True)

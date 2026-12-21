@@ -126,7 +126,8 @@ def test_the_enumerations_have_the_contract_values() -> None:
 
 def test_the_enumerations_are_strings_that_compare_to_their_values() -> None:
     assert models.Tier("core") is models.Tier.CORE
-    assert models.Tier.ALWAYS_ON == "always-on"
+    value: str = "always-on"
+    assert value == models.Tier.ALWAYS_ON
     assert models.AblationVerdict("hurts") is models.AblationVerdict.HURTS
     assert models.PathKind("outside") is models.PathKind.OUTSIDE
 

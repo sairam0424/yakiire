@@ -94,7 +94,11 @@ def make_plugin(
     """A plugin folder with a manifest and one SKILL.md per entry of `skills`."""
     base = root.joinpath(*rel.split("/"))
     (base / ".claude-plugin").mkdir(parents=True)
-    manifest = {"name": name, "version": version, "description": f"The {name} plugin."}
+    manifest: dict[str, object] = {
+        "name": name,
+        "version": version,
+        "description": f"The {name} plugin.",
+    }
     manifest.update({"license": "Apache-2.0", **(extra or {})})
     (base / MANIFEST_REL).write_text(json.dumps(manifest), encoding="utf-8")
     for skill, description in (skills or {}).items():

@@ -15,7 +15,7 @@ import inspect
 import string
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, fields
-from typing import Final
+from typing import Final, Literal
 
 import pytest
 from hypothesis import given, settings
@@ -532,7 +532,12 @@ def test_diff_name_status_swaps_added_and_deleted_when_the_refs_swap() -> None:
     repo = _two_commit_repo()
     forward = repo.diff_name_status("base", "head")
     backward = repo.diff_name_status("head", "base")
-    swap = {"A": "D", "D": "A", "M": "M"}
+    swap: dict[Literal["A", "D", "M", "T"], Literal["A", "D", "M", "T"]] = {
+        "A": "D",
+        "D": "A",
+        "M": "M",
+        "T": "T",
+    }
     assert backward == tuple(DiffEntry(swap[change.status], change.path) for change in forward)
 
 

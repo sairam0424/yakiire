@@ -384,7 +384,7 @@ def test_every_refusal_exits_2_and_names_neither_the_caller_folder_nor_the_home_
     big_root.mkdir()
     write_config(big_root, padded_config(ONE_MIB + 1))
     git = recording_git({"README.md": b"x\n"})
-    calls = [
+    calls: list[Callable[[], object]] = [
         lambda: load_config(tmp_path / "missing-root"),
         lambda: load_config(link_root),
         lambda: load_config(folder_root),

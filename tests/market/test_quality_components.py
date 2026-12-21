@@ -14,7 +14,7 @@ import dataclasses
 import math
 from datetime import UTC, datetime, timedelta
 from statistics import NormalDist
-from typing import Final
+from typing import Any, Final
 
 import pytest
 from hypothesis import given, settings
@@ -328,7 +328,7 @@ def test_a_naive_clock_is_refused() -> None:
 
 # --- unknown components and the renormalised composite ------------------------------------------
 
-UNKNOWN_CASES: Final = {
+UNKNOWN_CASES: Final[dict[str, dict[str, Any]]] = {
     "lint": {"lint": LintEvidence(blocking_failures=0, nonblocking_passed=0, nonblocking_total=0)},
     "eval": {"eval": _eval_runs(4, 4, NOW - timedelta(days=3))},
     "ablation": {"ablation": ()},
