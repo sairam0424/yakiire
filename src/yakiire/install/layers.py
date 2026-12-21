@@ -39,6 +39,7 @@ from yakiire.install.layer_schema import (
 )
 from yakiire.install.roots import real
 from yakiire.install.seam import AgentId, ItemKind, ItemRequest
+from yakiire.install.tiers import cap_catalog
 
 MAX_LAYER_BYTES: Final = 256 * 1024
 DEFAULT_SYNC_MINUTES: Final = 360
@@ -381,7 +382,8 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
     """Fold `docs` (in layer order) into one configuration. Pure: no file, no environment.
 
     With `catalog`, every plugin whose `metadata.tier` is `always-on` joins first, as the layer
-    `company:always-on` right after the company files, in catalog order.
+    `company:always-on` right after the company files, in catalog order. It reads the tier the
+    marketplace declares as it stands: a caller that has a real catalog uses `merge_layers_capped`.
     """
     if catalog is not None:
         docs = _with_always_on(docs, catalog)
@@ -408,3 +410,23 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
         sync=_config_sync(_patched(docs, "sync")),
         mcp=_config_mcp(_patched(docs, "mcp")),
     )
+
+
+def merge_layers_capped(
+    docs: Sequence[LayerDoc], catalog: Catalog
+) -> tuple[EffectiveConfig, Catalog]:
+    """Fold `docs` over `catalog` with its tiers capped by the local `marketplace.max_tier` (D-4).
+
+    The cap is read from the LOCAL layers alone (the schema refuses the key in every other kind, and
+    a company layer is the marketplace's own word), last layer wins, and it binds only when those
+    layers name this very catalog; otherwise the marketplace is not configured here and is capped
+    at `external`. The always-on auto-join then runs on the effective tiers.
+
+    Returns the folded configuration and the capped catalog. The caller has to hand that catalog,
+    not the one it passed in, to the planner and to `gate.candidate_of`: only its items carry
+    effective tiers. Pure: no file, no environment.
+    """
+    local = _patched([doc for doc in docs if doc.kind == "local"], "marketplace")
+    cap = _text(local.get("max_tier")) if _text(local.get("name")) == catalog.name else None
+    capped = cap_catalog(catalog, cap)
+    return merge_layers(docs, capped), capped
