@@ -17,7 +17,9 @@ The rules:
   shell, ever. argv[0] never starts with a hyphen, and its base name is one of PROGRAM_NAMES.
 * Where the program comes from (PROC-1). A bare name is looked up by proc itself on the PATH of the
   given environment, and every folder of that PATH must be absolute (an empty or relative folder
-  would mean the working folder): the absolute regular executable file found is what starts. A name
+  would mean the working folder; the refusal names the number of the first such folder, counted
+  from 1, never the folder, and says so when there is no PATH at all): the absolute regular
+  executable file found is what starts. A name
   with a separator is started only when it is an absolute path whose folder (links resolved) is one
   of the caller's `trusted_dirs`. The running Python is allowed by its exact path only, and only in
   isolated mode: `-I` as its first flag (PROC-4), so that a `-m` or `-c` never imports a module
@@ -130,6 +132,7 @@ GIT_HARDENING: Final = (
     ("protocol.ext.allow", "never"),
 )
 GIT_DIR_OPTION: Final = "--git-dir"
+MAX_TIMEOUT_S: Final = 86_400.0
 END_OF_OPTIONS: Final = {GIT_PROGRAM: ("--", "--end-of-options"), GH_PROGRAM: ("--",)}
 PYTHON_ISOLATED_FLAG: Final = "-I"
 HANDED_OVER_SIGNALS: Final = (signal.SIGPIPE, signal.SIGXFSZ)
@@ -317,7 +320,8 @@ def run(
     Raises ProcRefused before anything starts, ProgramNotFound when it cannot be started,
     ProcTimeout when it is not done in `timeout_s` seconds and OutputTooLarge when stdout and stderr
     together pass `max_output_bytes`; the last two end the whole process group. ValueError for a
-    limit that is not positive. A non-zero exit status is the caller's to judge, not an error.
+    limit that is not positive, and for a `timeout_s` above MAX_TIMEOUT_S (one day), before
+    anything starts. A non-zero exit status is the caller's to judge, not an error.
     """
     vetted = _vet(argv, env, trusted_dirs)
     program, argv, env = vetted.program, vetted.argv, vetted.env
@@ -532,9 +536,14 @@ def _resolve(program: str, first: str, env: Mapping[str, str], trusted: frozense
                 "and in a trusted folder"
             )
         return _executable(program, first)
-    folders = env.get("PATH", "").split(os.pathsep) if "PATH" in env else []
-    if not folders or not all(map(os.path.isabs, folders)):
-        raise ProcRefused(f"{program} is refused: PATH must be set and name absolute folders only")
+    if "PATH" not in env:
+        raise ProcRefused(f"{program} is refused: PATH is not set")
+    folders = env["PATH"].split(os.pathsep)
+    for number, folder in enumerate(folders, 1):
+        if not os.path.isabs(folder):
+            raise ProcRefused(
+                f"{program} is refused: PATH entry number {number} is not an absolute folder"
+            )
     for folder in folders:
         candidate = os.path.join(folder, first)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
@@ -623,6 +632,8 @@ def _vet_option(
 def _require_limits(timeout_s: float, max_output_bytes: int) -> None:
     if not 0 < timeout_s < float("inf"):  # also False for nan
         raise ValueError(f"timeout_s must be positive and finite, got {timeout_s}")
+    if timeout_s > MAX_TIMEOUT_S:
+        raise ValueError(f"timeout_s must be at most {MAX_TIMEOUT_S:g} seconds, got {timeout_s}")
     if max_output_bytes < 1:
         raise ValueError(f"max_output_bytes must be positive, got {max_output_bytes}")
 
