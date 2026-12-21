@@ -1,8 +1,8 @@
 """The rollup of the S05 telemetry pipeline (M2): identity, install drain, measure refresh.
 
 This module is built in parts. This part holds the third reader of the install identity file
-(decision D16) and the install drain (`drain_installs`); the later parts add the alias merge, the
-skill version sync, the measure refresh and the `rollup` entry point.
+(decision D16), the install drain (`drain_installs`) and the alias merge (`merge_aliases`); the
+later parts add the skill version sync, the measure refresh and the `rollup` entry point.
 
 The commands of this wave stay UNREGISTERED: nothing in `yakiire.cli` or `yakiire.telemetry.hook`
 imports this module, and no console command calls it yet (the wiring is a later docs-queue wave and
@@ -51,12 +51,30 @@ and a tie is broken by the id of the `ins_event` row, which is a content key of 
   whole run back, and a rerun finds nothing to do.
 * a row whose time does not parse stays undelivered and is counted in `skipped_invalid`; it is
   tried again by every later run and nothing in an error message or a result carries its value.
+
+The alias merge (decision D14). The store records that two pseudonyms are one person as a row of
+`tel_user_alias` (alias key to user key). Rows written before the alias was known still carry the
+alias key, so `merge_aliases` runs ONE `inv_write.transaction` that reads the alias table,
+resolves every chain in Python to the key it ends at (a to b to c gives a to c), and rewrites
+`user_key` on `tel_session`, `tel_invocation` and `tel_install_event`, one UPDATE per alias and
+table. Only the `user_key` column changes, and sealed invocation rows are rewritten too (that
+is one of the deviations above: a sealed row is never rebuilt, so this is the only way it can
+follow a merged user). An alias whose chain runs into a cycle (a self alias included) or is
+longer than `MAX_ALIAS_CHAIN` hops has no end and is skipped; its rows are left as they are, the
+walk always stops, and an alias later in the same chain that is within the cap still resolves.
+The alias rows themselves are not touched and the rank of a session user (`user_key_rank`) is not
+changed. The result counts the rows rewritten and lists the days of the invocation rows it
+rewrote (the rollup feeds them to the daily rebuild, because the users of those days changed). A
+rerun finds no row that carries a resolvable alias key and returns zero. A connection that is
+already in a transaction is a `ValueError`, a busy database is `StoreBusy`, any other failure
+rolls the whole merge back and is raised unchanged.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -231,3 +249,94 @@ def drain_installs(
                 created += 1
             conn.execute(_MARK_DELIVERED_SQL, (delivered_at, event.event_id))
     return DrainInstalls(handled=len(pending), created=created, skipped_invalid=skipped_invalid)
+
+
+#: A chain of aliases longer than this many hops is not followed (decision D14).
+MAX_ALIAS_CHAIN: Final[int] = 64
+
+_READ_ALIASES_SQL: Final[str] = "SELECT alias_key, user_key FROM tel_user_alias"
+
+
+@dataclass(frozen=True, slots=True)
+class AliasMerge:
+    """What one `merge_aliases` run did.
+
+    `rows` is the number of rows rewritten across the three tables; `invocation_days` holds the
+    `day` of every invocation row that was rewritten (the users of those days changed).
+    """
+
+    rows: int
+    invocation_days: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Rewrite:
+    """The statements that move one table from an alias key to the end of its chain."""
+
+    keys_sql: str
+    update_sql: str
+    days_sql: str | None = None
+
+
+_REWRITES: Final[tuple[_Rewrite, ...]] = (
+    _Rewrite(
+        "SELECT DISTINCT user_key FROM tel_session",
+        "UPDATE tel_session SET user_key = ? WHERE user_key = ?",
+    ),
+    _Rewrite(
+        "SELECT DISTINCT user_key FROM tel_invocation",
+        "UPDATE tel_invocation SET user_key = ? WHERE user_key = ?",
+        "SELECT DISTINCT day FROM tel_invocation WHERE user_key = ?",
+    ),
+    _Rewrite(
+        "SELECT DISTINCT user_key FROM tel_install_event",
+        "UPDATE tel_install_event SET user_key = ? WHERE user_key = ?",
+    ),
+)
+
+
+def _chain_end(aliases: Mapping[str, str], start: str) -> str | None:
+    """The key the chain from `start` ends at, or None for a cycle or a chain over the cap.
+
+    A chain of exactly `MAX_ALIAS_CHAIN` hops still resolves; one more hop does not.
+    """
+    current = start
+    seen = {start}
+    hops = 0
+    while current in aliases:
+        if hops == MAX_ALIAS_CHAIN:
+            return None
+        current = aliases[current]
+        hops += 1
+        if current in seen:
+            return None
+        seen.add(current)
+    return current
+
+
+def _resolve_chains(aliases: Mapping[str, str]) -> dict[str, str]:
+    """Alias key to the key its chain ends at, for each alias that has an end (a cycle has none)."""
+    ends = {alias_key: _chain_end(aliases, alias_key) for alias_key in sorted(aliases)}
+    return {alias_key: end for alias_key, end in ends.items() if end is not None}
+
+
+def merge_aliases(conn: sqlite3.Connection) -> AliasMerge:
+    """Rewrite the user key of every row that still carries an alias key (see the module text).
+
+    The ends of the chains are never alias keys, so the order of the UPDATE statements does not
+    matter; they run in the order of the alias keys. Only keys that a table really holds are
+    rewritten, so a rerun and a database without aliases cost three scans and no write.
+    """
+    with transaction(conn):
+        resolved = _resolve_chains(
+            {str(row[0]): str(row[1]) for row in conn.execute(_READ_ALIASES_SQL)}
+        )
+        rows = 0
+        days: set[str] = set()
+        for rewrite in _REWRITES:
+            present = {row[0] for row in conn.execute(rewrite.keys_sql)}
+            for alias_key in sorted(resolved.keys() & present):
+                if rewrite.days_sql is not None:
+                    days.update(str(row[0]) for row in conn.execute(rewrite.days_sql, (alias_key,)))
+                rows += conn.execute(rewrite.update_sql, (resolved[alias_key], alias_key)).rowcount
+    return AliasMerge(rows=rows, invocation_days=frozenset(days))
