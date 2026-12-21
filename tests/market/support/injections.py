@@ -14,7 +14,8 @@ assertions of the tests do.
 This is test support only: nothing here is imported by `src/`.
 """
 
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -48,13 +49,18 @@ __all__ = [
     "MIN_ROOT",
     "PULL",
     "clean_tree",
+    "clean_world",
     "errors_of",
     "inject",
     "local_git",
+    "of_check",
+    "plugin_files",
+    "pull_of",
     "real_claude_validator",
     "real_ports",
     "run_full",
     "run_world",
+    "skill_text",
     "skipped_pairs",
     "warnings_of",
 ]
@@ -200,3 +206,73 @@ def clean_tree(dest: Path) -> Path:
     codeowners = (MIN_ROOT / CODEOWNERS_PATH).read_bytes()
     prworld.apply_ops(tree, {CODEOWNERS_PATH: codeowners})
     return tree
+
+
+CLEAN_FIXTURE: Final = "market-clean"
+CLEAN_SKILL: Final = "plugins/always-on/pr-tools/skills/review-pr/SKILL.md"
+DEFAULT_AUTHOR: Final = "octo"
+MANIFEST_PATH: Final = ".claude-plugin/plugin.json"
+
+
+def _steps(ops: Ops) -> list[prworld.Op]:
+    if isinstance(ops, Mapping):
+        return [
+            prworld.Remove(path) if data is None else prworld.Write(path, data)
+            for path, data in ops.items()
+        ]
+    return list(ops)
+
+
+def clean_world(tmp_path: Path, ops: Ops = (), *, base_ops: Ops = ()) -> PrWorld:
+    """A pull-request world on `market-clean` whose base already holds the generated CODEOWNERS.
+
+    Base and head are both clean (every rule passes), so what a run reports on the world comes
+    from `ops` (the head) and nowhere else.
+    """
+    codeowners = prworld.Write(CODEOWNERS_PATH, (MIN_ROOT / CODEOWNERS_PATH).read_bytes())
+    return inject(tmp_path, ops, base_ops=[codeowners, *_steps(base_ops)], fixture=CLEAN_FIXTURE)
+
+
+def pull_of(world: PrWorld, *, author: str = DEFAULT_AUTHOR) -> PullContext:
+    """The pull request of a world: reviews count on its head commit, `author` opened it."""
+    return PullContext(repo="acme/skills", number=7, head_sha=world.head, author=author)
+
+
+def of_check(report: CiReport, check_id: str) -> list[CheckFinding]:
+    """The findings of one rule, in report order."""
+    return [item for item in report.checks if item.id == check_id]
+
+
+def skill_text(name: str) -> bytes:
+    """The lint-clean SKILL.md of `market-clean` under another name."""
+    template = (CLEAN_ROOT / CLEAN_SKILL).read_text(encoding="utf-8")
+    assert "name: review-pr\n" in template
+    return template.replace("name: review-pr\n", f"name: {name}\n", 1).encode("utf-8")
+
+
+def plugin_files(
+    path: str,
+    name: str,
+    *,
+    version: str = "0.1.0",
+    dependencies: Sequence[str] = (),
+    skills: Sequence[str] = ("main-skill",),
+) -> list[prworld.Op]:
+    """The files of a small valid plugin at `path`: manifest, README and one clean skill each."""
+    manifest: dict[str, object] = {
+        "name": name,
+        "version": version,
+        "description": "A plugin for the failure-injection rows",
+        "author": {"name": "Data team"},
+        "license": "Apache-2.0",
+    }
+    if dependencies:
+        manifest["dependencies"] = list(dependencies)
+    files: list[prworld.Op] = [
+        prworld.Write(f"{path}/{MANIFEST_PATH}", json.dumps(manifest).encode("utf-8")),
+        prworld.Write(f"{path}/README.md", f"# {name}\n".encode()),
+    ]
+    files.extend(
+        prworld.Write(f"{path}/skills/{skill}/SKILL.md", skill_text(skill)) for skill in skills
+    )
+    return files
