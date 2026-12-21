@@ -1,9 +1,10 @@
-"""Keys, ordinals and the cardinality guard of the invocation writer (S05 milestone M2, 5.4).
+"""Keys, ordinals, the guard and the public build of the invocation writer (S05 M2, 5.4).
 
 This is the writer of `tel_invocation` rows; the retention is added to this module by a later part.
 Everything here is a plain function: `inv_key` and `assign_keys` are pure, `apply_cardinality_guard`
 reads the table and writes nothing, begins no transaction and prints nothing; `transaction` owns one
-`BEGIN IMMEDIATE` transaction and `write_invocations` writes inside the transaction of its caller.
+`BEGIN IMMEDIATE` transaction, `write_invocations` writes inside the transaction of its caller and
+`build_invocations` is the public entry that runs stages A to C of spec 5.4 session by session.
 
 Keys (spec 5.4 step 10). `inv_key` is the first 32 hex digits of the SHA-256 of
 `session_id|prompt_id|skill_key|kind|ordinal` (a missing prompt id is the empty text). The ordinal
@@ -59,6 +60,21 @@ Documented residual, not fixed: when the raw activation of a sealed invocation w
 activation, its ordinal restarts at 0 and its key can equal the sealed key, so the new row is
 dropped. That needs a session older than 90 days that is rebuilt after new events, in practice a
 session without a prompt id.
+
+Build (spec 5.4 stages A to C; deviation: the spec names `derive.py`, a shipped forbidden file, so
+the entry lives here). `build_invocations(conn, session_ids, cfg)` takes the sessions in the order
+given. For each one it opens ONE `transaction` and, inside it, loads the session, finds its
+activations, derives the rows, applies the cardinality guard, assigns the keys (the guard comes
+FIRST, so the `other` rows are numbered among themselves) and writes with `built_at` set to
+`norm_ts(cfg.now)`, never the wall clock. A failure rolls back that session only and is raised
+again; the sessions built before it stay committed (a rebuild is idempotent, so the caller can run
+the rest again). An id without a `tel_session` row is skipped and deletes nothing. A known session
+without events deletes its unsealed rows and keeps the sealed ones. The result lists every row built
+(after guard and keys, also the rows left out of the table because a sealed row held their key) in
+the order of the ids, then step-7 order, so two builds of the same data return equal lists. A bare
+string is a `ValueError` (it would be read as a list of one-character ids); a repeated id is built
+again and its rows are listed again. Sealing by the horizon is `write_invocations`: raw rows may be
+gone for a sealed invocation, and no rebuild rewrites it (T9, T6(i)).
 """
 
 from __future__ import annotations
@@ -72,7 +88,15 @@ from pathlib import Path
 from typing import Final
 
 from yakiire.core.ids import new_ulid
-from yakiire.telemetry.invocations import SKILLS_PER_USER_DAY, DeriveConfig, Invocation, norm_ts
+from yakiire.telemetry.inv_ownership import derive_invocations
+from yakiire.telemetry.invocations import (
+    SKILLS_PER_USER_DAY,
+    DeriveConfig,
+    Invocation,
+    find_activations,
+    load_session,
+    norm_ts,
+)
 from yakiire.telemetry.pipeline_types import StoreBusy
 from yakiire.telemetry.store import tighten_modes
 
@@ -300,3 +324,34 @@ def write_invocations(
     for row in rows:
         inserted += conn.execute(_INSERT_SQL, _values(row, new_ulid(), stamp)).rowcount
     return WriteSummary(deleted=deleted, inserted=inserted, kept_sealed=len(rows) - inserted)
+
+
+def _build_session(
+    conn: sqlite3.Connection, session_id: str, cfg: DeriveConfig, built_at: str
+) -> list[Invocation]:
+    """Stages A to C for one session, inside the transaction of the caller; [] for an unknown id."""
+    session = load_session(conn, session_id)
+    if session is None:
+        return []
+    derived = derive_invocations(session, find_activations(session), cfg)
+    keyed = assign_keys(apply_cardinality_guard(conn, derived, cfg))
+    write_invocations(conn, session_id, keyed, cfg, built_at=built_at)
+    return keyed
+
+
+def build_invocations(
+    conn: sqlite3.Connection, session_ids: Sequence[str], cfg: DeriveConfig
+) -> list[Invocation]:
+    """Build and write the invocations of the given sessions, one transaction each (module text).
+
+    Returns every row built, in the order of `session_ids` and then step-7 order. A connection with
+    an open transaction is a `ValueError` and a busy database is `StoreBusy` (from `transaction`).
+    """
+    if isinstance(session_ids, str):
+        raise ValueError("session_ids must be a sequence of session ids, not one string")
+    built_at = norm_ts(cfg.now)
+    built: list[Invocation] = []
+    for session_id in session_ids:
+        with transaction(conn):
+            built.extend(_build_session(conn, session_id, cfg, built_at))
+    return built
