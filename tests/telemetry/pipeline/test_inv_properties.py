@@ -11,7 +11,10 @@ event and tool use id, another envelope id, a few milliseconds apart):
   owns equals the cost of every request. The unowned cost comes from `reference_unowned`, a
   reference written here from the two rules of spec 5.4 step 6 (decision request, else same prompt
   with `t0` at or before the row, along the lane chain); it asks only "owned or not", so it does
-  not depend on how ties are broken, and it imports nothing from `inv_ownership`.
+  not depend on how ties are broken, and it imports nothing from `inv_ownership`. The lane chain
+  follows the evidence the engine has: a lane's parent is known only from a row of that lane, so a
+  walk up the tree stops at the first lane without a row. The property also reads the chains back
+  from the stored rows with plain SQL and checks the model against them, so the two cannot drift.
 * (b) idempotence: a second `build_invocations` with the same config returns an equal list, leaves
   `tel_invocation` equal but for `id` and `built_at`, and lists the sessions in the order given.
 * (c) ingest order: records ingested in two seeded orders, in reverse, and as one batch give the
@@ -20,9 +23,12 @@ event and tool use id, another envelope id, a few milliseconds apart):
 Each property has pinned regressions that a failing seed would reproduce, with expected values
 typed from the spec tables of `inv_support` or written out here by hand: the unowned request R5 of
 T3, every T4 variant, a decision request claimed from two lanes (D1: the first claimant in step-7
-order owns it), a tie that only the lane tells apart, duplicate hook copies, requests that tie on
-`ts`, and a build over five sessions in a non-sorted order. No guard module is imported, nothing
-is mocked, and no process, socket or paid model is used.
+order owns it), a request in a sub-agent lane whose parent lane has no row (the chain stops there,
+so the main lane owns nothing of it) and the same request once the parent lane has a row, ties that
+only a content key tells apart (the lane; two typed hook copies with equal `ts`; two OTel rows with
+equal `ts` that differ in `seq`, whose batch split shows which one ranks first), duplicate hook
+copies, requests that tie on `ts`, and a build over five sessions in a non-sorted order. No guard
+module is imported, nothing is mocked, and no process, socket or paid model is used.
 """
 
 from __future__ import annotations
@@ -290,12 +296,60 @@ def timeline_records(tl: Timeline) -> list[LogRecord]:
     return records
 
 
-def _chain(lane: str) -> tuple[str, ...]:
-    """The lane, then its parent, grandparent and so on (`LANE_PARENT` has no cycle)."""
+def _present_lanes(tl: Timeline) -> frozenset[str]:
+    """The lanes with at least one row.
+
+    Each activation has an OTel row in its lane, each request and tool row sits in its own lane,
+    and hook rows sit in `main`.
+    """
+    lanes = {MAIN}
+    lanes.update(act.lane for act in tl.acts)
+    lanes.update(req.lane for req in tl.reqs)
+    lanes.update(tool.lane for tool in tl.tools)
+    return frozenset(lanes)
+
+
+def _chain(lane: str, present: frozenset[str]) -> tuple[str, ...]:
+    """The lane, then its parent, grandparent and so on, as far as rows show the parents.
+
+    The engine learns the parent of a lane only from the `parent_agent_id` of a row of that lane.
+    A parent without a row is still the last member of the chain, but its own parent stays unknown,
+    so the walk stops there (`LANE_PARENT` has no cycle).
+    """
     chain = [lane]
-    while (parent := LANE_PARENT[chain[-1]]) is not None:
+    while chain[-1] in present and (parent := LANE_PARENT[chain[-1]]) is not None:
         chain.append(parent)
     return tuple(chain)
+
+
+_LANE_SQL: Final[tuple[str, str]] = (
+    "SELECT agent_id, parent_agent_id FROM tel_event WHERE session_id = ?",
+    "SELECT agent_id, parent_agent_id FROM tel_api_request WHERE session_id = ?",
+)
+
+
+def stored_chains(conn: sqlite3.Connection, session: str) -> Mapping[str, tuple[str, ...]]:
+    """The lane chains of the stored rows of a session, read with plain SQL.
+
+    A row without `agent_id` is in `main`; the parent of a lane is the smallest `parent_agent_id`
+    seen on its rows; a walk stops when it would repeat a lane.
+    """
+    pairs = [
+        (str(agent) if agent else MAIN, str(parent) if parent else None)
+        for sql in _LANE_SQL
+        for agent, parent in conn.execute(sql, (session,))
+    ]
+    parents: dict[str, str] = {}
+    for lane, parent in pairs:
+        if parent is not None and (lane not in parents or parent < parents[lane]):
+            parents[lane] = parent
+    chains: dict[str, tuple[str, ...]] = {}
+    for lane in sorted({lane for lane, _ in pairs}):
+        chain = [lane]
+        while (up := parents.get(chain[-1])) is not None and up not in chain:
+            chain.append(up)
+        chains[lane] = tuple(chain)
+    return MappingProxyType(chains)
 
 
 def reference_unowned(tl: Timeline) -> int:
@@ -305,12 +359,14 @@ def reference_unowned(tl: Timeline) -> int:
     activation with a hook row has the tool use id that links it to its Skill `tool_result`), or
     when some activation of its lane or of an ancestor lane has the same prompt and a base time at
     or before the request (rule b; the hook shift never crosses a grid step, so the base is the
-    `t0` that counts). Whose request it is does not matter here, so ties and pairing do not either.
+    `t0` that counts). The ancestors are the lanes of `_chain`, which follows the rows that exist.
+    Whose request it is does not matter here, so ties and pairing do not either.
     """
     claimed = {act.decision for act in tl.acts if act.has_tool_use and act.decision is not None}
+    present = _present_lanes(tl)
     total = 0
     for index, req in enumerate(tl.reqs):
-        chain = _chain(req.lane)
+        chain = _chain(req.lane, present)
         window_owned = any(
             act.prompt == req.prompt and act.base <= req.base and act.lane in chain
             for act in tl.acts
@@ -492,6 +548,9 @@ def test_cost_is_conserved(world: World) -> None:
     with closing(_open(_all_records(world), _one_batch)) as conn:
         built = build_invocations(conn, world.order, DeriveConfig(now=world.now))
         for tl in world.timelines:
+            present = _present_lanes(tl)
+            for lane, chain in stored_chains(conn, tl.session).items():
+                assert _chain(lane, present) == chain  # the model sees the lanes the rows show
             assert _request_micros(conn, tl.session) == reference_total(tl)
             owned = _owned_micros(conn, tl.session)
             assert owned + reference_unowned(tl) == reference_total(tl)
@@ -685,3 +744,89 @@ def test_requests_with_one_timestamp_are_ordered_by_seq_not_by_arrival(ingest_fn
     assert row["cost_decision_micros"] is None
     assert row["cost_window_micros"] == 7
     assert row["cost_inv_micros"] == 7
+
+
+ORPHAN_LANE = Timeline(
+    "S-ORPH",
+    (_act("alpha", TYPED, 0, "P1", MAIN, seq=0),),
+    (_req(1000, "P1", "A2", 5),),
+    (),
+)
+BRIDGED_LANE = replace(
+    ORPHAN_LANE,
+    session="S-BRIDGE",
+    tools=(ToolRow(0, "P2", "A1", "Read", True),),
+)
+
+
+@pytest.mark.parametrize(
+    ("tl", "chain", "owned", "unowned"),
+    [
+        (ORPHAN_LANE, ("A2", "A1"), 0, 5),
+        (BRIDGED_LANE, ("A2", "A1", MAIN), 5, 0),
+    ],
+    ids=["no-row-in-A1", "a-row-in-A1"],
+)
+def test_a_lane_reaches_main_only_through_lanes_that_have_rows(
+    tl: Timeline, chain: tuple[str, ...], owned: int, unowned: int
+) -> None:
+    """Spec 5.4 step 6 with the `lane_chains` rule: lane A2 reaches `main` only through rows.
+
+    The request of lane A2 (5 micros, prompt P1) belongs to the typed alpha of `main` (prompt P1,
+    earlier) only when the walk A2, A1, main is known. The parent of A2 is A1, from the A2 row. The
+    parent of A1 needs a row of A1: there is none in the first timeline (the walk stops at A1 and
+    the 5 stay unowned) and a tool row in the second (alpha owns the 5).
+    """
+    with closing(_open(timeline_records(tl), _one_batch)) as conn:
+        build_invocations(conn, [tl.session], CFG)
+        assert stored_chains(conn, tl.session)["A2"] == chain
+        assert _request_micros(conn, tl.session) == 5
+        assert _owned_micros(conn, tl.session) == owned
+    assert _chain("A2", _present_lanes(tl)) == chain
+    assert reference_unowned(tl) == unowned
+
+
+HOOK_COPY_TIE = Timeline(
+    "S-HKT",
+    (_act("alpha", TYPED, 0, "P1", MAIN, shifts=(0, 0), seq=0),),
+    (),
+    (),
+)
+
+
+@pytest.mark.parametrize("ingest_fn", INGEST_FNS, ids=INGEST_IDS)
+def test_typed_hook_copies_at_one_instant_pair_by_row_key_not_by_arrival(ingest_fn: Ingest) -> None:
+    """Two typed hook rows without a tool use id are two rows, keyed by their envelope ids.
+
+    Both lie at the instant of the OTel row. The OTel row takes the first of them in content order,
+    the one with the smaller key (`...-env-0-0`, version v0), whichever copy arrived first.
+    """
+    _, rows = _rows(timeline_records(HOOK_COPY_TIE), ["S-HKT"], FIXED_NOW, ingest_fn)
+    assert [row["skill_version"] for row in rows] == ["v0"]
+
+
+SEQ_PAIR = Timeline(
+    "S-SQP",
+    (
+        _act("alpha", TYPED, 0, "P1", MAIN, shifts=(), seq=0, plugin="pl-a"),
+        _act("alpha", TYPED, 0, "P1", MAIN, shifts=(), seq=1, plugin="pl-b"),
+    ),
+    (_req(1000, "P1", MAIN, 9),),
+    (),
+)
+
+
+@pytest.mark.parametrize("ingest_fn", INGEST_FNS, ids=INGEST_IDS)
+def test_activations_at_one_instant_rank_by_row_key_not_by_arrival(ingest_fn: Ingest) -> None:
+    """Same skill, prompt, lane and instant, no hook row: `seq` and the plugin tell the rows apart.
+
+    Equal `t0` always batch (spec 5.4 step 7), so the window total of 9 splits 5 and 4 and the
+    rank of a row decides which of the two plugins gets which share. The rank comes from the row
+    key, a content hash, so every arrival order must give the rows the first order gave.
+    """
+    records = timeline_records(SEQ_PAIR)
+    expected_list, expected_rows = _rows(records, ["S-SQP"], FIXED_NOW, _each)
+    built, rows = _rows(records, ["S-SQP"], FIXED_NOW, ingest_fn)
+    assert sorted(int(str(row["cost_inv_micros"])) for row in expected_rows) == [4, 5]
+    assert rows == expected_rows
+    assert built == expected_list
