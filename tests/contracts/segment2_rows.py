@@ -130,16 +130,16 @@ T2: Final = Tranche(
 
 # Tranche T4 (21 December 2026): wave 5 of segment 2 (the S12 hardening: the revocation feed and
 # the gate inputs, the ledger and store findings, and the argument and environment rules of
-# core.proc). Seven existing source files and seven existing tests change because a finding
+# core.proc). Eight existing source files and seven existing tests change because a finding
 # changes the behaviour that they pin (for example, a mirror one line behind the head approval was
 # accepted and now fails closed). The held answers D-5 (option 1), D-6 (option 2), D-8 (stage 2)
 # and S12G-4 (option 1) were taken from the recommended options of the plan by the main loop on 21
 # December 2026, on the owner's instruction to decide; nothing here is the owner's own answer until
 # the owner merges the pull request, and that merge is the approval of these rows. T3 belongs to
-# wave 7; the base is main as the owner merged PR #37.
+# wave 7; the base is main as merged with PR #38 (the file of the last row arrived with PR #41).
 T4: Final = Tranche(
     name="T4",
-    base="41c38dee881699b7715070d57a9947b58d3a37ad",
+    base="2b62f360301409526bae9960920ac68182ce3e15",
     src=MappingProxyType(
         {
             "src/yakiire/core/proc.py": (
@@ -162,6 +162,11 @@ T4: Final = Tranche(
             "src/yakiire/supplychain/ledger.py": (
                 "OD14: owner-approved 21 December 2026, tranche T4, wave 5: a head approval "
                 "without its mirror line fails closed (S12G-4 option 1)"
+            ),
+            "src/yakiire/supplychain/lock_revoke_cmd.py": (
+                "OD14: owner-approved 21 December 2026, tranche T4, wave 5: lock revoke --import "
+                "passes authentic=True to import_feed, because the operator names the file and "
+                "no signature is checked in this version (D-6)"
             ),
             "src/yakiire/supplychain/revocation.py": (
                 "OD14: owner-approved 21 December 2026, tranche T4, wave 5: the largest serial "

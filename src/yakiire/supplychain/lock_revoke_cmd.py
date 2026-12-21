@@ -232,7 +232,12 @@ def import_revocations(
     """
     from yakiire.supplychain.revocation import import_feed
 
-    outcome = import_feed(conn, feed, FEED_SOURCE, deps.clock.now_ms(), ids=deps.ids)
+    # authentic=True: the operator names this file on the command line and so vouches for it. No
+    # signature is checked in this version (the unsigned feed is a documented limit, D-6), and a
+    # feed can only add revocations, never approve anything.
+    outcome = import_feed(
+        conn, feed, FEED_SOURCE, deps.clock.now_ms(), authentic=True, ids=deps.ids
+    )
     if outcome.status == "applied":
         detail: dict[str, object] = {
             "import_sha256": feed.subject_sha256,
