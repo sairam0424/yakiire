@@ -203,3 +203,33 @@ REMOVE_HELP: Final = (
     "earlier: see the note above. Exit status: 0 removed; 2 for a bad option, an unknown key, an "
     "unsafe home, or a lock or ledger that cannot be written."
 )
+
+# --- lock add (unit U8) -------------------------------------------------------------------------
+
+ARG_ADD_PATH: Final = (
+    "The skill folder to lock. It must be a real folder inside the current folder, not a link and "
+    "not the current folder itself. It is scanned and hashed; it is not changed."
+)
+OPT_KEY: Final = (
+    "The key of the entry, skill:name@origin. The default is skill:<folder name>@<origin>. "
+    "Plugin keys are not supported yet."
+)
+OPT_COMMIT: Final = "The commit the folder came from, 40 lowercase hex characters, to be noted."
+OPT_SOURCE_URL: Final = "The address the folder came from, to be noted. Up to 200 characters."
+OPT_APPROVE: Final = (
+    "Ask for your approval at the terminal when the gate says ask. It never changes a deny."
+)
+
+ADD_SUMMARY: Final = "Scan a skill folder and lock it, when the install gate allows it."
+ADD_HELP: Final = (
+    "Scan the folder PATH once, ask the install gate about it at the given tier, and when the gate "
+    "allows it write the entry to skills.lock and an install row to the ledger, under one lock. "
+    "The entry holds the folder hash the gate evaluated, the scan summary, provenance level 0 "
+    "and the tier. An entry with the same key is replaced. A deny writes nothing and exits 1; an "
+    "ask that nobody answered writes nothing and exits 3 with reason security_refusal, and the "
+    "decision on standard output. The project scope makes the folder .yakiire in the current "
+    "folder only after the gate allowed. The scan is static: it reads files, runs nothing and "
+    "calls no model. The lock file mode is 0666 minus the umask, as the note above says. Exit "
+    "status: 0 locked; 1 deny; 3 ask; 2 for a bad option, a PATH that cannot be locked, an "
+    "unsafe home, or a lock or ledger that cannot be written."
+)
