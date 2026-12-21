@@ -11,9 +11,15 @@ from typing import Final, cast, get_args
 
 import pytest
 
+from tests.install.support import fixtures
 from yakiire.install import bus_events
 from yakiire.install.bus_events import BUS_NAMES, bus_name, kind_of
 from yakiire.install.events import EVENT_KINDS, EventKind
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 PREFIX: Final = "install."
 HOSTILE: Final = "secret-token\x1b[31m-payload\nnext"

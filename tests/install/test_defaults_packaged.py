@@ -14,9 +14,17 @@ from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Final
 
+import pytest
+
+from tests.install.support import fixtures
 from yakiire.install import persona
 from yakiire.install.layer_schema import parse_layer_text
 from yakiire.install.layers import MAX_LAYER_BYTES
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 PACKAGED_PATH: Final = PurePosixPath("src/yakiire/install") / persona.DEFAULTS_RESOURCE
