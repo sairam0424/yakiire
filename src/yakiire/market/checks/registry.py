@@ -17,6 +17,11 @@ from yakiire.market.checks.budget import BudgetCheck
 from yakiire.market.checks.code import CodeComponentsCheck
 from yakiire.market.checks.deps import DepsCheck
 from yakiire.market.checks.evals import EvalsCheck
+from yakiire.market.checks.generated import (
+    CodeownersDriftCheck,
+    ConfigChangedCheck,
+    IndexBuildCheck,
+)
 from yakiire.market.checks.hygiene import HygieneCheck
 from yakiire.market.checks.layout import HashCapsCheck, LayoutCheck, SkillsCheck, SymlinkCheck
 from yakiire.market.checks.lint import SkillLintCheck
@@ -52,6 +57,9 @@ _REGISTERED: Final[tuple[Check, ...]] = (
     BudgetCheck(),
     EvalsCheck(),
     ReadmeCheck(),
+    CodeownersDriftCheck(),
+    ConfigChangedCheck(),
+    IndexBuildCheck(),
 )
 
 
