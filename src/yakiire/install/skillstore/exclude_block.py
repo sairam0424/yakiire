@@ -25,11 +25,23 @@ ownership" or names `safe.directory` is `skipped_unsafe_repo` (nothing is writte
 `E_AGENT_CMD_FAILED` with the return code, so a missing git (127) or a usage error (129) is never
 mistaken for a folder outside a repository. The `info` folder is lstat'ed first: a link or a file
 there is refused, never followed.
+
+The read, the edit, the temporary write and the `os.replace` run under an exclusive `flock` taken
+on a descriptor of the `info` folder itself (opened `O_DIRECTORY | O_NOFOLLOW`, and ours), so no
+file is added beside the exclude file and a refusal leaves the folder as it was. `flock` locks the
+open file description, so a second call contends even inside one process. A lock still held when
+the deadline (`lock_timeout_s`, 10 s by default) passes is `E_PATH_ESCAPE` with reason `lock_busy`
+and the exclude file is untouched. The file holds one block per common dir that each call replaces
+wholesale, so the lock only removes the interleaving of the read-modify-write: it does not make two
+worktrees keep each other's block.
 """
 
+import errno
+import fcntl
 import os
 import secrets
 import stat
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +53,7 @@ from yakiire.install.errors import InstallError, install_error
 from yakiire.install.fsjail import AuditSink, write_all
 from yakiire.install.plan_model import PlanWarning
 from yakiire.install.roots import real
+from yakiire.install.skillstore.locks import InstallLock
 
 BEGIN_MARKER: Final = "# BEGIN yakiire managed entries"
 END_MARKER: Final = "# END yakiire managed entries"
@@ -55,6 +68,9 @@ READ_CHUNK_BYTES: Final = 1 << 16
 FILE_MODE: Final = 0o644
 TEMP_TOKEN_BYTES: Final = 8
 TEMP_ATTEMPTS: Final = 8
+LOCK_TIMEOUT_S: Final = 10.0
+LOCK_POLL_S: Final = 0.05
+LOCK_BUSY_PATH: Final = "info"
 GIT_FATAL_EXIT: Final = 128
 NOT_A_REPO_TEXT: Final = "not a git repository"
 UNSAFE_REPO_TEXTS: Final = ("dubious ownership", "safe.directory")
@@ -65,6 +81,8 @@ UNSAFE_REPO_SUBJECT: Final = (
 )
 
 Runner = Callable[..., proc.RunResult]
+Clock = Callable[[], float]
+Sleep = Callable[[float], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +102,15 @@ class _Reply:
     returncode: int
     stdout: str
     stderr: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Wait:
+    """How long to wait for the folder lock, read from which clock, paused with which sleep."""
+
+    timeout_s: float
+    clock: Clock
+    sleep: Sleep
 
 
 def exclude_warning(result: ExcludeResult) -> PlanWarning | None:
@@ -113,11 +140,16 @@ def write_exclude_block(
     audit: AuditSink | None = None,
     run: Runner = proc.run,
     timeout_s: float = GIT_TIMEOUT_S,
+    lock_timeout_s: float = LOCK_TIMEOUT_S,
+    clock: Clock = time.monotonic,
+    sleep: Sleep = time.sleep,
 ) -> ExcludeResult:
     """Write (or, with no names, remove) the managed block.
 
     `skipped` is a folder outside a repository; `skipped_unsafe_repo` is a repository git refuses
     for its ownership (see `exclude_warning`); any other git failure raises `E_AGENT_CMD_FAILED`.
+    The rewrite is serialised per common dir: a folder lock that stays held past `lock_timeout_s`
+    raises `E_PATH_ESCAPE` (reason `lock_busy`) and leaves the exclude file as it was.
     """
     git = _Git(run, _git_env(home), timeout_s)
     root = real(scope_root)
@@ -126,7 +158,7 @@ def write_exclude_block(
         return ExcludeResult(None, found)
     path, prefix = found
     entries = block_entries(names, prefix=prefix) if names else ()
-    action = _rewrite(path, entries, audit)
+    action = _rewrite(path, entries, audit, _Wait(lock_timeout_s, clock, sleep))
     return ExcludeResult(path, action, entries)
 
 
@@ -262,9 +294,16 @@ def _small_text(path: Path) -> str:
 
 
 def _rewrite(
-    path: Path, entries: tuple[str, ...], audit: AuditSink | None
+    path: Path, entries: tuple[str, ...], audit: AuditSink | None, wait: _Wait
 ) -> Literal["written", "noop", "removed"]:
     _require_info_dir(path.parent)
+    with _lock_info_dir(path.parent, wait):
+        return _rewrite_locked(path, entries, audit)
+
+
+def _rewrite_locked(
+    path: Path, entries: tuple[str, ...], audit: AuditSink | None
+) -> Literal["written", "noop", "removed"]:
     existing = _read_exclude(path)
     text = "" if existing is None else existing.decode("utf-8", "surrogateescape")
     eol = "\r\n" if "\r\n" in text else "\n"
@@ -332,6 +371,43 @@ def _require_info_dir(info_dir: Path) -> None:
         return
     if not stat.S_ISDIR(info.st_mode):
         raise _refuse("info_not_a_folder", f"{info_dir} is not a folder")
+
+
+def _lock_info_dir(info_dir: Path, wait: _Wait) -> InstallLock:
+    """The exclusive lock on the `info` folder; one still held at the deadline is `lock_busy`."""
+    fd = _open_info_dir(info_dir)
+    deadline = wait.clock() + wait.timeout_s
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return InstallLock(fd)
+            except BlockingIOError:
+                if wait.clock() >= deadline:
+                    raise install_error(
+                        "E_PATH_ESCAPE",
+                        f"another install holds the lock of {info_dir}",
+                        {"reason": "lock_busy", "path": LOCK_BUSY_PATH},
+                    ) from None
+                wait.sleep(LOCK_POLL_S)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _open_info_dir(info_dir: Path) -> int:
+    """A descriptor of the `info` folder: a real folder (never a link) and ours, else refused."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(info_dir, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise _refuse("info_not_a_folder", f"{info_dir} is not a folder") from exc
+        raise
+    if os.fstat(fd).st_uid != os.geteuid():
+        os.close(fd)
+        raise _refuse("info_not_ours", f"{info_dir} is not a folder of ours")
+    return fd
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
