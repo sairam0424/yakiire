@@ -135,7 +135,11 @@ def test_crlf_in_an_area_file_is_not_an_mk_015_finding(tmp_path: Path) -> None:
     _write_area(tmp_path, "alpha", _area_text().replace("\n", "\r\n").encode())
     areas = _load(tmp_path)
     assert areas["alpha"].error is None
-    ctx = make_context(areas=areas, options=CiOptions(all_plugins=True))
+    # The context root is the folder that holds the file: a check that re-read the file from disk
+    # and flagged its line endings would see the CRLF here (it is MK-003's finding, not MK-015's).
+    assert b"\r\n" in (tmp_path / "plugins/domain/alpha/AREA.yaml").read_bytes()
+    ctx = make_context(root=tmp_path, areas=areas, options=CiOptions(all_plugins=True))
+    assert ctx.root == tmp_path
     assert AreaCheck().run(ctx) == ()
 
 
@@ -435,3 +439,25 @@ def test_engine_an_area_nobody_touches_is_not_judged_but_all_judges_it(tmp_path:
         checks=[AreaCheck()],
     )
     assert [item.path for item in wide.checks] == ["plugins/domain/data/AREA.yaml"]
+
+
+@pytest.mark.git
+def test_engine_crlf_in_a_committed_area_file_is_not_an_mk_015_finding(tmp_path: Path) -> None:
+    crlf = prworld.Write(
+        "plugins/domain/data/AREA.yaml", _area_text("data").replace("\n", "\r\n").encode()
+    )
+    world = prworld.build_pr(tmp_path, head_files=[crlf])
+    assert b"\r\n" in (world.root / "plugins/domain/data/AREA.yaml").read_bytes()
+    assert _run(world, AreaCheck()).checks == ()
+    wide = ci.run_ci(
+        world.root,
+        DEFAULT_CONFIG,
+        base=world.base,
+        head=world.head,
+        event=CiEvent.PULL_REQUEST,
+        pr=None,
+        ports=_ports(world.git),
+        options=CiOptions(all_plugins=True),
+        checks=[AreaCheck()],
+    )
+    assert wide.checks == ()
