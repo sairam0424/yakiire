@@ -6,9 +6,11 @@ replace a command that already exists). `import yakiire.cli` and `import yakiire
 never load it.
 
 This part holds the plumbing every command shares, `ingest` (a replay of one OTLP/JSON file, or
-a drain of the hook spool) and the two commands that ship before the network gate (S05-15):
-`otel-env` and `token create`. The command table is frozen by the M3 contract; the commands of
-later units are bound in `_register` only.
+a drain of the hook spool), `rollup` (rebuild the invocations and the stored measures), `prune`
+(delete database rows past retention; the spool day files are never deleted, OD-W2-26 option A)
+and the two commands that ship before the network gate (S05-15): `otel-env` and `token create`.
+The command table is frozen by the M3 contract; the commands of later units are bound in
+`_register` only.
 
 Exit codes (R10): 0 ok; 1 runtime failure (an operating system error as `cannot <action>:
 <reason> (<file>)`, a busy database, an undecodable file); 2 usage or environment refusal (Typer
@@ -39,7 +41,7 @@ import typer.main
 from typer.models import TyperInfo
 
 from yakiire.cli_common import JsonOption
-from yakiire.core.clock import SystemClock, format_utc_ms
+from yakiire.core.clock import SystemClock, format_utc_ms, parse_utc
 from yakiire.core.config import db_path, home_dir
 from yakiire.core.errors import ConfigError
 from yakiire.core.exitcodes import ExitCode
@@ -48,7 +50,9 @@ from yakiire.core.terminal import printable
 from yakiire.telemetry import otel_env, otlp, otlp_value
 from yakiire.telemetry.drain import _DEFAULT_MAX_BATCH as DRAIN_DEFAULT_MAX_BATCH
 from yakiire.telemetry.drain import STATE_FILE_NAME, drain_spool
-from yakiire.telemetry.inv_write import read_install_identity
+from yakiire.telemetry.inv_write import PruneSummary, read_install_identity
+from yakiire.telemetry.inv_write import prune as prune_rows
+from yakiire.telemetry.invocations import DeriveConfig
 from yakiire.telemetry.options import HomeOption
 from yakiire.telemetry.pipeline_types import (
     DecodeResult,
@@ -58,6 +62,8 @@ from yakiire.telemetry.pipeline_types import (
     TelemetryError,
 )
 from yakiire.telemetry.pseudonym import key_path, load_or_create_key
+from yakiire.telemetry.rollup import RollupSummary
+from yakiire.telemetry.rollup import rollup as run_rollup
 from yakiire.telemetry.store import TelemetryStore, open_store, open_store_readonly
 
 TELEMETRY_DIR_NAME: Final[str] = "telemetry"
@@ -296,6 +302,139 @@ def ingest_command(
         typer.echo(text)
 
 
+# --- rollup ---------------------------------------------------
+
+#: `rollup --json` and `prune --json` carry this schema number, as every JSON document does.
+ROLLUP_JSON_SCHEMA: Final[int] = 1
+PRUNE_JSON_SCHEMA: Final[int] = 1
+#: (label, `PruneSummary` field) of the five text lines of `prune`, in the order of the rules.
+PRUNE_LINES: Final[tuple[tuple[str, str], ...]] = (
+    ("tool events", "events_tool"),
+    ("api requests", "api_requests"),
+    ("other events", "events_other"),
+    ("batches", "batches"),
+    ("invocations", "invocations"),
+)
+
+
+def _require_database(where: PipelinePaths, nothing_to: str) -> None:
+    """Exit 2 as `no telemetry database at <path> (nothing to <x>)` when there is none.
+
+    The check is a plain `is_file`, so a command that has nothing to work on creates nothing.
+    """
+    if not where.db.is_file():
+        _fail(
+            f"no telemetry database at {printable(str(where.db))} (nothing to {nothing_to})",
+            ExitCode.USAGE,
+        )
+
+
+def _checked_since(since: str | None) -> str | None:
+    """`--since` in the millisecond form, or exit 2 when it is not a UTC time ending in Z."""
+    if since is None:
+        return None
+    try:
+        return format_utc_ms(parse_utc(since))
+    except ValueError:
+        _fail(
+            f"--since must be a UTC time such as 2026-12-01T00:00:00Z, not {printable(since)}",
+            ExitCode.USAGE,
+        )
+
+
+def _run_rollup(where: PipelinePaths, since: str | None, full: bool) -> RollupSummary:
+    """Run the rollup once; the pseudonym key is made here when it is missing (OD-W2-40).
+
+    A failed or interrupted run keeps its `failed` row (the M2 behaviour). The typed errors of the
+    store, the files and the config pass on to `mapped_errors`; any other failure is exit 1 with
+    the class name only, because its message can carry a stored value.
+    """
+    key = load_or_create_key(where.telemetry_dir)
+    conn = open_store(where.db)
+    try:
+        return run_rollup(
+            conn,
+            since=since,
+            cfg=DeriveConfig(now=now_utc()),
+            full=full,
+            identity=read_install_identity(where.telemetry_dir),
+            pseudonym_key=key,
+        )
+    except (TelemetryError, OSError, ConfigError, UnsafeFile):
+        raise
+    except Exception as exc:
+        _fail(f"rollup failed: {type(exc).__name__}", ExitCode.NEGATIVE)
+    finally:
+        conn.close()
+
+
+def rollup_command(
+    since: Annotated[
+        str | None,
+        typer.Option(
+            "--since",
+            help="UTC time (YYYY-MM-DDTHH:MM:SSZ) to rebuild from (default: the last ok run).",
+        ),
+    ] = None,
+    full: Annotated[
+        bool, typer.Option("--full", help="Rebuild every session, not only the changed ones.")
+    ] = False,
+    home: HomeOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Rebuild the invocations and the stored measures from the stored telemetry."""
+    where = paths(home)
+    checked = _checked_since(since)
+    _require_database(where, "roll up")
+    with mapped_errors("roll up telemetry"):
+        summary = _run_rollup(where, checked, full)
+    if as_json:
+        emit_json({"schema": ROLLUP_JSON_SCHEMA, **asdict(summary)})
+        return
+    typer.echo(
+        f"rollup ok: sessions {summary.sessions_built}, installs {summary.installs_created}, "
+        f"aliases {summary.aliases_merged}, skill versions {summary.skill_versions_added}, "
+        f"windows {summary.windows}, daily {summary.daily} (run {printable(summary.run_id)})"
+    )
+
+
+# --- prune ---------------------------------------------------
+
+
+def _run_prune(where: PipelinePaths, dry_run: bool) -> PruneSummary:
+    """Count (read-only connection) or delete (read-write) the rows past retention.
+
+    Only database rows are touched: the spool day files are never deleted (OD-W2-26 option A).
+    """
+    conn = open_readonly(where) if dry_run else open_store(where.db)
+    try:
+        return prune_rows(conn, now=now_utc(), dry_run=dry_run)
+    finally:
+        conn.close()
+
+
+def prune_command(
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Count what would be deleted; delete nothing.")
+    ] = False,
+    home: HomeOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Delete the database rows that are past retention (the spool files are never touched)."""
+    where = paths(home)
+    _require_database(where, "prune")
+    with mapped_errors("prune telemetry"):
+        summary = _run_prune(where, dry_run)
+    counts = asdict(summary)
+    if as_json:
+        emit_json({"schema": PRUNE_JSON_SCHEMA, **counts})
+        return
+    verb = "would delete" if summary.dry_run else "deleted"
+    for label, field in PRUNE_LINES:
+        typer.echo(f"{label}: {verb} {counts[field]}")
+    typer.echo(f"wal truncated: {'yes' if summary.checkpointed else 'no'}")
+
+
 # --- otel-env ---------------------------------------------------
 
 
@@ -458,6 +597,8 @@ def _build_token_app() -> typer.Typer:
 def _register(app: typer.Typer) -> None:
     """Bind every pipeline command on `app`; later units add their commands here only."""
     app.command("ingest")(ingest_command)
+    app.command("rollup")(rollup_command)
+    app.command("prune")(prune_command)
     app.command("otel-env")(otel_env_command)
     app.add_typer(_build_token_app(), name="token")
 
