@@ -100,16 +100,18 @@ defaults; reading `pseudonym.key` and `identity.json` is the job of the command 
    `sessions_built` and `status`.
 
 A failure at any step, an interrupt (`KeyboardInterrupt`, `SystemExit`) included, marks the row
-`failed` with the CLASS NAME of the exception as `error` (a message could carry a record value)
-and the sessions built so far (each session is its own transaction, so that work stays), emits
-the event with status `failed`, and raises the original exception again. An error of the sink on
-that path is dropped so that the original exception is the one raised; the event is sent after
-the row is marked, so its status and the row always agree. If the failed mark itself cannot be
-written (a database error) the row stays `running` and the original exception is still the one
-raised. On the success path the event is sent after the row became `ok`: an error of the sink
-then raises out of `rollup` with the row `ok` and all work stored (nothing is lost, and the
-next run finds nothing left to redo). Every step is idempotent, so the next run redoes the
-work. Two runs over the same data differ only in `built_at` and the run table.
+`failed` with the CLASS NAME of the exception as `error` (a message could carry a record value) and
+the sessions built so far (each session is its own transaction, so that work stays), emits the event
+with status `failed`, and raises the original exception again. An error of the sink on that path is
+dropped so that the original exception is the one raised; the event is sent after the row is marked,
+so its status and the row always agree. If the failed mark itself cannot be written (a database
+error, `StoreBusy`) the row stays `running`, the event is still sent, and the original exception is
+still the one raised, with the error of the mark as its `__context__`. A `StoreBusy` of a step
+reaches the caller as `StoreBusy`, unchanged. On the success path the event is sent after the row
+became `ok`: an error of the sink then raises out of `rollup` with the row `ok` and all work stored
+(nothing is lost, and the next run finds nothing left to redo). Every step is idempotent, so the
+next run redoes the work.
+Two runs over the same data differ only in `built_at` and the run table.
 """
 
 from __future__ import annotations
@@ -444,21 +446,6 @@ def _finish_run(
         conn.execute(_FINISH_RUN_SQL, (finished_at, sessions_built, status, error, run_id))
 
 
-def _record_failure(
-    conn: sqlite3.Connection, run_id: str, *, finished_at: str, sessions_built: int, error: str
-) -> None:
-    """Mark the run `failed`; a database error here must not hide the error that got us here."""
-    with contextlib.suppress(sqlite3.Error, TelemetryError):
-        _finish_run(
-            conn,
-            run_id,
-            finished_at=finished_at,
-            sessions_built=sessions_built,
-            status=_FAILED,
-            error=error,
-        )
-
-
 def _run_feeds(
     conn: sqlite3.Connection,
     cfg: DeriveConfig,
@@ -529,6 +516,40 @@ def _emit_failed(
         )
 
 
+def _fail_run(
+    conn: sqlite3.Connection,
+    sink: EventSink,
+    original: BaseException,
+    *,
+    run_id: str,
+    from_ts: str,
+    to_ts: str,
+    sessions_built: int,
+) -> sqlite3.Error | TelemetryError | None:
+    """Mark the run `failed` with the class name of `original`, then send the `failed` event.
+
+    The error column never holds the message (it can carry a record value). The event is sent
+    whether or not the row could be written. A database error or `StoreBusy` of the bookkeeping is
+    returned, not raised, so the caller can keep `original` as the exception that propagates.
+    """
+    try:
+        _finish_run(
+            conn,
+            run_id,
+            finished_at=to_ts,
+            sessions_built=sessions_built,
+            status=_FAILED,
+            error=type(original).__name__,
+        )
+    except (sqlite3.Error, TelemetryError) as bookkeeping:
+        return bookkeeping
+    finally:
+        _emit_failed(
+            sink, run_id=run_id, from_ts=from_ts, to_ts=to_ts, sessions_built=sessions_built
+        )
+    return None
+
+
 def rollup(
     conn: sqlite3.Connection,
     *,
@@ -555,12 +576,18 @@ def rollup(
         refreshed = refresh_measures(conn, touched_days=sorted(touched), now=cfg.now)
         _finish_run(conn, run_id, finished_at=to_ts, sessions_built=sessions_built, status=_OK)
     except BaseException as exc:  # an interrupt too: the row must not stay `running`
-        _record_failure(
-            conn, run_id, finished_at=to_ts, sessions_built=sessions_built, error=type(exc).__name__
+        bookkeeping = _fail_run(
+            conn,
+            sink,
+            exc,
+            run_id=run_id,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            sessions_built=sessions_built,
         )
-        _emit_failed(
-            sink, run_id=run_id, from_ts=from_ts, to_ts=to_ts, sessions_built=sessions_built
-        )
+        if bookkeeping is not None:  # the original stays the error raised; this one is its context
+            bookkeeping.__context__ = None  # the two must not point at each other
+            exc.__context__ = bookkeeping
         raise
     _emit_completed(
         sink,
