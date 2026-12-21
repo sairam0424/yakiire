@@ -1,6 +1,6 @@
 """Keys, ordinals, the guard and the public build of the invocation writer (S05 M2, 5.4).
 
-This is the writer of `tel_invocation` rows; the retention is added to this module by a later part.
+This is the writer of `tel_invocation` rows and the retention (`prune`) of the pipeline tables.
 Everything here is a plain function: `inv_key` and `assign_keys` are pure, `apply_cardinality_guard`
 reads the table and writes nothing, begins no transaction and prints nothing; `transaction` owns one
 `BEGIN IMMEDIATE` transaction, `write_invocations` writes inside the transaction of its caller and
@@ -29,11 +29,9 @@ is counted); any other row gets the skill key `other`, which is never counted. T
 the guard FIRST and `assign_keys` SECOND, so that the `other` rows are numbered among themselves
 and keep distinct keys. A second call on its own output changes nothing.
 
-Known residual (the spec says the cap is best effort): sessions built at the same time, or in the
-order of arrival rather than of time, can each stay under the cap and together pass it; a session
-that is rebuilt after later sessions of the same user-day were stored sees their keys first. The
-query has no index for (user key, day) and scans `tel_invocation` once per pair; the schema file is
-not edited here.
+Known residual (the cap is best effort): sessions built at the same time, or in the order of
+arrival rather than of time, can each stay under the cap and together pass it. The query has no
+index for (user key, day) and scans `tel_invocation` once per pair; the schema is not edited here.
 
 Transaction (convention 4b of the frozen contract). `transaction(conn)` is a context manager. It
 raises `ValueError('connection is already in a transaction')` before any statement when the
@@ -42,24 +40,21 @@ file database it calls `store.tighten_modes`, so the database, `-wal` and `-shm`
 0600 (S05-11); an in-memory database skips that step. A busy or locked database (primary result code
 5 or 6, or the messages "database is locked" and "database is busy"; raised by the BEGIN, by the
 body or by the COMMIT) becomes `StoreBusy` after a rollback. Any other failure rolls back and is
-raised unchanged. The busy test is a private copy of the private one in `store`; it reads the
-result code with `getattr` because an error raised by hand carries none. A function called inside
-the transaction, such as `write_invocations`, begins and commits nothing.
+raised unchanged. A function called inside the transaction, such as `write_invocations`,
+begins and commits nothing.
 
 Write and seal (spec 5.4 step 12, D7). `write_invocations` deletes the rows of the session that
 started at or after `cfg.horizon`, then inserts the given rows with `INSERT OR IGNORE`, each with a
-new ULID and the given `built_at` (in the millisecond form). A row that started before the horizon
-is sealed: it is never deleted, never rewritten and never replaced, so a new row with the key of a
-stored sealed row is dropped and counted in `kept_sealed`, and an old invocation seen for the first
-time is inserted once and is sealed from then on. `kept_sealed` counts every insert that SQLite
-ignored because its key was stored; that also covers a second row of the same call with the same
-key (the `|` residual of `inv_key` above), which is dropped and never an error.
+new ULID and the given `built_at` (millisecond form). A row that started before the horizon is
+sealed: never deleted, rewritten or replaced, so a new row with the key of a stored sealed row is
+dropped, and an old invocation seen for the first time is inserted once and sealed from then on.
+`kept_sealed` counts every insert SQLite ignored because its key was stored, which also covers a
+second row of the same call with the same key (the `|` residual above); never an error.
 
 Documented residual, not fixed: when the raw activation of a sealed invocation was pruned
 (`skill_activated` lives 90 days) and the same (session, prompt, skill, kind) group later gets a NEW
 activation, its ordinal restarts at 0 and its key can equal the sealed key, so the new row is
-dropped. That needs a session older than 90 days that is rebuilt after new events, in practice a
-session without a prompt id.
+dropped (a session over 90 days old rebuilt after new events, in practice without a prompt id).
 
 Build (spec 5.4 stages A to C; deviation: the spec names `derive.py`, a shipped forbidden file, so
 the entry lives here). `build_invocations(conn, session_ids, cfg)` takes the sessions in the order
@@ -72,36 +67,40 @@ the rest again). An id without a `tel_session` row is skipped and deletes nothin
 without events deletes its unsealed rows and keeps the sealed ones. The result lists every row built
 (after guard and keys, also the rows left out of the table because a sealed row held their key) in
 the order of the ids, then step-7 order, so two builds of the same data return equal lists. A bare
-string is a `ValueError` (it would be read as a list of one-character ids); a repeated id is built
-again and its rows are listed again. Sealing by the horizon is `write_invocations`: raw rows may be
-gone for a sealed invocation, and no rebuild rewrites it (T9, T6(i)).
+string is a `ValueError` (it reads as one-character ids); a repeated id is built and listed
+again. Sealing is `write_invocations`: raw rows may be gone for a sealed invocation and no
+rebuild rewrites it (T9, T6(i)).
 
 The identity file. `hook.py` and `cli.py` each keep a private reader of
 `<telemetry dir>/identity.json` and may not be edited in this wave, so this module carries a third
-one. It differs from the hook reader on one point on purpose: it never follows a symbolic link (the
-hook follows one so that a dotfile manager can link the file into place; the rollup is a reader of
-the owner's own store and takes no such guess). Standard library and M1 types only.
+one. It never follows a symbolic link (the hook does, for dotfile managers; the rollup reads the
+owner's own store and takes no such guess). Standard library and M1 types only.
 
 The install drain (spec T8). `drain_installs` moves the install events that `yakiire.install`
-wrote into `ins_event` (the registry of the install layer) into `tel_install_event`, the table the
-adoption measures read. It does nothing, and touches nothing, unless this install has an enabled
-identity and a pseudonym key. Otherwise it runs ONE `inv_write.transaction` over the rows whose
-`delivered_at` is NULL, in the time order of the events (a time is compared as a time, not as text,
-and a tie is broken by the id of the `ins_event` row, which is a content key of the row):
+wrote into `ins_event` into `tel_install_event`, the table the adoption measures read. It does
+nothing unless this install has an enabled identity and a pseudonym key. Otherwise ONE
+`transaction` handles the rows whose `delivered_at` is NULL in time order (compared as a time; a
+tie is broken by the `ins_event` id). `item_installed` and `item_removed` rows that name a skill
+become one `InstallEvent` each with the pseudonym of the user, never the raw reference: the action
+is `remove`, else `update` when an install or update of the same (user key, agent, skill key) is
+already stored (earlier rows of the run count, and a reinstall after a remove), else `install`; a
+missing agent is `unknown`. Every other row is only marked. Every handled row gets `delivered_at`
+in the same transaction; a duplicate key counts as delivered, a failure rolls the whole run back,
+and a row whose time does not parse stays undelivered (counted in `skipped_invalid`, never quoted).
 
-* `item_installed` and `item_removed` rows that name a skill become one `InstallEvent` each,
-  written by `store_feeds.insert_install_event` with the pseudonym of the user, never the raw
-  reference (`ins_event` itself holds no user). The action is `remove` for `item_removed`, else
-  `update` when an install or an update of the same (user key, agent, skill key) is already stored
-  (rows written earlier in the same run count; so does a reinstall after a remove, the spec rule
-  read literally), else `install`. A missing agent is stored as `unknown`.
-* every other row (`item_drifted`, `sync_completed`, `mcp_call`, a row of a whole plugin with no
-  skill) creates nothing and is only marked delivered.
-* every handled row gets `delivered_at` (the given time, in the millisecond form) in the same
-  transaction, after its insert; a duplicate event key counts as delivered, a failure rolls the
-  whole run back, and a rerun finds nothing to do.
-* a row whose time does not parse stays undelivered and is counted in `skipped_invalid`; it is
-  tried again by every later run and nothing in an error message or a result carries its value.
+Retention (spec 5.5, D13, D-S05-19). `prune(conn, *, now, dry_run=False)` runs ONE `transaction`
+that deletes, children before parents, from the four `PRUNED_TABLES` by `RETENTION_DAYS` and
+`_RULES`: tool events (`tool_result`, `tool_decision`, `tool.called`) after 14 days, other events
+and API requests after 90, an API request after 3 when its session has no invocation and its batch
+was received inside an `ok` rollup run (`from_ts <= received_at <= started_at`: a run with a narrow
+`since` does not license the rule for older batches, and with no `ok` run it never applies), a
+batch after 90 only when no event or API request still points at it, an invocation when its `day`
+is older than 400 days; a row exactly on a boundary stays. `dry_run` counts with the same
+predicates, writes nothing, begins no transaction and never checkpoints. After the commit
+`PRAGMA wal_checkpoint(TRUNCATE)` runs (busy: `checkpointed=False`). `NOT_PRUNED` names every
+other `tel_*` table with the reason. Finding S05-17 (the client spool keeps the raw user
+reference and the skill history outside this schedule) is a DOCUMENTED LIMIT (OD-W2-26 A):
+`prune` takes no spool path and never deletes a spool file.
 """
 
 from __future__ import annotations
@@ -109,12 +108,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
+from yakiire.core.clock import format_utc_ms, parse_utc
 from yakiire.core.ids import new_ulid
 from yakiire.telemetry import fileio, store_feeds
 from yakiire.telemetry.inv_ownership import derive_invocations
@@ -550,3 +551,98 @@ def drain_installs(
                 created += 1
             conn.execute(_MARK_DELIVERED_SQL, (delivered_at, event.event_id))
     return DrainInstalls(handled=len(pending), created=created, skipped_invalid=skipped_invalid)
+
+
+MS_PER_DAY: Final[int] = 86_400_000
+RETENTION_DAYS: Final[Mapping[str, int]] = MappingProxyType(
+    {"tool": 14, "event": 90, "api": 90, "built": 3, "batch": 90, "invocation": 400}
+)
+PRUNED_TABLES: Final[frozenset[str]] = frozenset(
+    {"tel_event", "tel_api_request", "tel_batch", "tel_invocation"}
+)
+NOT_PRUNED: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "tel_session": "active_users of any past window is recomputed from it",
+        "tel_user_alias": "active_users of any past window is recomputed from it",
+        "tel_install_event": "the install history behind the adoption measures",
+        "tel_skill_version": "the version history behind the version measures",
+        "tel_measure_daily": "the roll-up of every day, small and the source of each window",
+        "tel_measure_window": "the stored windows, small and rewritten by each rollup",
+        "tel_rollup_run": "the run log; the 3-day rule of the API requests reads it",
+    }
+)
+_TOOLS = "('tool_result', 'tool_decision', 'tool.called')"
+_TOOL_EVENT = f"tel_event.event_name IN {_TOOLS} AND tel_event.ts < :cut_tool"
+_OTHER_EVENT = f"tel_event.event_name NOT IN {_TOOLS} AND tel_event.ts < :cut_event"
+_API_REQUEST = (
+    "tel_api_request.ts < :cut_api OR (tel_api_request.ts < :cut_built AND NOT EXISTS"
+    " (SELECT 1 FROM tel_invocation WHERE tel_invocation.session_id = tel_api_request.session_id)"
+    " AND tel_api_request.batch_id IN (SELECT tel_batch.id FROM tel_batch JOIN tel_rollup_run"
+    " ON tel_rollup_run.status = 'ok' AND tel_batch.received_at >= tel_rollup_run.from_ts"
+    " AND tel_batch.received_at <= tel_rollup_run.started_at))"
+)
+_BATCH = (
+    "tel_batch.received_at < :cut_batch"
+    " AND NOT EXISTS (SELECT 1 FROM tel_event WHERE tel_event.batch_id = tel_batch.id"
+    f" AND NOT (({_TOOL_EVENT}) OR ({_OTHER_EVENT})))"
+    " AND NOT EXISTS (SELECT 1 FROM tel_api_request WHERE tel_api_request.batch_id = tel_batch.id"
+    f" AND NOT ({_API_REQUEST}))"
+)
+#: (table, predicate) in deletion order, one per `PruneSummary` count; a predicate reads
+#: `table.column` only, so one text serves the DELETE, the dry-run count and `_BATCH`.
+_RULES: Final[tuple[tuple[str, str], ...]] = (
+    ("tel_event", _TOOL_EVENT),
+    ("tel_api_request", _API_REQUEST),
+    ("tel_event", _OTHER_EVENT),
+    ("tel_batch", _BATCH),
+    ("tel_invocation", "tel_invocation.day < substr(:cut_invocation, 1, 10)"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PruneSummary:
+    """Rows deleted per rule (counted by a dry run) and whether the WAL was truncated."""
+
+    events_tool: int
+    api_requests: int
+    events_other: int
+    batches: int
+    invocations: int
+    checkpointed: bool
+    dry_run: bool
+
+
+def _cutoffs(now: str) -> dict[str, str]:
+    now_ms = parse_utc(now)
+    return {
+        f"cut_{name}": format_utc_ms(now_ms - days * MS_PER_DAY)
+        for name, days in RETENTION_DAYS.items()
+    }
+
+
+def _checkpoint(conn: sqlite3.Connection) -> bool:
+    """Truncate the WAL; False when it was busy or the database has no WAL (never an error)."""
+    try:
+        busy, log, _moved = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.OperationalError as exc:
+        if _is_busy(exc):
+            return False
+        raise
+    return bool(busy == 0 and log >= 0)
+
+
+def prune(conn: sqlite3.Connection, *, now: str, dry_run: bool = False) -> PruneSummary:
+    """Delete what is past retention, or count it with `dry_run`; a bad `now` is a `ValueError`."""
+    params = _cutoffs(now)
+    if dry_run:
+        tool, api, other, batches, inv = (
+            conn.execute(f"SELECT count(*) FROM {t} WHERE {w}", params).fetchone()[0]
+            for t, w in _RULES
+        )
+        return PruneSummary(tool, api, other, batches, inv, checkpointed=False, dry_run=True)
+    with transaction(conn):
+        tool, api, other, batches, inv = (
+            conn.execute(f"DELETE FROM {t} WHERE {w}", params).rowcount for t, w in _RULES
+        )
+    done = _checkpoint(conn)
+    return PruneSummary(tool, api, other, batches, inv, checkpointed=done, dry_run=False)
