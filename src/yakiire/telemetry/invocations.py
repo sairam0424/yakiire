@@ -99,11 +99,11 @@ _DIRTY_SQL: Final[str] = (
     "WITH late(id) AS (SELECT id FROM tel_batch WHERE received_at >= ?1) SELECT s.session_id"
     " FROM tel_session s WHERE ?1 IS NULL OR s.last_event_at >= ?1"
     " OR s.session_id IN (SELECT session_id FROM tel_event WHERE batch_id IN (SELECT id FROM late))"
-    " OR s.session_id IN (SELECT session_id FROM tel_api_request"
-    " WHERE batch_id IN (SELECT id FROM late))"
-    " OR s.session_id IN (SELECT i.session_id FROM tel_invocation i WHERE i.t0 >= ?2"
-    " AND (i.user_key IS NOT s.user_key OR i.team_key IS NOT s.team_key OR i.agent IS NOT s.agent"
-    " OR i.is_eval IS NOT s.is_eval)) ORDER BY s.started_at, s.session_id"
+    " OR s.session_id IN (SELECT session_id FROM tel_api_request WHERE batch_id IN (SELECT id"
+    " FROM late)) OR s.session_id IN (SELECT i.session_id FROM tel_invocation i JOIN tel_session t"
+    " ON t.session_id = i.session_id WHERE i.t0 >= ?2 AND (i.user_key IS NOT t.user_key"
+    " OR i.team_key IS NOT t.team_key OR i.agent IS NOT t.agent OR i.is_eval IS NOT t.is_eval))"
+    " ORDER BY s.started_at, s.session_id"
 )
 
 

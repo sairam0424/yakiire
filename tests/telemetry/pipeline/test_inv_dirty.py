@@ -319,3 +319,80 @@ def test_selection_writes_nothing_and_opens_no_transaction(db: sqlite3.Connectio
     assert dirty_sessions(db, None, CFG) == ["S1"]
     assert db.total_changes == changes
     assert not db.in_transaction
+
+
+# --- the selection scales with the rows, not with sessions times invocations ----------------------
+
+SCALE_SESSIONS = 2000
+PROGRESS_EVERY = 1000  # SQLite VM instructions between two progress callbacks
+INSTRUCTIONS_PER_ROW = 500  # a linear scan stays well below this; a rescan per session does not
+ODD_SESSION = "S00007"
+
+
+def _bulk(conn: sqlite3.Connection, sessions: int) -> int:
+    """`sessions` sessions with two matching unsealed invocations each; returns the row count.
+
+    Nothing here is dirty, which is the case every arm of the selection has to rule out.
+    """
+    ids = [f"S{number:05d}" for number in range(sessions)]
+    conn.executemany(
+        "INSERT INTO tel_session (id, session_id, user_key, team_key, agent, started_at,"
+        " last_event_at, is_eval, has_hook, has_otel)"
+        " VALUES (?, ?, 'u_1', NULL, 'claude-code', ?, ?, 0, 1, 0)",
+        [(f"ses-{sid}", sid, OLD, OLD) for sid in ids],
+    )
+    conn.executemany(
+        "INSERT INTO tel_invocation (id, inv_key, session_id, user_key, team_key, agent, skill_key,"
+        " kind, t0, t1, day, is_eval, quality, built_at)"
+        " VALUES (?, ?, ?, 'u_1', NULL, 'claude-code', 'alpha', 'user', ?, ?, ?, 0,"
+        " 'hook_only', ?)",
+        [
+            (f"id-{sid}-{k}", f"inv-{sid}-{k}", sid, OLD, OLD, OLD[:10], NOW)
+            for sid in ids
+            for k in (1, 2)
+        ],
+    )
+    conn.commit()
+    return len(ids) * 3
+
+
+def test_selection_work_grows_with_the_rows_not_with_their_product(db: sqlite3.Connection) -> None:
+    rows = _bulk(db, SCALE_SESSIONS)
+    db.execute("UPDATE tel_invocation SET is_eval = 1 WHERE inv_key = ?", (f"inv-{ODD_SESSION}-1",))
+    db.commit()
+    cap = rows * INSTRUCTIONS_PER_ROW // PROGRESS_EVERY
+    steps = 0
+
+    def tick() -> int:
+        nonlocal steps
+        steps += 1
+        return 1 if steps > cap else 0  # a nonzero answer interrupts the statement
+
+    found: list[str] = []
+    db.set_progress_handler(tick, PROGRESS_EVERY)
+    try:
+        found = dirty_sessions(db, SINCE, CFG)
+    except sqlite3.OperationalError:
+        if steps <= cap:
+            raise
+    finally:
+        db.set_progress_handler(None, 0)
+    assert steps <= cap, f"{rows} rows needed over {cap} steps of {PROGRESS_EVERY} instructions"
+    assert found == [ODD_SESSION]
+
+
+def test_no_arm_of_the_selection_is_a_correlated_sub_select(db: sqlite3.Connection) -> None:
+    _session(db)
+    _invocation(db)
+    db.commit()
+    executed: list[str] = []
+    db.set_trace_callback(executed.append)
+    try:
+        dirty_sessions(db, SINCE, CFG)
+    finally:
+        db.set_trace_callback(None)
+    statements = [text for text in executed if "tel_invocation" in text]
+    assert len(statements) == 1
+    plan = [str(row[3]) for row in db.execute("EXPLAIN QUERY PLAN " + statements[0])]
+    assert plan
+    assert [line for line in plan if "CORRELATED" in line] == []
