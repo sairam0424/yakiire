@@ -113,6 +113,13 @@ PINS: Final = {
         "test_rows": 3,
         "test_digest": "329ead03028fa206c7e0a07d02d1fb3aacc5f6dcf5bd248384f3e06d2265e899",
     },
+    "T4": {
+        "base": "41c38dee881699b7715070d57a9947b58d3a37ad",
+        "src_rows": 7,
+        "src_digest": "07d407ee9b229ba2cc8f9d9dedf9711d30e2d72143f30488f1b75641b83632e8",
+        "test_rows": 7,
+        "test_digest": "a0aa118eae71ef79cdd84e4878362d231b40876c7bdf3f90afec393dff928e7c",
+    },
 }
 
 
