@@ -121,7 +121,7 @@ def _budget_errors(
                 f"the budget is {limits.max_chars}"
             )
         )
-    return found or [_error("the always-on listing is over its budget")]
+    return found
 
 
 def _chars_warning(totals: AlwaysOnTotals, limits: _Limits) -> list[CheckFinding]:

@@ -14,8 +14,11 @@ What is pinned here:
   characters, and a matrix of totals shows that MK-020 errs exactly when the M1 gate row A4 fails.
 
 Mutants this module is written to catch: CAUTION is a warn in every tier, an incomplete scan
-passes, `>=` for the 100-skill cap, only the selected always-on plugins are counted, the warn and
-error thresholds swapped, and the judging configuration replaced by the head configuration.
+passes, `>=` for the 100-skill cap (also in the per-limit message split, where one limit at its
+boundary and the other over must give exactly one error), `>=` for the 40,000-character budget,
+only the selected always-on plugins are counted, the warn and error thresholds swapped, and the
+judging configuration replaced by the head configuration. A limit missing from the judging
+configuration is a ConfigError, never a silent pass.
 """
 
 from collections.abc import Sequence
@@ -38,7 +41,7 @@ from yakiire.market.checks.scan import ScanCheck
 from yakiire.market.ci_model import CheckContext, CiEvent, CiOptions
 from yakiire.market.config_model import DEFAULT_CONFIG, MarketConfig, effective_gates
 from yakiire.market.discover import CoreFolderHasher, discover_plugins
-from yakiire.market.errors import MarketError
+from yakiire.market.errors import ConfigError, MarketError
 from yakiire.market.gate_always_on import a4_budget
 from yakiire.market.gate_models import AlwaysOnBudget
 from yakiire.market.models import PluginRecord, SkillRecord, Tier
@@ -302,6 +305,33 @@ def test_both_limits_broken_give_one_error_each_and_no_warn() -> None:
     assert len({item.message for item in found}) == 2
 
 
+def test_skills_at_the_cap_and_characters_over_give_only_the_characters_error() -> None:
+    plugin = _record(Tier.ALWAYS_ON, "tools", skills=SKILL_CAP, chars=BUDGET_CHARS + 1)
+    found = BudgetCheck().run(_budget_context([plugin]))
+    assert [item.severity for item in found] == [Severity.ERROR]
+    assert f"{BUDGET_CHARS + 1} characters" in found[0].message
+    assert "skills" not in found[0].message
+
+
+def test_characters_at_the_budget_and_skills_over_give_the_skills_error_and_a_warn() -> None:
+    plugin = _record(Tier.ALWAYS_ON, "tools", skills=SKILL_CAP + 1, chars=BUDGET_CHARS)
+    found = BudgetCheck().run(_budget_context([plugin]))
+    assert [item.severity for item in found] == [Severity.ERROR, Severity.WARN]
+    assert f"{SKILL_CAP + 1} skills" in found[0].message
+    assert "characters" not in found[0].message
+    assert f"{BUDGET_CHARS} characters" in found[1].message
+
+
+@pytest.mark.parametrize("missing", ["max_skills", "listing_budget_chars", "listing_warn_chars"])
+def test_a_limit_missing_from_the_judging_configuration_is_a_config_error(missing: str) -> None:
+    tiers = DEFAULT_CONFIG.tiers
+    broken_tier = replace(tiers.always_on, **{missing: None})
+    cfg = replace(DEFAULT_CONFIG, tiers=replace(tiers, always_on=broken_tier))
+    context = _budget_context([_record(Tier.ALWAYS_ON, "tools")], cfg=cfg)
+    with pytest.raises(ConfigError, match=missing):
+        BudgetCheck().run(context)
+
+
 def test_always_on_plugins_the_pull_request_leaves_alone_are_counted() -> None:
     changed = _record(Tier.ALWAYS_ON, "changed", skills=60)
     untouched = _record(Tier.ALWAYS_ON, "untouched", skills=SKILL_CAP - 59)
@@ -390,10 +420,15 @@ def test_mk_020_errs_exactly_when_the_gate_row_a4_fails(
         max_skills=always_on.max_skills,
         max_chars=always_on.listing_budget_chars,
     )
-    has_error = any(item.severity is Severity.ERROR for item in found)
-    assert has_error is (not row.passed)
-    has_warn = any(item.severity is Severity.WARN for item in found)
-    assert has_warn is (always_on.listing_warn_chars < chars <= always_on.listing_budget_chars)
+    errors = [item for item in found if item.severity is Severity.ERROR]
+    assert bool(errors) is (not row.passed)
+    over_skills = skills > always_on.max_skills
+    over_chars = chars > always_on.listing_budget_chars
+    assert len(errors) == int(over_skills) + int(over_chars)
+    assert sum(f"{skills} skills" in item.message for item in errors) == int(over_skills)
+    assert sum(f"{chars} characters" in item.message for item in errors) == int(over_chars)
+    warns = [item for item in found if item.severity is Severity.WARN]
+    assert len(warns) == int(always_on.listing_warn_chars < chars <= always_on.listing_budget_chars)
 
 
 # --- the fixture, the engine and the registry ---------------------------------------------------
