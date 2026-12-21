@@ -1,0 +1,85 @@
+"""Every help string of the lock and baseline commands, in one place (CT-22).
+
+Module-level `Final` strings and nothing else: no function, no class, no computed text, so a test
+can read them from the syntax tree and one changed word shows up as one failing comparison. The
+command modules put them into the help of their Typer apps, in this order for the group help:
+`GROUP_HELP`, `TERMINAL_RULE_NOTE`, `INERT_KEY_NOTE`, `HOME_NOTE`, `REVOKE_REMOVE_NOTE`,
+`WRITE_ORDER_NOTE`, `EXIT_CODE_PARAGRAPH`, each as a paragraph of its own. The text of every
+command and option is added below by the unit that builds that command; the rendered help is then
+frozen byte for byte, so a word changed here is a decision, not an accident.
+
+The shared paragraphs state the limits plainly: the terminal rule prevents accidents and is not a
+defense against a program that drives a pseudo-terminal (S12G-1); the new commands refuse an unsafe
+home and the other callers of the home are a known limit (S12G-2); an approval is not cancelled by
+a later remove or revoke and the gate reads it by hash and tier only (S12G-10).
+"""
+
+from typing import Final
+
+GROUP_HELP: Final = (
+    "Keep skills.lock, the record of the skills you reviewed and approved, and check what is "
+    "installed against it. Each approval and each change is also written to an append-only "
+    "ledger in the yakiire home. A lock entry records a review; it does not show that a skill is "
+    "harmless, because the scan behind it is static: it reads files, runs nothing and calls no "
+    "model."
+)
+
+EXIT_CODE_PARAGRAPH: Final = (
+    "Exit status: 0 for success, an allow, a valid file or a clean result; 1 for a negative "
+    "result: a denied check, a verify --frozen with any finding, a ledger that does not verify, "
+    "an invalid policy file, an add that is denied or a diff with differences; 3 when a check or "
+    "an add needs an approval that nobody gave (reason security_refusal); 2 for a usage error, "
+    "any refusal and an internal error. Standard output holds the result; standard error holds "
+    "error:, reason: and, for unsafe_home and feed_rejected, detail:. The reasons of exit 2 are "
+    "approval_requires_terminal, approval_challenge_failed, unsafe_home, lock_corrupt, "
+    "lock_version_unsupported, lock_busy, lock_write_failed, ledger_write_failed, "
+    "ledger_tampered, store_error, policy_invalid, bad_text, bad_usage, unknown_key, "
+    "hash_mismatch, resolver_unavailable, rescan_unavailable, diff_hex_unavailable, "
+    "plugin_unsupported, source_path_unsupported and feed_rejected."
+)
+
+TERMINAL_RULE_NOTE: Final = (
+    "The terminal rule prevents accidents; it is not a security boundary. An approval needs both "
+    "standard input and standard output on a terminal, and the challenge printed in the prompt "
+    "typed back: it is new at each call, so a pipe, a redirect, a CI job or a script that does "
+    "not read the prompt cannot approve by mistake. A program that opens a pseudo-terminal and "
+    "reads the prompt (python pty, expect, a driver around script) passes both checks. That is "
+    "a known limit, not a defense: script with input from /dev/null passes the terminal check "
+    "and fails the challenge. Approve at your own terminal."
+)
+
+INERT_KEY_NOTE: Final = (
+    "The configuration key scanner.approve_without_tty is still accepted and does nothing here: "
+    "these commands never read it, and no config.yaml, in a project or in the home, can turn the "
+    "approval off."
+)
+
+HOME_NOTE: Final = (
+    "Each command checks the yakiire home before it reads or writes anything: a real folder "
+    "owned by you with no group or other permission bits. Otherwise it stops with reason "
+    "unsafe_home and the cause as detail. The one exception is a read of a home that does not "
+    "exist yet, which counts as an empty store; nothing is created. Other callers of the home "
+    "(scan --record, the installer, doctor) are not changed here, which is a known limit."
+)
+
+REVOKE_REMOVE_NOTE: Final = (
+    "lock remove and lock revoke do not cancel an approval given earlier: its row stays in the "
+    "ledger, and the gate reads an approval by folder hash and tier only. After a remove, the "
+    "same folder at the same tier is allowed again by that row when it needs an approval; a "
+    "revoked hash, name, publisher or signer is denied before any approval is read. The ruleset "
+    "version and the report hash that an approval also stores are kept for a later gate and are "
+    "not read today (a known limit)."
+)
+
+WRITE_ORDER_NOTE: Final = (
+    "Write order. lock add and lock remove write the ledger rows and skills.lock under one lock, "
+    "and the change is announced only after both succeeded. When skills.lock cannot be written "
+    "after the ledger rows were, the rows stay, a fail row follows them and the command exits 2 "
+    "with lock_write_failed: an approval stands even then (a known limit). lock approve writes "
+    "one ledger row and no lock bytes. lock revoke writes the revocation store first and the "
+    "ledger row second; if the row fails the revocation stays. scan baseline add writes the "
+    "baseline file first and its ledger event second; a file without a verified event approves "
+    "nothing. skills.lock and scan-baseline.json are created with mode 0666 minus your umask: "
+    "0644 under umask 022, 0664 under 002, 0666 under 000. The ledger copy is mode 0600 in a "
+    "folder of mode 0700."
+)
