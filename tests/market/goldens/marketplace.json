@@ -1,0 +1,79 @@
+{
+  "name": "acme-skills",
+  "owner": {
+    "name": "Acme Platform"
+  },
+  "description": "Acme agent skills",
+  "plugins": [
+    {
+      "name": "data-analyst",
+      "source": "./plugins/domain/data/data-analyst",
+      "description": "Warehouse query helpers",
+      "version": "0.3.0",
+      "category": "data",
+      "defaultEnabled": false,
+      "metadata": {
+        "tier": "domain",
+        "area": "data",
+        "owners": [
+          "@acme/data-team",
+          "@alice"
+        ],
+        "content_hash": "sha256:ee2726737249153f9e98b3fbb7126b93b9362ef3ad416d748e260115fa5c8672"
+      }
+    },
+    {
+      "name": "lint-kit",
+      "source": "./plugins/core/lint-kit",
+      "description": "Lint helpers",
+      "version": "1.2.0",
+      "category": "core",
+      "defaultEnabled": false,
+      "metadata": {
+        "tier": "core",
+        "area": null,
+        "owners": [
+          "@acme/platform"
+        ],
+        "content_hash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      }
+    },
+    {
+      "name": "net-probe",
+      "source": "./plugins/domain/infra/net-probe",
+      "description": "Network probes",
+      "version": "2.0.1",
+      "category": "infra",
+      "defaultEnabled": false,
+      "metadata": {
+        "tier": "domain",
+        "area": "infra",
+        "owners": [
+          "@bob",
+          "@carol"
+        ],
+        "content_hash": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "name": "pr-tools",
+      "source": "./plugins/always-on/pr-tools",
+      "description": "Pull request helpers",
+      "version": "1.0.0",
+      "category": "always-on",
+      "defaultEnabled": true,
+      "metadata": {
+        "tier": "always-on",
+        "area": null,
+        "owners": [
+          "@acme/platform"
+        ],
+        "content_hash": "sha256:0fac42fc7a4791f7296bda1c9ae09223876daf07a2046bf26790b7b010638192"
+      }
+    }
+  ],
+  "renames": {
+    "old-tools": "pr-tools"
+  },
+  "forceRemoveDeletedPlugins": true
+}
