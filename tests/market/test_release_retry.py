@@ -161,14 +161,12 @@ def test_a_first_release_on_an_empty_remote_is_pushed_once(tmp_path: Path) -> No
     assert_only_fast_forward_refspecs(remote)
 
 
-def test_a_later_release_on_the_expected_tip_is_pushed_once_without_a_runner(
-    tmp_path: Path,
-) -> None:
+def test_a_later_release_on_the_expected_tip_is_pushed_once(tmp_path: Path) -> None:
     rig = releaserig.make_rig(tmp_path, 2)
     (first,) = rig.chain(1)
     plan = plan_on(rig, 1, first, rig.mains[1])
     remote = rig.remote({RELEASE_REF: first}, plan)
-    result = publish_release(plan, rig.git, remote, identity=IDENTITY)
+    result = publish_release(plan, rig.git, remote, identity=IDENTITY, run=rig.run)
     assert (result.attempts, result.noop) == (1, False)
     assert rig.parents(result.release_commit) == [first, rig.mains[1]]
     assert remote.refs[RELEASE_REF] == result.release_commit
@@ -340,6 +338,47 @@ def test_a_rerun_after_a_lost_answer_is_a_noop(tmp_path: Path) -> None:
 
 
 # --- no rewind ---------------------------------------------------------------------------------
+
+
+def assert_nothing_prepared_or_pushed(rig: Rig, remote: FakeRemote, tip: str) -> None:
+    assert remote.push_log == ()
+    assert remote.fetched == {}
+    assert remote.refs[RELEASE_REF] == tip
+    assert rig.git.tag_commit(OUR_TAG) is None
+
+
+@pytest.mark.parametrize("kind", ["older", "diverged"])
+def test_a_plan_whose_source_does_not_descend_from_the_release_it_follows_is_refused_at_once(
+    tmp_path: Path, kind: str
+) -> None:
+    rig = releaserig.make_rig(tmp_path, 5)
+    tip_source = rig.mains[4]
+    tip = rig.foreign_release(tip_source, releaserig.ours_index(tip_source), None)
+    own = rig.mains[2] if kind == "older" else rig.side_commit()
+    plan = plan_release(
+        releaserig.ours_index(tip_source),
+        releaserig.ours_index(own),
+        rig.git,
+        marketplace_bytes=MARKET,
+        previous_release_commit=tip,
+    )
+    remote = rig.remote({RELEASE_REF: tip}, plan)
+    with pytest.raises(ReleaseConflict) as raised:
+        publish_release(plan, rig.git, remote, identity=IDENTITY, run=rig.run)
+    assert COMMIT_ID.search(str(raised.value)) is None
+    assert_nothing_prepared_or_pushed(rig, remote, tip)
+
+
+def test_a_later_release_without_a_runner_is_refused_before_anything_is_prepared(
+    tmp_path: Path,
+) -> None:
+    rig = releaserig.make_rig(tmp_path, 2)
+    (first,) = rig.chain(1)
+    plan = plan_on(rig, 1, first, rig.mains[1])
+    remote = rig.remote({RELEASE_REF: first}, plan)
+    with pytest.raises(ReleaseConflict):
+        publish_release(plan, rig.git, remote, identity=IDENTITY)
+    assert_nothing_prepared_or_pushed(rig, remote, first)
 
 
 @pytest.mark.parametrize("kind", ["newer", "diverged"])

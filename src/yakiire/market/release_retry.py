@@ -29,14 +29,17 @@ tag made by attempt 1 is not made again by attempt 2 and still counts.
 Two refusals keep a re-plan from damaging the marketplace (PROPOSALS, `ReleaseConflict`, nothing
 pushed, no hash in the message):
 
-- The source commit of the fetched tip must be the plan's source commit or one of its ancestors.
-  Otherwise a plan made from an older commit (a manual re-run of yesterday's workflow) would
-  still be a fast-forward of the release branch while it rewound the marketplace: newer versions
-  would become retirements and tier moves would be reversed with no evidence. The ancestry is a
-  breadth-first walk over `cat-file -p -- <sha>` parent lines through the `GitRun` port, at most
-  `MAX_ANCESTRY_WALK` commits (the port has no `merge-base` or `rev-list` row), so a history that
-  is longer than the bound is refused, not trusted. Without `run` the walk is impossible and a
-  re-plan is refused; the first-attempt path needs no `run`.
+- The source commit of the release a plan follows (the fetched tip of a re-plan, or the plan's own
+  `previous_release_commit` on the first push) must be the plan's source commit or one of its
+  ancestors. Otherwise a plan made from an older commit (a manual re-run of yesterday's workflow)
+  would still be a fast-forward of the release branch while it rewound the marketplace: newer
+  versions would become retirements and tier moves would be reversed with no evidence. The check
+  runs before anything is prepared or pushed, on the first push as much as on a re-plan (a
+  security review found the first push unguarded). The ancestry is a breadth-first walk over
+  `cat-file -p -- <sha>` parent lines through the `GitRun` port, at most `MAX_ANCESTRY_WALK`
+  commits (the port has no `merge-base` or `rev-list` row), so a history that is longer than the
+  bound is refused, not trusted. Without `run` the walk is impossible and any later release is
+  refused; a first release has nothing to rewind and needs no `run`.
 - A plan that has a `previous_release_commit` while the remote holds no release branch (it was
   deleted) is refused: the plan's premise is gone and a first release must be planned again.
 
@@ -166,6 +169,18 @@ def _require_history(run: GitRun | None, tip_source: str, own_source: str) -> No
 # --- one attempt ------------------------------------------------------------------------------
 
 
+def _require_forward(plan: ReleasePlan, ports: _Ports) -> None:
+    """A later release is built from the source of the release it follows, or from a descendant.
+
+    A first release (no previous commit) has nothing to rewind. The previous index is read from
+    the commit the plan itself names, which the plan was built from, so it is local.
+    """
+    if plan.previous_release_commit is None:
+        return
+    previous = read_release_index(ports.git, plan.previous_release_commit)
+    _require_history(ports.run, previous.source_commit, plan.source_commit)
+
+
 def _follow(plan: ReleasePlan, tip: str | None, ports: _Ports) -> ReleasePlan | _AlreadyPublished:
     """Fetch the release tip, then say it is ours already or rebuild the plan on it."""
     if tip is None:
@@ -229,6 +244,7 @@ def publish_release(
     for attempt in range(1, max_attempts + 1):
         tip = remote.remote_head(remote_name, RELEASE_BRANCH_REF)
         if tip == current.previous_release_commit:
+            _require_forward(current, ports)
             pushed = _push_once(current, tip, ports)
             created = _merged(created, pushed.prepared.created_tags)
             if pushed.accepted:
