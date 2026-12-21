@@ -11,7 +11,7 @@ The rules, in the order the gate applies them (GATE_RULE_ORDER); the first that 
  1. the policy forbids the asset, or a revocation matches    deny  revoked
     the tree cannot be hashed                               deny  tree_unhashable
     a symlink or a special file is in the tree              deny  tree_has_links
-    the scan is of another tree                             deny  input_mismatch
+    the scan is of another tree, or ran under another tier  deny  input_mismatch
  2. no scan, or an incomplete scan                          deny  scan_incomplete
     DO_NOT_INSTALL                                          deny  scan_do_not_install
  3. always-on or core, the feed older than the policy
@@ -41,7 +41,10 @@ type error (S12G-6); a view that reports no age is a feed that was configured an
 that is stale (D-6), so the caller passes `revocations=None` when it has no feed configured; the age
 of a feed is judged strictly (more than the limit), and an age that is not a finite number is stale;
 `now` must carry a time zone and is recorded as UTC. The scan argument is a `ScanResult`; no scan at
-all is an incomplete scan.
+all is an incomplete scan. A scan is bound to the candidate twice: by the folder hash of the tree
+and by the tier it ran under (`ScanResult.tier`, which decides which baseline counted). A scan whose
+tier is set and is not the candidate's tier is an `input_mismatch`; a scan with no tier applied no
+baseline at all, which is the strictest scan, so it stays valid at every tier.
 
 A plugin lock entry also names the folder hash of each skill it holds, and `verify` asks the
 revocation view about every one of them (D-5). The gate does the same at install: a candidate may
@@ -209,6 +212,7 @@ class _Facts:
     manifest: TreeManifest | None
     scan_present: bool
     scan_hash: str | None
+    scan_tier: Tier | None
     recommendation: Recommendation | None
     is_complete: bool | None
     risk_class: str | None
@@ -325,6 +329,7 @@ def _gather(
         manifest=manifest,
         scan_present=scan is not None,
         scan_hash=None if scan is None else scan.target.folder_hash,
+        scan_tier=None if scan is None else scan.tier,
         recommendation=None if scan is None else scan.risk.recommendation,
         is_complete=None if scan is None else scan.completeness.is_complete,
         risk_class=None if scan is None else scan.features.risk_class,
@@ -354,6 +359,8 @@ def _tree(f: _Facts) -> _Verdict | None:
         return "deny", "tree_has_links"
     if f.scan_present and f.scan_hash != manifest.folder_hash:
         return "deny", "input_mismatch"
+    if f.scan_tier is not None and f.scan_tier != f.candidate.tier:
+        return "deny", "input_mismatch"  # a baseline of another tier may have hidden findings
     return None
 
 
@@ -482,6 +489,7 @@ def _refused_tier(c: InstallCandidate, policy: Policy, now: datetime) -> GateDec
         manifest=None,
         scan_present=False,
         scan_hash=None,
+        scan_tier=None,
         recommendation=None,
         is_complete=None,
         risk_class=None,
