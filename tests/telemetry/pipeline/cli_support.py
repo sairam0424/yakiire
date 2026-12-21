@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import socket
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, NoReturn
 
@@ -26,10 +27,26 @@ IDENTITY_PATH_PARTS: Final[tuple[str, str]] = ("telemetry", "identity.json")
 
 runner = CliRunner()
 
+# A help or usage text read by a test must not depend on the machine: CI forces colour, and Rich
+# then splits an option such as --format between escape codes. Unset the variables that force it.
+PLAIN_HELP_ENV: Final[dict[str, str | None]] = {
+    "COLUMNS": "200",
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "CI": None,
+    "GITHUB_ACTIONS": None,
+    "FORCE_COLOR": None,
+    "PY_COLORS": None,
+    "TERMINAL_WIDTH": None,
+}
 
-def run(*args: str, env: dict[str, str] | None = None) -> Result:
-    """Invoke `pipeline_app` with `args`; `result.stdout` and `result.stderr` are separate."""
-    return runner.invoke(pipeline_app, list(args), env=env)
+
+def run(*args: str, env: Mapping[str, str | None] | None = None) -> Result:
+    """Invoke `pipeline_app` with `args`; `result.stdout` and `result.stderr` are separate.
+
+    The terminal is plain by default (`PLAIN_HELP_ENV`); `env` is merged over it.
+    """
+    return runner.invoke(pipeline_app, list(args), env={**PLAIN_HELP_ENV, **(env or {})})
 
 
 def identity_path(home: Path) -> Path:

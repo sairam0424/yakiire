@@ -34,6 +34,19 @@ EXIT_USAGE: Final[int] = 2
 
 runner = CliRunner()
 
+# A help or usage text read by a test must not depend on the machine: CI forces colour, and Rich
+# then splits an option such as --out between escape codes. Unset the variables that force it.
+PLAIN_HELP_ENV: Final[dict[str, str | None]] = {
+    "COLUMNS": "200",
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "CI": None,
+    "GITHUB_ACTIONS": None,
+    "FORCE_COLOR": None,
+    "PY_COLORS": None,
+    "TERMINAL_WIDTH": None,
+}
+
 
 @pytest.fixture(autouse=True)
 def _bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -49,7 +62,7 @@ def _home_with_t5(root: Path, name: str = "home") -> Path:
 
 
 def _invoke(*args: str) -> tuple[int, str, str]:
-    result = runner.invoke(dash_app, list(args))
+    result = runner.invoke(dash_app, list(args), env=dict(PLAIN_HELP_ENV))
     return result.exit_code, result.stdout, result.stderr
 
 
