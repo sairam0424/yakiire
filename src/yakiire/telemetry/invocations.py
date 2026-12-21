@@ -1,5 +1,5 @@
-"""The invocation builder, parts 1 and 2 (S05 milestone M2): constants, row types, loader, lanes,
-and the activations of a session with OTel.
+"""The invocation builder, parts 1 to 3 (S05 milestone M2): constants, row types, loader, lanes,
+and the activations of a session, with OTel or without.
 
 This module reads what the M1 pipeline stored (`tel_session`, `tel_event`, `tel_api_request`) and
 holds the types the builder passes between its stages. `find_activations` pairs the OTel
@@ -27,6 +27,15 @@ text. Each `skill_activated` row takes the first still-unpaired hook row of the 
 (nested counts as agent) within `JOIN_TOL_MS` and, unless its name is redacted, of the same name.
 One activation exists per `skill_activated` row; a hook row that no OTel row takes is an attempt
 and is not returned (D-S05-10). Stacked typed commands therefore give one activation.
+
+Without OTel (`has_otel` false, `has_hook` true) the hook rows are all there is. A
+`skill.user_typed` row always counts; a `skill.agent_chosen` row counts only when a
+`skill.loaded` or `skill.load_failed` row of the same `tool_use_id` exists (an unfinished call is
+an attempt). Such an activation has quality `hook_only`, lane `main` and no decision request. Typed
+rows of one command seen by two hook scopes are two rows, so typed activations with a non-empty
+`prompt_id` and equal (`prompt_id`, `skill_key`) collapse to the smallest (instant, source row
+key); a typed row without a `prompt_id` is never merged, because a repeat cannot be told from a
+second command.
 
 PROPOSALS where the spec is silent: an attribute whose JSON value is not a string, a number or a
 boolean (null, list, object, NaN, infinity) is left out of `EventRow.attrs`; a lane has no implicit
@@ -565,17 +574,70 @@ def _activation(
     )
 
 
-def find_activations(session: SessionRows) -> tuple[Activation, ...]:
-    """The activations of a session with OTel, one per usable `skill_activated` row.
+def _hook_activation(row: EventRow, kind: str, name: str) -> Activation:
+    return Activation(
+        skill_key=name,
+        name_redacted=False,
+        kind=kind,
+        lane=MAIN_LANE,
+        prompt_id=row.prompt_id,
+        tool_use_id=row.tool_use_id,
+        t0=row.ts,
+        source_dedupe_key=row.dedupe_key,
+        plugin_name=None,
+        skill_source=None,
+        skill_version=_text_attr(row, "skill_version"),
+        skill_sha256=_text_attr(row, "skill_sha256"),
+        decision_request_key=None,
+        quality="hook_only",
+        paired=False,
+    )
 
-    Pure: no SQL, no write, no change to `session`. A session without OTel gives `()` (its hook-only
-    path is built elsewhere). The result is ordered by `step7_key`, so it does not depend on the
-    order of `session.events`.
+
+def _dedupe_typed(found: Sequence[Activation]) -> list[Activation]:
+    kept = [a for a in found if a.kind != "user" or not a.prompt_id]
+    typed = sorted(
+        (a for a in found if a.kind == "user" and a.prompt_id),
+        key=lambda a: (norm_ts(a.t0), a.source_dedupe_key),
+    )
+    first: dict[tuple[str | None, str], Activation] = {}
+    for a in typed:
+        first.setdefault((a.prompt_id, a.skill_key), a)
+    return [*kept, *first.values()]
+
+
+def _hook_only_activations(events: Sequence[EventRow]) -> list[Activation]:
+    finished = {
+        row.tool_use_id
+        for row in events
+        if row.event_name in (HOOK_LOADED, HOOK_LOAD_FAILED) and row.tool_use_id
+    }
+    found: list[Activation] = []
+    for row in events:
+        kind = _HOOK_KINDS.get(row.event_name)
+        name = row.skill_key or _text_attr(row, "skill")
+        if kind is None or name is None or _instant(row) is None:
+            continue
+        if kind == "agent" and row.tool_use_id not in finished:
+            continue
+        found.append(_hook_activation(row, kind, name))
+    return _dedupe_typed(found)
+
+
+def find_activations(session: SessionRows) -> tuple[Activation, ...]:
+    """The activations of a session: with OTel one per usable `skill_activated` row, else hook-only.
+
+    Pure: no SQL, no write, no change to `session`. A session without OTel but with hook rows
+    takes them as above (typed always, agent-chosen only when finished); one with neither gives
+    `()`. The result is ordered by `step7_key`, so it does not depend on the order of the events.
     """
-    if not session.has_otel:
+    if session.has_otel:
+        results = _skill_results(session.events)
+        request_keys = frozenset(request.request_key for request in session.requests)
+        pairs = _pair_all(_otel_rows(session.events), _hook_rows(session.events))
+        found = [_activation(otel, hook, results, request_keys) for otel, hook in pairs]
+    elif session.has_hook:
+        found = _hook_only_activations(session.events)
+    else:
         return ()
-    results = _skill_results(session.events)
-    request_keys = frozenset(request.request_key for request in session.requests)
-    pairs = _pair_all(_otel_rows(session.events), _hook_rows(session.events))
-    found = [_activation(otel, hook, results, request_keys) for otel, hook in pairs]
     return tuple(sorted(found, key=step7_key))
