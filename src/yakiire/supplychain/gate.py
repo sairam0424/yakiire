@@ -37,9 +37,11 @@ into an allow, and the ledger is asked only for an ask.
 
 Decisions of the owner and the review that shape it: `revocations=None` means "no feed configured"
 and skips rule 3 (OD-W2-15 option A, D3); the argument has no default, so that leaving it out is a
-type error (S12G-6); the age of a feed is judged strictly (more than the limit), and an age that is
-not a finite number is stale; `now` must carry a time zone and is recorded as UTC. The scan
-argument is a `ScanResult`; no scan at all is an incomplete scan.
+type error (S12G-6); a view that reports no age is a feed that was configured and never fetched, and
+that is stale (D-6), so the caller passes `revocations=None` when it has no feed configured; the age
+of a feed is judged strictly (more than the limit), and an age that is not a finite number is stale;
+`now` must carry a time zone and is recorded as UTC. The scan argument is a `ScanResult`; no scan at
+all is an incomplete scan.
 """
 
 import math
@@ -215,9 +217,11 @@ def _manifest_of(tree: Path) -> TreeManifest | None:
 
 
 def _feed_of(policy: Policy, revocations: RevocationView | None) -> _Feed:
-    age = None if revocations is None else revocations.feed_age_hours
-    if age is None:
+    if revocations is None:
         return _Feed("none", None)
+    age = revocations.feed_age_hours
+    if age is None:
+        return _Feed("stale", None)  # configured and never fetched: "None is not fresh" (D-6)
     if not math.isfinite(age):
         return _Feed("stale", None)
     limits = policy.effective_feed_age
@@ -460,7 +464,8 @@ def evaluate_install(
     """The decision for one candidate (S12 5.6, 6.3). See the module text for the rules.
 
     `revocations` has no default: pass the view of the revocation store, or None when no feed is
-    configured. A view or a ledger that cannot be read raises (`StoreError`) and so does a naive
+    configured (a view whose feed age is None is a feed that was never fetched: stale, D-6). A view
+    or a ledger that cannot be read raises (`StoreError`) and so does a naive
     `now` (`ValueError`); a ledger that does not verify makes an ask a deny.
     """
     if now.tzinfo is None or now.utcoffset() is None:
