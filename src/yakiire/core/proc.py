@@ -60,6 +60,15 @@ The rules:
   that write the owner's working tree (switch, mv, add, rm, commit), config, remote, log, merge-base
   and update-ref, and every option that writes a file or starts a program (--output, --exec,
   --receive-pack, --ext-diff, -S, --web, --body-file, --input, --hostname).
+* The arguments of `claude` are vetted against the exact shapes of core.proc_rules, not against
+  ARGUMENT_RULES: `--version`, `plugin list [--json]`, `plugin install|update|uninstall KEY
+  [-s|--scope SCOPE]`, `plugin marketplace add ABS_PATH --scope SCOPE` and `plugin marketplace
+  update NAME`, with plain names and one of three scopes. Anything else (an interactive start,
+  `mcp`, an extra argument, a name that could read as an option) is refused as
+  `claude is refused: argument number N ...`, the program and the index and never the argument.
+  `exec_replace` and `spawn_detached` vet through the same rules, so handing the terminal over to an
+  interactive `claude` is refused too until a row for it exists. The other agent programs keep the
+  generic checks only.
 * The program leads a session of its own. A timeout, or any exception while waiting, kills the whole
   process group, and the output is capped while it is read, not after. While `run` feeds standard
   input on the main thread, a program that closes its input early cannot end the caller with a
@@ -84,8 +93,8 @@ to a local path or a file:// URL fails inside git ("transport 'file' not allowed
 needs a local bare repository starts git in some other way until the owner decides how the pinned
 list may be widened.
 
-The module imports nothing but the standard library and core.proc_env, which imports nothing
-but the standard library either.
+The module imports nothing but the standard library, core.proc_env and core.proc_rules, which
+import nothing but the standard library either.
 """
 
 import contextlib
@@ -103,6 +112,7 @@ from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
 from yakiire.core.proc_env import COSIGN_PROGRAM, cosign_env_violation, is_denied_env_name
+from yakiire.core.proc_rules import CLAUDE_PROGRAM, claude_violation
 
 PROGRAM_NAMES: Final[frozenset[str]] = frozenset(
     {
@@ -441,6 +451,10 @@ def _vet(argv: Sequence[str], env: Mapping[str, str], trusted_dirs: TrustedDirs)
         _vet_python(items)
     elif program in (GIT_PROGRAM, GH_PROGRAM):
         _vet_arguments(program, items)
+    elif program == CLAUDE_PROGRAM:
+        violation = claude_violation(items[1:])
+        if violation is not None:
+            _refuse_argument(program, *violation)
     return _Vetted(program, items, _hardened(program, env))
 
 

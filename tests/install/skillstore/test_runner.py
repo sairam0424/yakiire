@@ -73,9 +73,12 @@ def test_a_plugin_command_runs_as_an_argv_list_and_shell_characters_stay_literal
     log = world.root / "calls.jsonl"
     recording_stub(world, "claude", log)
     hostile = f"x; touch {world.root / 'pwned'} $(id) `id` | cat > {world.root / 'pwned2'}"
-    result = make_runner(world).run(["claude", "plugin", "list", hostile])
+    source = str(world.root / hostile)
+    result = make_runner(world).run(
+        ["claude", "plugin", "marketplace", "add", source, "--scope", "user"]
+    )
     assert result.returncode == 0
-    assert read_calls(log)[0]["argv"] == ["plugin", "list", hostile]
+    assert read_calls(log)[0]["argv"] == ["plugin", "marketplace", "add", source, "--scope", "user"]
     assert not (world.root / "pwned").exists()
     assert not (world.root / "pwned2").exists()
 
