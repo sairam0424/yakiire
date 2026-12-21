@@ -34,6 +34,7 @@ from yakiire.market.checks.readme import ReadmeCheck
 from yakiire.market.checks.retire import RetireCheck
 from yakiire.market.checks.review import ReviewPolicyCheck
 from yakiire.market.checks.scan import ScanCheck
+from yakiire.market.checks.tier_move import TierMoveCheck
 from yakiire.market.checks.version import VersionCheck
 from yakiire.market.ci_model import Check
 
@@ -66,6 +67,7 @@ _REGISTERED: Final[tuple[Check, ...]] = (
     IndexBuildCheck(),
     CodeownersApiCheck(),
     ReviewPolicyCheck(),
+    TierMoveCheck(),
 )
 
 
