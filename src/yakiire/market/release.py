@@ -55,7 +55,7 @@ __all__ = [
     "plan_release",
 ]
 
-_COMMIT: Final = re.compile(r"[0-9a-f]{40}")
+_MK_COMMIT: Final = re.compile(r"[0-9a-f]{40}")
 
 
 class ReleasePlanError(MarketError):
@@ -120,7 +120,7 @@ def _check_inputs(
         return
     if previous_release_commit is None:
         raise ReleasePlanError("a later release needs the previous release commit")
-    if _COMMIT.fullmatch(previous_release_commit) is None:
+    if _MK_COMMIT.fullmatch(previous_release_commit) is None:
         raise ReleasePlanError("the previous release commit is not 40 lowercase hex characters")
     if prev.marketplace != head.marketplace:
         raise ReleasePlanError("the previous index belongs to another marketplace")

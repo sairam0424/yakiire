@@ -108,11 +108,11 @@ _SKILL_KEYS: Final = (
 )
 _EVIDENCE_KEYS: Final = ("plugin", "path", "evidence_sha256")
 
-_BARE_HASH: Final = re.compile(r"[0-9a-f]{64}")
-_PREFIXED_HASH: Final = re.compile(r"sha256:[0-9a-f]{64}")
-_COMMIT: Final = re.compile(r"[0-9a-f]{40}")
-_TIMESTAMP: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-_RELEASE_MESSAGE: Final = re.compile(r"release ([0-9a-f]{40}) index ([0-9a-f]{64})\n?")
+_MK_BARE_HASH: Final = re.compile(r"[0-9a-f]{64}")
+_MK_PREFIXED_HASH: Final = re.compile(r"sha256:[0-9a-f]{64}")
+_MK_COMMIT: Final = re.compile(r"[0-9a-f]{40}")
+_MK_TIMESTAMP: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_MK_RELEASE_MESSAGE: Final = re.compile(r"release ([0-9a-f]{40}) index ([0-9a-f]{64})\n?")
 _HASH_FORM: Final = "sha256: followed by 64 lowercase hex characters"
 
 
@@ -126,23 +126,23 @@ class IndexReadError(MarketError):
 def bare_hash(text: str) -> str:
     """The 64 lowercase hex characters of `text`, with at most one leading `sha256:` removed."""
     digest = text.removeprefix(HASH_PREFIX)
-    if _BARE_HASH.fullmatch(digest) is None:
+    if _MK_BARE_HASH.fullmatch(digest) is None:
         raise IndexReadError("a hash is not 64 lowercase hex characters")
     return digest
 
 
 def release_message(source_commit: str, index_sha256: str) -> str:
     """`release <source_commit> index <index_sha256>`: 40 hex, then the BARE 64 hex digest."""
-    if _COMMIT.fullmatch(source_commit) is None:
+    if _MK_COMMIT.fullmatch(source_commit) is None:
         raise IndexReadError("source_commit is not 40 lowercase hex characters")
-    if _BARE_HASH.fullmatch(index_sha256) is None:
+    if _MK_BARE_HASH.fullmatch(index_sha256) is None:
         raise IndexReadError("index_sha256 is not 64 lowercase hex characters")
     return f"release {source_commit} index {index_sha256}"
 
 
 def parse_release_message(text: str) -> tuple[str, str]:
     """`(source_commit, index_sha256)` of a release message; one line, one optional newline."""
-    found = _RELEASE_MESSAGE.fullmatch(text)
+    found = _MK_RELEASE_MESSAGE.fullmatch(text)
     if found is None:
         raise IndexReadError("the commit message is not a release message")
     return found.group(1), found.group(2)
@@ -184,7 +184,7 @@ class _Fields:
         return value
 
     def timestamp(self, key: str) -> str:
-        value = self.matching(key, _TIMESTAMP, "a UTC time written YYYY-MM-DDTHH:MM:SSZ")
+        value = self.matching(key, _MK_TIMESTAMP, "a UTC time written YYYY-MM-DDTHH:MM:SSZ")
         try:
             datetime.strptime(value, TIMESTAMP_FORMAT)
         except ValueError:
@@ -226,7 +226,7 @@ def _parse_skill(value: object) -> IndexSkill:
         when_to_use=fields.optional_text("when_to_use"),
         lines=fields.integer("lines"),
         has_scripts=fields.flag("has_scripts"),
-        content_hash=fields.matching("content_hash", _PREFIXED_HASH, _HASH_FORM),
+        content_hash=fields.matching("content_hash", _MK_PREFIXED_HASH, _HASH_FORM),
         listing_chars=fields.integer("listing_chars"),
     )
 
@@ -245,7 +245,7 @@ def _parse_plugin(value: object) -> IndexPlugin:
         description=fields.optional_text("description"),
         license=fields.optional_text("license"),
         maintainers=fields.texts("maintainers"),
-        content_hash=fields.matching("content_hash", _PREFIXED_HASH, _HASH_FORM),
+        content_hash=fields.matching("content_hash", _MK_PREFIXED_HASH, _HASH_FORM),
         tag=fields.text("tag"),
         has_scripts=fields.flag("has_scripts"),
         code_components=fields.texts("code_components"),
@@ -261,7 +261,7 @@ def _parse_evidence(value: object) -> EvidenceRef:
     return EvidenceRef(
         plugin=fields.text("plugin"),
         path=fields.text("path"),
-        evidence_sha256=fields.matching("evidence_sha256", _PREFIXED_HASH, _HASH_FORM),
+        evidence_sha256=fields.matching("evidence_sha256", _MK_PREFIXED_HASH, _HASH_FORM),
     )
 
 
@@ -288,7 +288,7 @@ def _parse_document(document: Mapping[str, object]) -> MarketIndex:
         schema=schema,
         marketplace=fields.text("marketplace"),
         generated_at=fields.timestamp("generated_at"),
-        source_commit=fields.matching("source_commit", _COMMIT, "40 lowercase hex characters"),
+        source_commit=fields.matching("source_commit", _MK_COMMIT, "40 lowercase hex characters"),
         tiers=_parse_tiers(fields.raw("tiers")),
         plugins=tuple(_parse_plugin(item) for item in fields.items("plugins")),
         evidence=tuple(_parse_evidence(item) for item in fields.items("evidence")),

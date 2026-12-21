@@ -49,8 +49,8 @@ __all__ = ["StoreError", "monday_of", "record_gate_evaluation", "record_quality_
 
 MONDAY: Final = 0
 
-_TOKEN: Final = re.compile(r"[A-Za-z0-9._+:-]{1,128}")
-_TIME_TEXT: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_MK_TOKEN: Final = re.compile(r"[A-Za-z0-9._+:-]{1,128}")
+_MK_TIME_TEXT: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _OUTCOMES: Final = {"graduation": ("pass", "fail"), "demotion": ("triggered", "clear")}
 
 _SELECT_SCORE: Final = "SELECT score_id FROM mk_quality_scores WHERE plugin = ? AND week_start = ?"
@@ -89,7 +89,7 @@ def monday_of(day: date) -> date:
 
 
 def _token(key: str, value: object) -> str:
-    if not isinstance(value, str) or _TOKEN.fullmatch(value) is None:
+    if not isinstance(value, str) or _MK_TOKEN.fullmatch(value) is None:
         raise StoreError(f"{key} is not a valid name")
     return value
 
@@ -102,7 +102,7 @@ def _digest(key: str, value: str) -> str:
 
 
 def _stamp(key: str, value: str) -> str:
-    if _TIME_TEXT.fullmatch(value) is None:
+    if _MK_TIME_TEXT.fullmatch(value) is None:
         raise StoreError(f"{key} is not a UTC timestamp")
     try:
         datetime.strptime(value, TIMESTAMP_FORMAT)

@@ -86,9 +86,9 @@ PAYLOAD_KEYS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
 
 MAX_INT_VALUE: Final = 2**53 - 1
 
-_VALUE_TOKEN: Final = re.compile(r"[A-Za-z0-9._+:-]{1,128}")
-_CONSUMER_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
-_TIME_TEXT: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_MK_VALUE_TOKEN: Final = re.compile(r"[A-Za-z0-9._+:-]{1,128}")
+_MK_CONSUMER_NAME: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_MK_TIME_TEXT: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 _INSERT_EVENT: Final = (
     "INSERT INTO mk_events (event_id, name, created_at, payload_json) VALUES (?, ?, ?, ?)"
@@ -131,7 +131,7 @@ def _check_value(name: str, key: str, value: object) -> None:
         if abs(value) > MAX_INT_VALUE:
             raise EventError(f"payload key {key} of {name} is an integer out of range")
         return
-    if isinstance(value, str) and _VALUE_TOKEN.fullmatch(value) is not None:
+    if isinstance(value, str) and _MK_VALUE_TOKEN.fullmatch(value) is not None:
         return
     raise EventError(
         f"payload key {key} of {name} must be an integer, None or a token of 1 to 128 "
@@ -153,7 +153,7 @@ def _check_payload(name: str, payload: Mapping[str, str | int | None]) -> None:
 
 
 def _check_time(now: str) -> str:
-    if _TIME_TEXT.fullmatch(now) is None:
+    if _MK_TIME_TEXT.fullmatch(now) is None:
         raise EventError("the time of an event is written YYYY-MM-DDTHH:MM:SSZ")
     try:
         datetime.strptime(now, TIMESTAMP_FORMAT)
@@ -163,7 +163,7 @@ def _check_time(now: str) -> str:
 
 
 def _check_consumer(consumer: str) -> str:
-    if _CONSUMER_NAME.fullmatch(consumer) is None:
+    if _MK_CONSUMER_NAME.fullmatch(consumer) is None:
         raise EventError(
             "a consumer name is a lowercase letter and up to 31 lowercase letters, digits or _"
         )

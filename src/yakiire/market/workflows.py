@@ -83,11 +83,11 @@ PUBLISH_COMMAND: Final = f"{MARKET_COMMAND} release publish"
 CI_ARGUMENTS: Final = '--event "$YAKIIRE_EVENT" --report ci.json'
 RELEASE_CHECK_ARGUMENTS: Final = "--all --event push --claude-validate never --strict-skips"
 
-_GIT_SPEC: Final = re.compile(
+_MK_GIT_SPEC: Final = re.compile(
     r"git\+https://(?P<host>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)"
     r"/(?P<path>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\.git@(?P<commit>[0-9a-f]{40})"
 )
-_BRANCH: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+_MK_BRANCH: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
 _REFUSED_SPEC: Final = (
     "the yakiire spec must be 'git+https://<host>/<path>.git@<40 lowercase hex>' "
     "(a package version is refused until the package name is published and controlled)"
@@ -185,7 +185,7 @@ def parse_yakiire_spec(text: str) -> YakiireSpec:
     """Return the spec for `text`, or raise `ScaffoldError` when it is not a pinned git commit."""
     if not isinstance(text, str):
         raise ScaffoldError(_REFUSED_SPEC)
-    found = _GIT_SPEC.fullmatch(text)
+    found = _MK_GIT_SPEC.fullmatch(text)
     if found is None:
         raise ScaffoldError(_REFUSED_SPEC)
     if ".." in found["host"] or any(part in {".", ".."} for part in found["path"].split("/")):
@@ -244,6 +244,6 @@ def _checked_spec(spec: YakiireSpec) -> YakiireSpec:
 
 
 def _checked_branch(name: str) -> str:
-    if not isinstance(name, str) or _BRANCH.fullmatch(name) is None or ".." in name:
+    if not isinstance(name, str) or _MK_BRANCH.fullmatch(name) is None or ".." in name:
         raise ScaffoldError("the default branch must be a plain branch name")
     return name

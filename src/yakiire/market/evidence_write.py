@@ -63,8 +63,8 @@ MAX_NESTING: Final = 16  # the depth the reader of M2 accepts
 GRADUATIONS_DIR: Final = "graduations"
 STAMP_FORMAT: Final = "%Y-%m-%dT%H:%M:%SZ"
 
-_HASH: Final = re.compile(r"(?:sha256:)?([0-9a-f]{64})")
-_STAMP: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_MK_HASH: Final = re.compile(r"(?:sha256:)?([0-9a-f]{64})")
+_MK_STAMP: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _HASHED_KEYS: Final = ("content_hash", "config_sha256")
 _COMMON_KEYS: Final = frozenset(
     {
@@ -139,7 +139,7 @@ def _check_keys(payload: Mapping[str, Any], kind: str) -> None:
 
 def _prefixed(payload: Mapping[str, Any], key: str) -> str:
     value = payload[key]
-    match = _HASH.fullmatch(value) if isinstance(value, str) else None
+    match = _MK_HASH.fullmatch(value) if isinstance(value, str) else None
     if match is None:
         raise _fail(f"payload {key} must be 64 lowercase hex characters")
     return HASH_PREFIX + match.group(1)
@@ -198,7 +198,7 @@ def render_evidence_file(
 
 
 def _stamp_date(evaluated_at: str) -> str:
-    if _STAMP.fullmatch(evaluated_at) is None:
+    if _MK_STAMP.fullmatch(evaluated_at) is None:
         raise _fail("path needs a UTC stamp like 2026-12-20T00:00:00Z")
     try:
         datetime.strptime(evaluated_at, STAMP_FORMAT)
