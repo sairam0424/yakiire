@@ -356,7 +356,7 @@ def test_built_at_is_the_config_clock_in_millisecond_form_and_ids_are_ulids() ->
 def test_sessions_are_built_in_the_order_given(order: tuple[str, str]) -> None:
     with closing(_rig(t3_records(), _two_records())) as rig:
         built = build_invocations(rig.conn, list(order), CFG)
-    # both sessions give two rows each (alpha and beta); the result keeps the order of the ids
+    # each session gives two rows (alpha and beta, delta and epsilon); the result keeps the id order
     assert [row.session_id for row in built] == [order[0], order[0], order[1], order[1]]
 
 
@@ -601,6 +601,25 @@ def test_rows_past_the_per_user_day_cap_become_other_and_are_keyed_as_other() ->
         again = build_invocations(rig.conn, [MANY_SESSION], CFG)
         assert again == built
         assert _snapshot(rig.conn, MANY_SESSION).keys() == stored.keys()
+        # the TABLE holds the guarded and keyed rows, not only the returned list
+        table_others = rig.conn.execute(
+            "SELECT count(*) FROM tel_invocation WHERE session_id = ? AND skill_key = 'other'",
+            (MANY_SESSION,),
+        ).fetchone()[0]
+        table_distinct_kept = rig.conn.execute(
+            "SELECT count(DISTINCT skill_key) FROM tel_invocation"
+            " WHERE session_id = ? AND skill_key <> 'other'",
+            (MANY_SESSION,),
+        ).fetchone()[0]
+        table_keys = {
+            str(row[0])
+            for row in rig.conn.execute(
+                "SELECT inv_key FROM tel_invocation WHERE session_id = ?", (MANY_SESSION,)
+            )
+        }
+    assert table_others == 2
+    assert table_distinct_kept == SKILLS_PER_USER_DAY
+    assert table_keys == {row.inv_key for row in built}
     kept = {row.skill_key for row in built if row.skill_key != "other"}
     assert kept == {f"s{index:04d}" for index in range(SKILLS_PER_USER_DAY)}  # the earliest 512
     others = [row for row in built if row.skill_key == "other"]
