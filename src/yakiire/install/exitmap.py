@@ -90,12 +90,18 @@ SPEC_CODES: Final = frozenset(
 )
 PROPOSED_CODES: Final = frozenset(EXIT_BY_CODE) - SPEC_CODES
 
+# The first five are the warning codes of the spec. The last two are PROPOSED (not spec text), added
+# by the H2-S03 hardening. W_REGISTRY_VERSION: the Claude plugin registry has an unknown version or
+# is unreadable, so its destructive ops were suppressed (R-12). W_GIT_UNSAFE_REPO: git refused the
+# repository (for example dubious ownership), so the exclude block was skipped (R-11).
 WARNING_CODES: Final = (
     "W_IGNORED_FIELD",
     "W_COMPONENT_NOT_INSTALLED",
     "W_UNSCANNED",
     "W_DEP_RANGE_UNCHECKED",
     "W_MCP_SURFACE",
+    "W_REGISTRY_VERSION",
+    "W_GIT_UNSAFE_REPO",
 )
 
 

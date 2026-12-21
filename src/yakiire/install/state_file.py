@@ -1,7 +1,9 @@
 """`state/installed-skills.json` and the doctor read-models (S03 step 9, OD-S03-12).
 
 `installed-skills.json` is the contract the telemetry hook reads (S05): `{"schema":1,"skills":
-{"<skill_key>":{"version","sha256","agents"}}}`, `sha256` being the SOURCE hash. The two read-models
+{"<skill_key>":{"version","sha256","agents"}}}`, `sha256` being the SOURCE hash. A skill key
+claimed from more than one scope root also gets an additive top-level `scoped` map (`<scope_key>:
+<skill_key>` -> the same three fields, per scope), which the hook ignores. The two read-models
 for doctor (`install-state.json`, `sync-status.json`) are regenerated beside it. The documents are
 pure functions of the committed rows, so any run can rewrite them: that is how a crash between the
 database commit and the file write heals. Every file is written through `safeio.write_private_file`
@@ -81,19 +83,30 @@ class _Claim:
     version: str
     sha256: str
     stamp: tuple[int, str]
+    scope: str
 
 
-def installed_skills_document(
-    rows: Sequence[InstalledRow], native_skills: NativeSkills | None = None
-) -> tuple[dict[str, object], tuple[str, ...]]:
-    """The hook's registry and the notes about skills the agents disagree on.
+def _newest(claims: Sequence[_Claim]) -> _Claim:
+    """The claim with the newest `updated_at`; equal times go to the larger row id."""
+    return max(claims, key=lambda claim: claim.stamp)
 
-    Removed rows add nothing; a link row (the Claude Code install of a bare skill) counts for its
-    agent like any other. A native plugin
-    row adds one entry per skill the provider lists (their release hashes); without a provider it
-    adds none. When rows of one key disagree on the hash the newest `updated_at` wins (ties: the
-    larger row id), `agents` lists the agents that agree with the winner, and a note names the rest.
-    """
+
+def _entry(claims: Sequence[_Claim], winner: _Claim) -> dict[str, object]:
+    agreeing = sorted({claim.agent for claim in claims if claim.sha256 == winner.sha256})
+    return {"agents": agreeing, "sha256": winner.sha256, "version": winner.version}
+
+
+def _collect_claims(
+    rows: Sequence[InstalledRow], native_skills: NativeSkills | None
+) -> dict[str, list[_Claim]]:
+    """Every live claim by skill key, each tagged with the `scope_key` of its scope root."""
+    scopes: dict[Path, str] = {}
+
+    def scope_of(item: InstalledRow) -> str:
+        if item.scope_root not in scopes:
+            scopes[item.scope_root] = scope_key(item.scope_root)
+        return scopes[item.scope_root]
+
     claims: dict[str, list[_Claim]] = {}
     for item in rows:
         if item.status == "removed":
@@ -104,26 +117,83 @@ def installed_skills_document(
                 continue
             for name, sha in native_skills(item).items():
                 key = skill_key(item.plugin, name)
-                claims.setdefault(key, []).append(_Claim(item.agent, item.version, sha, stamp))
+                claim = _Claim(item.agent, item.version, sha, stamp, scope_of(item))
+                claims.setdefault(key, []).append(claim)
         elif item.skill is not None:
             key = skill_key(item.plugin, item.skill)
-            claims.setdefault(key, []).append(
-                _Claim(item.agent, item.version, item.source_sha256, stamp)
-            )
+            claim = _Claim(item.agent, item.version, item.source_sha256, stamp, scope_of(item))
+            claims.setdefault(key, []).append(claim)
+    return claims
+
+
+def _agent_note(key: str, members: Sequence[_Claim], scope: str | None) -> str | None:
+    """The note for agents that disagree on the hash inside one group; None when they agree."""
+    winner = _newest(members)
+    others = sorted({claim.agent for claim in members if claim.sha256 != winner.sha256})
+    if not others:
+        return None
+    where = "" if scope is None else f" in scope {scope}"
+    return (
+        f"{key}: agents disagree on the hash{where}; {', '.join(others)} differ from"
+        f" {winner.agent} (newest updated_at wins)"
+    )
+
+
+def _scope_view(
+    key: str, group: Sequence[_Claim], winner: _Claim
+) -> tuple[dict[str, object], list[str]]:
+    """The `scoped` entries of a key claimed from several scopes, and the notes about them."""
+    by_scope: dict[str, list[_Claim]] = {}
+    for claim in group:
+        by_scope.setdefault(claim.scope, []).append(claim)
+    entries: dict[str, object] = {}
+    notes: list[str] = []
+    for scope in sorted(by_scope):
+        members = by_scope[scope]
+        top = _newest(members)
+        entries[f"{scope}:{key}"] = _entry(members, top)
+        agent_note = _agent_note(key, members, scope)
+        if agent_note is not None:
+            notes.append(agent_note)
+        if top.sha256 != winner.sha256:
+            notes.append(f"{key}: scopes disagree on the hash; {scope} differs from {winner.scope}")
+    return entries, notes
+
+
+def installed_skills_document(
+    rows: Sequence[InstalledRow], native_skills: NativeSkills | None = None
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """The hook's registry and the notes about skills the agents or the scopes disagree on.
+
+    Removed rows add nothing; a link row (the Claude Code install of a bare skill) counts for its
+    agent like any other. A native plugin row adds one entry per skill the provider lists (their
+    release hashes); without a provider it adds none. Claims are grouped by scope root and skill
+    key, but the hook-facing `skills` map stays one entry per skill key: when claims disagree on the
+    hash the newest `updated_at` wins (ties: the larger row id), `agents` lists the agents that
+    agree with the winner, and a note names the rest. A key claimed from more than one scope root
+    also appears in the additive `scoped` map, keyed `<scope_key>:<skill_key>`, with each scope's
+    own winner and agents, and one note per scope whose hash differs from the overall winner's. A
+    document whose keys each come from a single scope has no `scoped` key and is unchanged.
+    """
+    claims = _collect_claims(rows, native_skills)
     skills: dict[str, object] = {}
+    scoped: dict[str, object] = {}
     notes: list[str] = []
     for key in sorted(claims):
         group = claims[key]
-        winner = max(group, key=lambda claim: claim.stamp)
-        agreeing = sorted({c.agent for c in group if c.sha256 == winner.sha256})
-        others = sorted({c.agent for c in group if c.sha256 != winner.sha256})
-        skills[key] = {"agents": agreeing, "sha256": winner.sha256, "version": winner.version}
-        if others:
-            notes.append(
-                f"{key}: agents disagree on the hash; {', '.join(others)} differ from"
-                f" {winner.agent} (newest updated_at wins)"
-            )
-    return {"schema": SCHEMA, "skills": skills}, tuple(notes)
+        winner = _newest(group)
+        skills[key] = _entry(group, winner)
+        if len({claim.scope for claim in group}) < 2:
+            agent_note = _agent_note(key, group, None)
+            notes.extend([] if agent_note is None else [agent_note])
+            continue
+        entries, scope_notes = _scope_view(key, group, winner)
+        scoped.update(entries)
+        notes.extend(scope_notes)
+    document: dict[str, object] = {"schema": SCHEMA, "skills": skills}
+    if scoped:
+        document["scoped"] = scoped
+    return document, tuple(notes)
 
 
 def install_state_document(rows: Sequence[InstalledRow], notes: Sequence[str]) -> dict[str, object]:

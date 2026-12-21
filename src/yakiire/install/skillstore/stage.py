@@ -15,7 +15,8 @@ callback (the seam where a test, and in production nothing, changes the source b
 and the copy), copy, then the scan-to-copy guard. The guard hashes the WHOLE stage and compares it
 to the hash the gate scanned BEFORE anything is pruned; `yakiire-evals/` is dropped and the
 overlay written only after that equality holds, so the compared bytes are the scanned bytes.
-The final layout is then verified (regular files and folders only, modes exactly 0755 or 0644).
+The final layout is then verified (regular files and folders only, modes exactly 0755 or 0644),
+by a walk on directory descriptors that opens every folder with O_NOFOLLOW.
 """
 
 import errno
@@ -44,6 +45,12 @@ _DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _READ_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _CREATE_FLAGS: Final = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 _SWAP_ERRNOS: Final = frozenset({errno.ELOOP, errno.ENOTDIR, errno.EMLINK})
+_COPY_REASONS: Final = {
+    errno.ENAMETOOLONG: "name_too_long",
+    errno.ENOSPC: "no_space",
+    errno.EDQUOT: "no_space",
+    errno.EEXIST: "name_collision",
+}
 
 BeforeOpen = Callable[[str], None]
 
@@ -195,27 +202,113 @@ def _make_folders_removable(stage_dir: Path) -> None:
 
 
 def verify_stage_layout(stage_dir: Path) -> None:
-    """Require the stage to hold only regular files and folders, modes exactly 0755 or 0644."""
-    _check_entry(stage_dir, "", directory=True)
-    pending = [(stage_dir, "")]
-    while pending:
-        directory, prefix = pending.pop()
-        with os.scandir(directory) as scanner:
-            entries = sorted(scanner, key=lambda entry: os.fsencode(entry.name))
-        for entry in entries:
-            rel = f"{prefix}{entry.name}"
-            info = entry.stat(follow_symlinks=False)
-            if stat.S_ISDIR(info.st_mode):
-                _check_entry(Path(entry.path), rel, directory=True)
-                pending.append((Path(entry.path), f"{rel}/"))
-            elif stat.S_ISREG(info.st_mode):
-                _check_entry(Path(entry.path), rel, directory=False)
-            else:
-                raise _layout_error(rel, "not_regular_or_directory", info.st_mode)
+    """Require the stage to hold only regular files and folders, modes exactly 0755 or 0644.
+
+    The walk is on directory descriptors: the root is opened once with O_NOFOLLOW, and every member
+    is listed, statted and opened relative to its parent's descriptor, so no path string is
+    resolved twice (a deep stage cannot hit ENAMETOOLONG) and a folder swapped for a link after it
+    was listed is refused, never entered. One descriptor is held per depth (the depth is bounded by
+    `MAX_FOLDER_DEPTH`) and every one is closed. The entries of a folder are checked in sorted
+    order as they are met, then its subfolders are entered in REVERSE sorted order, which is the
+    order of the path walk this replaces. An OSError of the walk is a typed E_SKILL_INVALID
+    (`stage_unreadable`, or `name_too_long` for ENAMETOOLONG) whose `path` is relative to the stage.
+    """
+    root_fd = _open_layout_root(stage_dir)
+    try:
+        _check_mode(_fstat_mode(root_fd, ""), "", directory=True)
+        _walk_layout(root_fd, "")
+    finally:
+        os.close(root_fd)
 
 
-def _check_entry(path: Path, rel: str, *, directory: bool) -> None:
-    mode = os.lstat(path).st_mode
+def _walk_layout(dir_fd: int, prefix: str) -> None:
+    folder = prefix.rstrip("/")
+    try:
+        with os.scandir(dir_fd) as scanner:
+            names = sorted((entry.name for entry in scanner), key=os.fsencode)
+    except OSError as exc:
+        raise _walk_error(folder, exc) from exc
+    subfolders: list[str] = []
+    for name in names:
+        rel = f"{prefix}{name}"
+        info = _stat_member(dir_fd, name, rel)
+        if stat.S_ISDIR(info.st_mode):
+            _check_mode(info.st_mode, rel, directory=True)
+            subfolders.append(name)
+        elif stat.S_ISREG(info.st_mode):
+            _check_mode(info.st_mode, rel, directory=False)
+        else:
+            raise _layout_error(rel, "not_regular_or_directory", info.st_mode)
+    for name in reversed(subfolders):
+        rel = f"{prefix}{name}"
+        depth = rel.count("/") + 1
+        if depth > MAX_FOLDER_DEPTH:
+            raise _too_deep_error(rel, depth)
+        child_fd = _open_layout_folder(dir_fd, name, rel)
+        try:
+            _walk_layout(child_fd, f"{rel}/")
+        finally:
+            os.close(child_fd)
+
+
+def _open_layout_root(stage_dir: Path) -> int:
+    try:
+        return os.open(stage_dir, _DIR_FLAGS)
+    except OSError as exc:
+        if exc.errno in _SWAP_ERRNOS:
+            raise _layout_error("", "not_regular_or_directory", _root_mode(stage_dir)) from exc
+        raise _walk_error("", exc) from exc
+
+
+def _open_layout_folder(dir_fd: int, name: str, rel: str) -> int:
+    """Open the folder `name` of `dir_fd`; a link or a changed mode since the listing is refused."""
+    try:
+        fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno in _SWAP_ERRNOS:
+            raise _layout_error(
+                rel, "not_regular_or_directory", _member_mode(dir_fd, name)
+            ) from exc
+        raise _walk_error(rel, exc) from exc
+    try:
+        _check_mode(_fstat_mode(fd, rel), rel, directory=True)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _stat_member(dir_fd: int, name: str, rel: str) -> os.stat_result:
+    try:
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise _walk_error(rel, exc) from exc
+
+
+def _fstat_mode(fd: int, rel: str) -> int:
+    try:
+        return os.fstat(fd).st_mode
+    except OSError as exc:
+        raise _walk_error(rel, exc) from exc
+
+
+def _member_mode(dir_fd: int, name: str) -> int:
+    """The mode a refused member had, for the refusal text only; 0 when it cannot be read."""
+    try:
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+    except OSError:
+        return 0
+
+
+def _root_mode(stage_dir: Path) -> int:
+    """The mode a refused stage root had, for the refusal text only; 0 when it cannot be read."""
+    try:
+        return os.lstat(stage_dir).st_mode
+    except OSError:
+        return 0
+
+
+def _check_mode(mode: int, rel: str, *, directory: bool) -> None:
     allowed = (DIR_MODE,) if directory else (EXEC_MODE, FILE_MODE)
     kind_ok = stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)
     if not kind_ok:
@@ -229,6 +322,24 @@ def _layout_error(rel: str, reason: str, mode: int) -> InstallError:
         "E_SKILL_INVALID",
         f"the stage entry {rel or '.'} is not a plain 0755/0644 file or folder",
         {"reason": reason, "path": rel, "mode": oct(mode)},
+    )
+
+
+def _walk_error(rel: str, exc: OSError) -> InstallError:
+    """An OSError of the layout walk; the text and details carry the relative path only."""
+    reason = "name_too_long" if exc.errno == errno.ENAMETOOLONG else "stage_unreadable"
+    return install_error(
+        "E_SKILL_INVALID",
+        f"the stage entry {rel or '.'} cannot be read: {exc.strerror or 'unreadable'}",
+        {"reason": reason, "path": rel},
+    )
+
+
+def _too_deep_error(rel: str, depth: int) -> InstallError:
+    return install_error(
+        "E_SKILL_TOO_LARGE",
+        f"{rel} is nested {depth} folders deep; the limit is {MAX_FOLDER_DEPTH}",
+        {"reason": "too_deep", "path": rel, "limit": MAX_FOLDER_DEPTH},
     )
 
 
@@ -329,15 +440,10 @@ def _copy_child_dir(
 ) -> _Tally:
     depth = rel.count("/") + 1
     if depth > MAX_FOLDER_DEPTH:
-        raise install_error(
-            "E_SKILL_TOO_LARGE",
-            f"{rel} is nested {depth} folders deep; the limit is {MAX_FOLDER_DEPTH}",
-            {"reason": "too_deep", "path": rel, "limit": MAX_FOLDER_DEPTH},
-        )
+        raise _too_deep_error(rel, depth)
     child_src = _open_member(name, _DIR_FLAGS, src_fd, rel)
     try:
-        os.mkdir(name, DIR_MODE, dir_fd=dst_fd)
-        child_dst = os.open(name, _DIR_FLAGS, dir_fd=dst_fd)
+        child_dst = _make_child_dir(dst_fd, name, rel)
         try:
             os.fchmod(child_dst, DIR_MODE)
             return _copy_dir(child_src, child_dst, f"{rel}/", tally, before_open, allow_hardlinks)
@@ -376,11 +482,28 @@ def _copy_file(
         os.close(fd)
 
 
+def _make_child_dir(dst_fd: int, name: str, rel: str) -> int:
+    """Create the folder `name` in the stage and open it; an OSError is a typed refusal."""
+    try:
+        os.mkdir(name, DIR_MODE, dir_fd=dst_fd)
+        return os.open(name, _DIR_FLAGS, dir_fd=dst_fd)
+    except OSError as exc:
+        raise _copy_os_error(rel, exc) from exc
+
+
 def _write_copy(dst_fd: int, name: str, fd: int, info: os.stat_result, rel: str) -> None:
+    """Write the bytes of `fd` to a new stage file; an OSError of any step is a typed refusal."""
+    try:
+        _write_bytes(dst_fd, name, fd, info, rel)
+    except OSError as exc:
+        raise _copy_os_error(rel, exc) from exc
+
+
+def _write_bytes(dst_fd: int, name: str, fd: int, info: os.stat_result, rel: str) -> None:
     out = os.open(name, _CREATE_FLAGS, 0o600, dir_fd=dst_fd)
     try:
         copied = 0
-        while chunk := os.read(fd, _CHUNK):
+        while chunk := _read_source(fd, rel):
             copied += len(chunk)
             if copied > info.st_size:
                 raise _changed_error(rel)
@@ -392,6 +515,14 @@ def _write_copy(dst_fd: int, name: str, fd: int, info: os.stat_result, rel: str)
         os.fchmod(out, EXEC_MODE if info.st_mode & 0o111 else FILE_MODE)
     finally:
         os.close(out)
+
+
+def _read_source(fd: int, rel: str) -> bytes:
+    """The next chunk of the source file; a failed read is the source's fault, not the stage's."""
+    try:
+        return os.read(fd, _CHUNK)
+    except OSError as exc:
+        raise _unreadable(rel, exc) from exc
 
 
 def _open_member(name: str, flags: int, dir_fd: int, rel: str) -> int:
@@ -430,6 +561,17 @@ def _changed_error(rel: str) -> InstallError:
         "E_SKILL_INVALID",
         f"{rel} changed while it was being copied",
         {"reason": "changed_during_copy", "paths": [rel]},
+    )
+
+
+def _copy_os_error(rel: str, exc: OSError) -> InstallError:
+    """An OSError while writing the stage; the text and details carry the relative path only."""
+    code = errno.EEXIST if isinstance(exc, FileExistsError) else exc.errno
+    reason = _COPY_REASONS.get(code, "stage_unwritable") if code is not None else "stage_unwritable"
+    return install_error(
+        "E_SKILL_INVALID",
+        f"{rel} cannot be written into the stage: {exc.strerror or 'write failed'}",
+        {"reason": reason, "path": rel},
     )
 
 

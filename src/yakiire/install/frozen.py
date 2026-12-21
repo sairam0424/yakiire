@@ -157,12 +157,16 @@ def _check_lock_json(ops: tuple[PlannedOp, ...], lock: LockSnapshot | None) -> N
 
 
 def _check_skills_lock(ops: tuple[PlannedOp, ...], verifier: LockVerifier) -> None:
+    """Every item with a source hash is asked in plan order. `absent` means the lock records
+    nothing for this key, so the next item is still compared; any other status that is not
+    `match` fails closed at once. Each item is asked under its own key and never under another
+    (a member under `skill:`, never under its plugin's `plugin:` key)."""
     for op in ops:
         if op.source_sha256 is None:
             continue
         status = verifier.check(lock_key(op), op.source_sha256)
         if status == "absent":
-            return
+            continue
         if status != "match":
             raise _mismatch(SKILLS_LOCK, status, item=lock_key(op))
 

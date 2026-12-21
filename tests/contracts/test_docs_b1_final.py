@@ -154,11 +154,22 @@ def test_the_reader_of_imports_finds_every_form_of_a_use_of_the_module(
     assert _names_the_stats_module(ast.parse(text)) is expected
 
 
+# The marketplace modules read the Wilson interval for their gate rows, the demotion rule and the
+# quality score. They are library code that no command calls (the marketplace commands are not
+# registered), so the sentence "no command calls it" still holds. Any other module that names the
+# statistics module, and any of these three that stops doing so, turns the test below red.
+MARKET_STATS_USERS: Final = (
+    "market/demotion.py",
+    "market/gate_rows.py",
+    "market/quality.py",
+)
+
+
 def test_no_module_of_the_package_but_the_statistics_module_uses_it() -> None:
     paths = [path for path in source_files() if relative_source(path) != STATS_SOURCE]
     assert len(paths) > 100
     users = [relative_source(path) for path in paths if _names_the_stats_module(parse_source(path))]
-    assert users == []
+    assert sorted(users) == sorted(MARKET_STATS_USERS)
 
 
 # --- the CHANGELOG: the statistics helpers -----------------------------------------------------
@@ -401,9 +412,10 @@ def test_the_changelog_no_longer_lists_the_statistics_helpers_as_not_built() -> 
     claim = in_bullet(
         CHANGELOG,
         "Listed in [SECURITY.md]",
-        "What is not built yet (an install gate, storing scan results, a baseline, an adapter "
-        "for SkillSpector, a command that reports a confidence interval) is listed in the "
-        'README under "Limits you should know".',
+        "What is not built yet (an install gate, a command that records or withdraws the "
+        "approval of a baseline, a check that the state folder you name is the default folder, a "
+        "command that reports a confidence interval) is listed in the README under "
+        '"Limits you should know".',
         "the list of what is not built yet, in the paragraph of known limits",
     )
     assert check((claim,)) == []

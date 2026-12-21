@@ -44,10 +44,9 @@ EIGHT_FORMS: Final = (
     "a double-quoted value of `allowed-tools`",
 )
 DEFERRED: Final = (
-    "baseline",
-    "SkillSpector",
-    "security events",
-    "scan --record",
+    "install gate",
+    "records or withdraws the approval of a baseline",
+    "is the default folder",
     "confidence interval",
 )
 CLAIMS: Final = (
@@ -62,7 +61,47 @@ CLAIMS: Final = (
     Claim(README, f"(`{PARTIAL_NOTE}` on standard error)", "the stderr line of exit 3"),
     Claim(README, INTERNAL_ERROR, "the line of an unexpected exception"),
     Claim(README, "yakiire-lint.toml", "the file that sets the lint defaults"),
-    Claim(README, "no `--output`, `--record`, `--baseline` or `--tier`", "scan writes nothing"),
+    Claim(
+        README,
+        "To keep a report without any of them, redirect standard output",
+        "a scan report is kept by redirecting standard output",
+    ),
+    Claim(
+        README,
+        "`lint check`, `scan skill` and `scan plugin` write a report file if you pass `--output`",
+        "the opening paragraph names the commands that can write a report",
+    ),
+    Claim(
+        README,
+        "counts only when the ledger of the state folder holds a verified approval for exactly "
+        "that file, that tier and the running ruleset",
+        "a baseline counts only with a verified approval",
+    ),
+    Claim(
+        README,
+        "not that it is the default folder",
+        "the home check proves ownership and privacy, not the default folder",
+    ),
+    Claim(
+        README,
+        "SkillSpector may send hashes of what it reads to the OSV service",
+        "the optional scanner may send hashes to OSV",
+    ),
+    Claim(
+        README,
+        "the `scan` commands write only what `--output` and `--record` name",
+        "scan writes only what it is asked to write",
+    ),
+    Claim(
+        README,
+        "that gives other users any permission",
+        "a state folder with any permission for group or others is refused",
+    ),
+    Claim(
+        README,
+        "a baseline file that cannot be read or is not valid, `--home` on its own",
+        "the exit table names an invalid baseline file and a --home that nothing uses",
+    ),
     Claim(README, "SCAN-AST-003", "a link the scan does not follow"),
     Claim(README, "different rules, on purpose", "lint and scan list a plugin's skills apart"),
     Claim(README, "matched in any letter case", "scan folds the case of the skills folder"),

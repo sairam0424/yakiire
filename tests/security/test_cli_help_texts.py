@@ -28,6 +28,16 @@ EXIT_OF_FOLDERS: Final = (
     "reaches it; 3 when none does but some scan was incomplete; 2 for a usage error, a path that "
     "cannot be scanned or an internal error (2 wins over 1, and 1 over 3)."
 )
+FOLDER_NOTE: Final = (
+    "That holds unless you pass an option that does more: --skillspector starts the optional "
+    "scanner SkillSpector, which may send hashes to OSV, and --output and --record write."
+)
+EXIT_OF_SKILL_MORE: Final = (
+    "The status is also 3 when a baseline is stale or has no verified approval, or when a "
+    "requested SkillSpector run failed; it is also 2 when an option is refused: --home or "
+    "--baseline without what it needs, --skillspector while it is off in the home config, an "
+    "unsafe home, a baseline that cannot be read, or an --output that cannot be written."
+)
 ORDER_OF_REPORTS: Final = (
     "One report for each distinct folder, in the order given: text, or with --json one line of "
     "JSON each."
@@ -38,8 +48,10 @@ DESCRIPTIONS: Final = {
             "Scan skill folders for hidden text, injected instructions, remote execution and "
             "credential reads.",
             STATIC,
+            FOLDER_NOTE,
             ORDER_OF_REPORTS,
             EXIT_OF_FOLDERS,
+            EXIT_OF_SKILL_MORE,
         ]
     ),
     "plugin": " ".join(
@@ -47,10 +59,12 @@ DESCRIPTIONS: Final = {
             "Scan plugin folders: the whole tree as a plugin, and each skills/NAME folder as a "
             "skill.",
             STATIC,
+            FOLDER_NOTE,
             "The recommendation is the worst of the tree and its skills, and the scan is "
             "complete only when all of them are.",
             ORDER_OF_REPORTS,
             EXIT_OF_FOLDERS,
+            EXIT_OF_SKILL_MORE,
         ]
     ),
     "text": " ".join(
@@ -85,9 +99,18 @@ FAIL_ON_OPTION: Final = (
     r"--fail-on \S+ The lowest recommendation that makes the exit status 1: caution, or "
     r"do-not-install\. \[default: do-not-install\]"
 )
+SKILL_OPTION_ROWS: Final = [
+    r"--output \S+ Write the report to this file instead of standard output\.",
+    r"--record \S+ Store this run in the yakiire home\.",
+    r"--home \S+ The yakiire home folder that --record, --baseline and --skillspector use\.",
+    r"--baseline \S+ A baseline file; it needs --tier and counts only with a verified approval\.",
+    r"--tier <always-on\|core\|domain\|e",
+    r"scanned: a baseline counts for some\.",
+    r"--skillspector \S+ Also run SkillSpector, if the home config turns it on\.",
+]
 TABLE_ROWS: Final = {
-    "skill": [FOLDERS_ARGUMENT, FAIL_ON_OPTION],
-    "plugin": [FOLDERS_ARGUMENT, FAIL_ON_OPTION],
+    "skill": [FOLDERS_ARGUMENT, FAIL_ON_OPTION, *SKILL_OPTION_ROWS],
+    "plugin": [FOLDERS_ARGUMENT, FAIL_ON_OPTION, *SKILL_OPTION_ROWS],
     "text": [
         r"FILE \S+ A text file; with none, standard input is read\. Options",
         r"--surface \S+ Where the text comes from: instruction \(prose\) or code\. "

@@ -15,7 +15,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from yakiire.install.adapters.base import DirectoryApplier
 from yakiire.install.adapters.skills_dir import SkillsDirAdapter
@@ -40,6 +40,8 @@ AGENT: Final = "claude-code"
 CLAUDE_SCOPES: Final = {"user": "user", "project": "local"}
 LIST_ARGV: Final = ("claude", "plugin", "list", "--json")
 MAX_REGISTRY_BYTES: Final = 1_048_576
+REGISTRY_VERSION: Final = 2
+MAX_VERSION_TEXT: Final = 24
 BUILTIN_MARKETPLACE: Final = "builtin"
 REGISTRY_SCOPES: Final = frozenset({"user", "project", "local", "managed"})
 
@@ -156,23 +158,70 @@ def _registered(key: str, names: tuple[str, str], entry: object) -> RegisteredPl
     return RegisteredPlugin(key, names[0], names[1], scope, install_path, version)
 
 
-def parse_installed_plugins(path: Path) -> tuple[RegisteredPlugin, ...]:
-    """`{"version": 2, "plugins": {"p@mk": [{scope, installPath, version, ...}]}}`."""
-    raw = read_small_regular(path, MAX_REGISTRY_BYTES)
-    document = None if raw is None else _load_json(raw)
-    if not isinstance(document, dict) or document.get("version") != 2:
-        return ()
-    plugins = document.get("plugins")
-    if not isinstance(plugins, dict):
-        return ()
+RegistryStatus = Literal["ok", "absent", "unknown_version", "unreadable"]
+
+
+@dataclass(frozen=True, slots=True)
+class RegistryRead:
+    """What `installed_plugins.json` said, and WHY its list may be empty (R-12).
+
+    `status` is `ok` (version 2, `plugins` is the list), `absent` (no such file: a machine that
+    never installed a plugin), `unknown_version` (a readable object whose `version` is not 2: a
+    newer Claude Code) or `unreadable` (a link, a special file, a huge file, bad JSON, the wrong
+    type). Only `ok` carries plugins. `version` is the registry's version as short printable text
+    (None when the file has no such key or could not be read).
+    """
+
+    plugins: tuple[RegisteredPlugin, ...]
+    status: RegistryStatus
+    version: str | None = None
+
+
+def _version_text(value: object) -> str:
+    if isinstance(value, (dict, list)):
+        return type(value).__name__
+    return scrub_text(json.dumps(value))[:MAX_VERSION_TEXT]
+
+
+def _registered_plugins(plugins: dict[str, object]) -> tuple[RegisteredPlugin, ...]:
     found: list[RegisteredPlugin] = []
     for key, installs in plugins.items():
-        names = _split_key(key) if isinstance(key, str) else None
+        names = _split_key(key)
         if names is None or not isinstance(installs, list):
             continue
         entries = (_registered(key, names, entry) for entry in installs)
         found.extend(entry for entry in entries if entry is not None)
     return tuple(found)
+
+
+def read_installed_plugins(path: Path) -> RegistryRead:
+    """`{"version": 2, "plugins": {"p@mk": [{scope, installPath, version, ...}]}}`, with a status.
+
+    Probe order: `lstat` (a missing file, or a missing parent folder, is `absent`; any other
+    failure is `unreadable`), the guarded read, JSON, the shape of `plugins`, then the version.
+    """
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return RegistryRead((), "absent")
+    except OSError:
+        return RegistryRead((), "unreadable")
+    raw = read_small_regular(path, MAX_REGISTRY_BYTES)
+    document = None if raw is None else _load_json(raw)
+    if not isinstance(document, dict):
+        return RegistryRead((), "unreadable")
+    plugins = document.get("plugins")
+    if not isinstance(plugins, dict):
+        return RegistryRead((), "unreadable")
+    version = None if "version" not in document else _version_text(document["version"])
+    if document.get("version") != REGISTRY_VERSION:
+        return RegistryRead((), "unknown_version", version)
+    return RegistryRead(_registered_plugins(plugins), "ok", version)
+
+
+def parse_installed_plugins(path: Path) -> tuple[RegisteredPlugin, ...]:
+    """The plugins of `read_installed_plugins`; nothing for a registry that is not trusted."""
+    return read_installed_plugins(path).plugins
 
 
 def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
@@ -246,9 +295,13 @@ class ClaudeAdapter(SkillsDirAdapter):
         except InstallError as error:
             return OpResult(op, False, error_code=error.code, notes=(error.message,))
 
-    def list_installed(self, roots: Roots) -> tuple[InstalledItem, ...]:
+    def registry_read(self, roots: Roots) -> RegistryRead:
+        """The Claude plugin registry with its status; `registry_guard` decides what it allows."""
         config = self._config_dir if self._config_dir is not None else roots.home / ".claude"
-        registered = parse_installed_plugins(config / "plugins" / "installed_plugins.json")
+        return read_installed_plugins(config / "plugins" / "installed_plugins.json")
+
+    def list_installed(self, roots: Roots) -> tuple[InstalledItem, ...]:
+        registered = self.registry_read(roots).plugins
         plugins = tuple(
             InstalledItem(
                 AGENT, "plugin", entry.plugin, entry.install_path, "native", None, entry.version

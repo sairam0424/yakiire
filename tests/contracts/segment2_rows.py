@@ -97,7 +97,88 @@ T1: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1,)
+# Tranche T2 (20 December 2026): wave 1 of segment 2 wires `scan skill` and `scan plugin` to the
+# supply-chain library (--output, --record, --home, --baseline, --tier, --skillspector). Three doc
+# tests have no row of their own and pin sentences that the wave makes false: the README sentence
+# that the scan writes nothing and has none of those options, the README bullet that says the
+# SkillSpector field is always null, and the CHANGELOG sentence that lists a baseline, stored scan
+# results and the SkillSpector adapter as not built. The owner answered "Add the three rows
+# (Recommended)" on 20 December 2026. The base is main as the owner merged PR #33.
+T2: Final = Tranche(
+    name="T2",
+    base="9dd252a2c47d998541b2f5afde509ad0ec32fcb0",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/test_docs_b1_final.py": (
+                "OD12: owner-approved 20 December 2026, tranche T2, wave 1: the CHANGELOG "
+                "sentence that lists a baseline, stored scan results and the SkillSpector "
+                "adapter as not built"
+            ),
+            "tests/contracts/test_docs_report_field.py": (
+                "OD12: owner-approved 20 December 2026, tranche T2, wave 1: the README bullet "
+                "that says the external.skillspector field is always null"
+            ),
+            "tests/contracts/test_docs_scoped.py": (
+                "OD12: owner-approved 20 December 2026, tranche T2, wave 1: the README and "
+                "CHANGELOG sentences that say the scan writes nothing and has no --output, "
+                "--record, --baseline or --tier"
+            ),
+        }
+    ),
+)
+
+# Tranche T3 (21 December 2026): wave 7 of segment 2 (the S03 install hardening: the tier cap of a
+# marketplace, the typed stage errors, the registry and installed-state findings). Six existing
+# install source files change behaviour that the findings name, and one existing test pins the
+# list of warning codes that the wave extends. The held answers D-4 (option 1) and
+# NEW-SCANNER-ABSENT (yes) were taken from the recommended options of the plan by the main loop on
+# 21 December 2026, on the owner's instruction to decide; nothing here is the owner's own answer
+# until the owner merges the pull request, and that merge is the approval of these rows. The base
+# is main as the owner merged PR #37.
+T3: Final = Tranche(
+    name="T3",
+    base="41c38dee881699b7715070d57a9947b58d3a37ad",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/exitmap.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: two proposed warning "
+                "codes, W_REGISTRY_VERSION and W_GIT_UNSAFE_REPO (R-11, R-12)"
+            ),
+            "src/yakiire/install/frozen.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: the frozen check "
+                "continues past an absent skills.lock entry instead of returning (R-12)"
+            ),
+            "src/yakiire/install/layer_schema.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: the key "
+                "marketplace.max_tier, accepted in a local layer only (D-4)"
+            ),
+            "src/yakiire/install/layers.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: merge_layers_capped, "
+                "which caps the declared tier of a catalog by the local max_tier (D-4)"
+            ),
+            "src/yakiire/install/skillstore/stage.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: typed "
+                "E_SKILL_INVALID reasons for a long name, a full disk and a name collision, and "
+                "a layout walk on directory descriptors (R-10)"
+            ),
+            "src/yakiire/install/state_file.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: installed claims are "
+                "grouped by scope and name, with an additive scoped map (R-12)"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_errors_exit_map.py": (
+                "OD13: owner-approved 21 December 2026, tranche T3, wave 7: the pinned list of "
+                "warning codes gains W_REGISTRY_VERSION and W_GIT_UNSAFE_REPO (R-11, R-12)"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))

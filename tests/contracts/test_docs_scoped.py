@@ -71,6 +71,7 @@ LINT: Final = "Check a skill folder"
 SCAN: Final = "Scan a skill"
 CHANGELOG_LINT: Final = "- `yakiire lint check PATH...`:"
 CHANGELOG_SCAN: Final = "- `yakiire scan skill`, `yakiire scan plugin`"
+CHANGELOG_SKILLSPECTOR: Final = "- `--skillspector` adds the result"
 CHANGELOG_ERROR: Final = "- An exception that a command did not expect"
 CHANGELOG_REDACT: Final = "- `yakiire.core.redact`:"
 HOSTILE: Final = "What a hostile folder cannot make them do"
@@ -131,9 +132,19 @@ README_CLAIMS: Final = (
         README,
         SCAN,
         "The scan never runs or imports what it reads, and never compiles it either; it uses no "
-        "network and calls no model. It writes nothing: there is no `--output`, `--record`, "
-        "`--baseline` or `--tier`; to keep a report, redirect standard output.",
-        "scan reads and never runs, opens no connection and writes nothing",
+        "network and calls no model.",
+        "scan reads and never runs and opens no connection",
+    ),
+    in_section(
+        README,
+        SCAN,
+        "It writes nothing unless you ask it to: --output FILE writes the report to a private "
+        "file instead of standard output, --record stores the run in the database of the state "
+        "folder, --home DIR names that folder (with --record, --baseline or --skillspector), "
+        "--baseline FILE together with --tier says which accepted findings count (a baseline "
+        "needs --tier), and --skillspector adds the result of the optional scanner "
+        "SkillSpector. To keep a report without any of them, redirect standard output.",
+        "scan writes only when asked, and a report is kept by redirecting standard output",
     ),
     in_section(
         README,
@@ -184,8 +195,8 @@ README_CLAIMS: Final = (
     in_section(
         README,
         KEEPS,
-        "the `scan` commands write nothing at all",
-        "scan writes nothing",
+        "the `scan` commands write only what `--output` and `--record` name",
+        "scan writes only what it is asked to write",
     ),
 )
 
@@ -212,9 +223,19 @@ CHANGELOG_CLAIMS: Final = (
     in_bullet(
         CHANGELOG,
         CHANGELOG_SCAN,
-        "Reads only: it never runs or imports what it reads, uses no network, calls no model and "
-        "writes nothing (there is no `--output`, `--record`, `--baseline` or `--tier`).",
-        "scan reads and never runs, opens no connection and writes nothing",
+        "Reads only: it never runs or imports what it reads, uses no network (unless you pass "
+        "`--skillspector`), calls no model and writes nothing unless you pass `--output` or "
+        "`--record` (with `--skillspector`, SkillSpector also writes its report to a private "
+        "temporary folder that is removed afterwards).",
+        "scan reads and never runs, opens no connection of its own and writes only when asked, "
+        "except for the temporary folder of SkillSpector",
+    ),
+    in_bullet(
+        CHANGELOG,
+        CHANGELOG_SKILLSPECTOR,
+        "SkillSpector writes its report to a private temporary folder, which is removed "
+        "afterwards.",
+        "the option that starts SkillSpector says where its report is written",
     ),
     in_bullet(
         CHANGELOG,
@@ -278,8 +299,10 @@ SECURITY_CLAIMS: Final = (
     in_section(
         SECURITY,
         HOSTILE,
-        "`scan` writes nothing. `lint` writes only to the path you give with `--output` and to "
-        "the state folder with `--record`",
+        "`scan` writes nothing unless you pass `--output` or `--record`, and then only what "
+        "they name (with `--skillspector`, SkillSpector also writes its report to a private "
+        "temporary folder that is removed afterwards). `lint` writes only to the path you give "
+        "with `--output` and to the state folder with `--record`",
         "what is written",
     ),
     in_section(

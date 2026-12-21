@@ -19,6 +19,7 @@ unlink, rmtree, chmod and utime; each reports the attempted write to the injecte
 There is no write-failure code in the spec, so a failed write is `E_PATH_ESCAPE` with a `reason`.
 """
 
+import contextlib
 import errno
 import os
 import shutil
@@ -42,6 +43,7 @@ SHARED_DIR_MODE: Final = 0o755
 PRIVATE_FILE_MODE: Final = 0o600
 _NOT_A_FOLDER: Final = frozenset({errno.ELOOP, errno.ENOTDIR})
 _DENIED: Final = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+_NO_ROOM: Final = frozenset({errno.ENOSPC, errno.EDQUOT})
 
 Parts = tuple[str, ...]
 
@@ -157,10 +159,21 @@ class FsJail:
                 write_all(leaf, data)
                 os.fchmod(leaf, mode)
                 os.fsync(leaf)
+            except OSError as exc:
+                if exc.errno not in _NO_ROOM:
+                    raise
+                self._discard(fd, parts[-1])
+                raise self._os_error(exc, "/".join(parts)) from exc
             finally:
                 os.close(leaf)
         finally:
             os.close(fd)
+
+    @staticmethod
+    def _discard(parent_fd: int, name: str) -> None:
+        """Remove the half-written file this call created (O_EXCL made it ours)."""
+        with contextlib.suppress(OSError):
+            os.unlink(name, dir_fd=parent_fd)
 
     def open_private_file(self, rel: str) -> int:
         """Open (create at 0600) a plain file of ours; a link, FIFO or foreign file is refused."""
