@@ -6,10 +6,15 @@ nothing here reads a file, the clock or the environment, starts a process or rea
 
 - The spec is the package the workflows install and run (`uvx --from "$YAKIIRE_SPEC" ...`), pinned
   in the workflow file and platform-owned, never taken from the pull request tree (OD-W2-28 A).
-  `parse_yakiire_spec` accepts only `git+https://<host>/<path>.git@<40 lowercase hex>` and
-  `yakiire==X.Y.Z` and refuses everything else with `ScaffoldError`: a branch, a range, `@latest`,
-  an empty or padded text, another scheme, a short commit. A hand-built `YakiireSpec` is checked
-  again at render time, so no text outside the two shapes ever reaches a YAML file or a shell.
+  `parse_yakiire_spec` accepts only `git+https://<host>/<path>.git@<40 lowercase hex>` and refuses
+  everything else with `ScaffoldError`: a branch, a range, `@latest`, an empty or padded text,
+  another scheme, a short commit, and the version form `yakiire==X.Y.Z`. The version form is
+  refused on purpose (a security review of the first version): it resolves the NAME `yakiire` on
+  the package index, the name is not published, and whoever registered it would run code in a
+  workflow that holds the push credential. A later change may accept it once the owner has
+  published the name and says so, together with an explicit trusted index. A hand-built
+  `YakiireSpec` is checked again at render time, so no text outside the one shape ever reaches a
+  YAML file or a shell.
 - The CI workflow runs on `pull_request` and `merge_group` for the default branch with
   `contents: read` and `pull-requests: read`, one job named `ci`, a full-history checkout that
   keeps no credentials, and `... market ci --event "$YAKIIRE_EVENT" --report ci.json`. The event
@@ -82,11 +87,10 @@ _GIT_SPEC: Final = re.compile(
     r"git\+https://(?P<host>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)"
     r"/(?P<path>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\.git@(?P<commit>[0-9a-f]{40})"
 )
-_VERSION_SPEC: Final = re.compile(r"yakiire==(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 _BRANCH: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
 _REFUSED_SPEC: Final = (
     "the yakiire spec must be 'git+https://<host>/<path>.git@<40 lowercase hex>' "
-    "or 'yakiire==X.Y.Z'"
+    "(a package version is refused until the package name is published and controlled)"
 )
 
 _CI_TEMPLATE: Final = """\
@@ -171,18 +175,16 @@ class ScaffoldError(MarketError):
 
 @dataclass(frozen=True, slots=True)
 class YakiireSpec:
-    """The checker package of a marketplace repository: a pinned commit or a pinned version."""
+    """The checker package of a marketplace repository: a pinned commit of a git repository."""
 
     text: str
-    kind: Literal["git", "version"]
+    kind: Literal["git"]
 
 
 def parse_yakiire_spec(text: str) -> YakiireSpec:
-    """Return the spec for `text`, or raise `ScaffoldError` when it is not one of the two shapes."""
+    """Return the spec for `text`, or raise `ScaffoldError` when it is not a pinned git commit."""
     if not isinstance(text, str):
         raise ScaffoldError(_REFUSED_SPEC)
-    if _VERSION_SPEC.fullmatch(text):
-        return YakiireSpec(text=text, kind="version")
     found = _GIT_SPEC.fullmatch(text)
     if found is None:
         raise ScaffoldError(_REFUSED_SPEC)

@@ -60,8 +60,10 @@ pytestmark = pytest.mark.usefixtures("no_network")
 SCAFFOLD_EXIT: Final = 2
 COMMIT: Final = "a1b2c3d4e5" * 4
 GIT_SPEC: Final = f"git+https://github.com/acme/yakiire.git@{COMMIT}"
+OTHER_GIT_SPEC: Final = f"git+https://git.example.org/team/sub/yakiire.git@{COMMIT}"
 VERSION_SPEC: Final = "yakiire==1.2.3"
-SPEC_TEXTS: Final = (GIT_SPEC, VERSION_SPEC)
+VERSION_KIND: Final[Any] = "version"
+SPEC_TEXTS: Final = (GIT_SPEC, OTHER_GIT_SPEC)
 REPO_CI_FILE: Final = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 MARKET: Final = 'uvx --no-config --from "$YAKIIRE_SPEC" yakiire market'
 CI_RUN: Final = f'{MARKET} ci --event "$YAKIIRE_EVENT" --report ci.json'
@@ -137,22 +139,22 @@ def problems(text: str) -> list[str]:
 def renderings() -> list[tuple[str, str]]:
     return [
         (f"{kind}-{label}", render(spec_of(text)))
-        for label, text in (("git", GIT_SPEC), ("version", VERSION_SPEC))
+        for label, text in (("git", GIT_SPEC), ("other-host", OTHER_GIT_SPEC))
         for kind, render in (("ci", render_ci_workflow), ("release", render_release_workflow))
     ]
 
 
 RENDERED: Final = renderings()
-CI_TEXT: Final = render_ci_workflow(spec_of(VERSION_SPEC))
-RELEASE_TEXT: Final = render_release_workflow(spec_of(VERSION_SPEC))
+CI_TEXT: Final = render_ci_workflow(spec_of(GIT_SPEC))
+RELEASE_TEXT: Final = render_release_workflow(spec_of(GIT_SPEC))
 
 
 def test_templates_are_clean_and_well_formed() -> None:
     assert [name for name, _ in RENDERED] == [
         "ci-git",
         "release-git",
-        "ci-version",
-        "release-version",
+        "ci-other-host",
+        "release-other-host",
     ]
     for name, text in RENDERED:
         assert problems(text) == [], name
@@ -217,7 +219,7 @@ def test_release_workflow_shape(text: str) -> None:
 
 
 def test_default_branch_is_quoted_and_validated() -> None:
-    spec = spec_of(VERSION_SPEC)
+    spec = spec_of(GIT_SPEC)
     for name in ("trunk", "release/v1", "2026"):
         ci = load(render_ci_workflow(spec, default_branch=name))
         release = load(render_release_workflow(spec, default_branch=name))
@@ -264,16 +266,16 @@ def test_spec_and_token_reach_the_shell_only_as_quoted_env_entries() -> None:
             assert "github.event." not in rendered and PRIVILEGED_TRIGGER not in rendered
 
 
-ACCEPTED: Final[tuple[tuple[str, Literal["git", "version"]], ...]] = (
+ACCEPTED: Final[tuple[tuple[str, Literal["git"]], ...]] = (
     (GIT_SPEC, "git"),
-    (f"git+https://git.example.org/team/sub/yakiire.git@{COMMIT}", "git"),
+    (OTHER_GIT_SPEC, "git"),
     (f"git+https://github.com/acme/yakiire.v2.git@{'0' * 40}", "git"),
-    ("yakiire==1.2.3", "version"),
-    ("yakiire==0.0.0", "version"),
-    ("yakiire==10.20.30", "version"),
 )
+# the version form resolves the NAME on the package index, which is not ours: refused (see below)
+VERSION_FORMS: Final = ("yakiire==1.2.3", "yakiire==0.0.0", "yakiire==10.20.30")
 REPO: Final = "git+https://github.com/acme/yakiire.git"
 REFUSED: Final = (
+    *VERSION_FORMS,
     "",
     " ",
     "\n",
@@ -329,7 +331,7 @@ REFUSED: Final = (
 
 
 @pytest.mark.parametrize(("text", "kind"), ACCEPTED, ids=[text[:50] for text, _ in ACCEPTED])
-def test_spec_accepted(text: str, kind: Literal["git", "version"]) -> None:
+def test_spec_accepted(text: str, kind: Literal["git"]) -> None:
     assert parse_yakiire_spec(text) == YakiireSpec(text=text, kind=kind)
 
 
@@ -343,6 +345,17 @@ def test_spec_refused_without_echo(text: str) -> None:
     assert COMMIT[:12] not in message and "hunter2" not in message and "echo x" not in message
 
 
+@pytest.mark.parametrize("text", VERSION_FORMS)
+def test_the_version_form_is_refused_with_a_message_that_names_the_git_form(text: str) -> None:
+    with pytest.raises(ScaffoldError) as caught:
+        parse_yakiire_spec(text)
+    assert "git+https://" in str(caught.value)
+    assert text not in str(caught.value)
+    for render in (render_ci_workflow, render_release_workflow):
+        with pytest.raises(ScaffoldError):
+            render(YakiireSpec(text=text, kind=VERSION_KIND))
+
+
 def test_spec_that_is_not_text_is_refused() -> None:
     for value in (None, 123, b"yakiire==1.2.3", ["yakiire==1.2.3"]):
         with pytest.raises(ScaffoldError):
@@ -350,15 +363,15 @@ def test_spec_that_is_not_text_is_refused() -> None:
 
 
 def test_spec_is_frozen_and_a_hand_built_one_is_checked_again_when_rendered() -> None:
-    spec = spec_of(VERSION_SPEC)
+    spec = spec_of(GIT_SPEC)
     with pytest.raises(FrozenInstanceError):
         cast(Any, spec).text = "yakiire==9.9.9"
     hand_built: tuple[Any, ...] = (
-        YakiireSpec(text="yakiire==1.2.3; echo x", kind="version"),
+        YakiireSpec(text="yakiire==1.2.3; echo x", kind=VERSION_KIND),
         YakiireSpec(text=f"{REPO}@main", kind="git"),
         YakiireSpec(text=VERSION_SPEC, kind="git"),
-        YakiireSpec(text=GIT_SPEC, kind="version"),
-        YakiireSpec(text='yakiire==1.2.3"\n  x: y', kind="version"),
+        YakiireSpec(text=GIT_SPEC, kind=VERSION_KIND),
+        YakiireSpec(text='yakiire==1.2.3"\n  x: y', kind=VERSION_KIND),
         VERSION_SPEC,
         None,
     )

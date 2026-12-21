@@ -73,7 +73,9 @@ no_network = fixtures.no_network
 pytestmark = pytest.mark.usefixtures("no_network")
 
 SCAFFOLD_EXIT: Final = 2
-SPEC_TEXT: Final = "yakiire==1.2.3"
+SPEC_TEXT: Final = "git+https://example.com/acme/yakiire.git@" + "b" * 40
+VERSION_FORM: Final = "yakiire==1.2.3"
+VERSION_KIND: Final[Any] = "version"
 GIT_SPEC_TEXT: Final = "git+https://example.com/acme/yakiire.git@" + "a" * 40
 CI_FILE: Final = ".github/workflows/yakiire-ci.yml"
 RELEASE_FILE: Final = ".github/workflows/yakiire-release.yml"
@@ -337,15 +339,16 @@ def test_hostile_or_unusable_options_are_refused_without_an_echo_and_write_nothi
 @pytest.mark.parametrize(
     "spec",
     [
-        YakiireSpec(text="yakiire", kind="version"),
-        YakiireSpec(text="yakiire>=1.0.0", kind="version"),
-        YakiireSpec(text="yakiire==1.2", kind="version"),
-        YakiireSpec(text="latest", kind="version"),
-        YakiireSpec(text="", kind="version"),
+        YakiireSpec(text="yakiire", kind=VERSION_KIND),
+        YakiireSpec(text="yakiire>=1.0.0", kind=VERSION_KIND),
+        YakiireSpec(text="yakiire==1.2", kind=VERSION_KIND),
+        YakiireSpec(text="latest", kind=VERSION_KIND),
+        YakiireSpec(text="", kind=VERSION_KIND),
         YakiireSpec(text="git+https://example.com/a/b.git@main", kind="git"),
         YakiireSpec(text="git+https://example.com/a/b.git@abc1234", kind="git"),
         YakiireSpec(text="git+https://example.com/a/b.git", kind="git"),
-        YakiireSpec(text=SPEC_TEXT, kind="git"),
+        YakiireSpec(text=VERSION_FORM, kind="git"),
+        YakiireSpec(text=VERSION_FORM, kind=VERSION_KIND),
         cast(YakiireSpec, None),
         cast(YakiireSpec, SPEC_TEXT),
     ],
