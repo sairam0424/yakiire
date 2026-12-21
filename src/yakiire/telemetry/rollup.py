@@ -1,9 +1,11 @@
-"""The rollup of the S05 telemetry pipeline (M2): identity, install drain, measure refresh.
+"""The rollup of the S05 telemetry pipeline (M2): alias merge, version sync, measure refresh.
 
-This module holds the third reader of the install identity file
-(decision D16), the install drain (`drain_installs`), the alias merge (`merge_aliases`) and the
-skill version sync (`sync_skill_versions`) and the measure refresh (`refresh_measures`), and the
-`rollup` entry point that runs them in order.
+This module holds the alias merge (`merge_aliases`), the skill version sync
+(`sync_skill_versions`), the measure refresh (`refresh_measures`) and the `rollup` entry point
+that runs them in order with the install drain. The third reader of the install identity file
+(decision D16, `read_install_identity`) and the install drain (`drain_installs`) live in
+`inv_write.py`, the pre-decided relief valve of the frozen contract that keeps this file inside
+its line budget; their names stay importable from here.
 
 The commands of this wave stay UNREGISTERED: nothing in `yakiire.cli` or `yakiire.telemetry.hook`
 imports this module, and no console command calls it yet (the wiring is a later docs-queue wave and
@@ -25,33 +27,6 @@ lists the same):
 * The alias merge rewrites the user key of SEALED invocation rows (that one column only).
 * The quality of an invocation is folded in a fixed order (hook only, OTel only, degraded, full).
 * The rollup event `telemetry.rollup.completed` is also emitted with status `failed`.
-
-The identity file. `hook.py` and `cli.py` each keep a private reader of
-`<telemetry dir>/identity.json` and may not be edited in this wave, so this module carries a third
-one. It differs from the hook reader on one point on purpose: it never follows a symbolic link (the
-hook follows one so that a dotfile manager can link the file into place; the rollup is a reader of
-the owner's own store and takes no such guess). Standard library and M1 types only.
-
-The install drain (spec T8). `drain_installs` moves the install events that `yakiire.install`
-wrote into `ins_event` (the registry of the install layer) into `tel_install_event`, the table the
-adoption measures read. It does nothing, and touches nothing, unless this install has an enabled
-identity and a pseudonym key. Otherwise it runs ONE `inv_write.transaction` over the rows whose
-`delivered_at` is NULL, in the time order of the events (a time is compared as a time, not as text,
-and a tie is broken by the id of the `ins_event` row, which is a content key of the row):
-
-* `item_installed` and `item_removed` rows that name a skill become one `InstallEvent` each,
-  written by `store_feeds.insert_install_event` with the pseudonym of the user, never the raw
-  reference (`ins_event` itself holds no user). The action is `remove` for `item_removed`, else
-  `update` when an install or an update of the same (user key, agent, skill key) is already stored
-  (rows written earlier in the same run count; so does a reinstall after a remove, the spec rule
-  read literally), else `install`. A missing agent is stored as `unknown`.
-* every other row (`item_drifted`, `sync_completed`, `mcp_call`, a row of a whole plugin with no
-  skill) creates nothing and is only marked delivered.
-* every handled row gets `delivered_at` (the given time, in the millisecond form) in the same
-  transaction, after its insert; a duplicate event key counts as delivered, a failure rolls the
-  whole run back, and a rerun finds nothing to do.
-* a row whose time does not parse stays undelivered and is counted in `skipped_invalid`; it is
-  tried again by every later run and nothing in an error message or a result carries its value.
 
 The alias merge (decision D14). The store records that two pseudonyms are one person as a row of
 `tel_user_alias` (alias key to user key). Rows written before the alias was known still carry the
@@ -124,29 +99,50 @@ defaults; reading `pseudonym.key` and `identity.json` is the job of the command 
    and `telemetry.rollup.completed` goes to the sink with exactly `run_id`, `from_ts`, `to_ts`,
    `sessions_built` and `status`.
 
-A failure at any step marks the row `failed` with the CLASS NAME of the exception as `error` (a
-message could carry a record value) and the sessions built so far (each session is its own
-transaction, so that work stays), emits the event with status `failed`, and raises the original
-exception again. If the failed mark itself cannot be written (a database error) the row stays
-`running` and the original exception is still the one raised. Every step is idempotent, so the
-next run redoes the work. Two runs over the same data differ only in `built_at` and the run table.
+A failure at any step, an interrupt (`KeyboardInterrupt`, `SystemExit`) included, marks the row
+`failed` with the CLASS NAME of the exception as `error` (a message could carry a record value)
+and the sessions built so far (each session is its own transaction, so that work stays), emits
+the event with status `failed`, and raises the original exception again. An error of the sink on
+that path is dropped so that the original exception is the one raised; the event is sent after
+the row is marked, so its status and the row always agree. If the failed mark itself cannot be
+written (a database error) the row stays `running` and the original exception is still the one
+raised. On the success path the event is sent after the row became `ok`: an error of the sink
+then raises out of `rollup` with the row `ok` and all work stored (nothing is lost, and the
+next run finds nothing left to redo). Every step is idempotent, so the next run redoes the
+work. Two runs over the same data differ only in `built_at` and the run table.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
 import sqlite3
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Final
 
 from yakiire.core.clock import format_utc_ms, parse_utc
 from yakiire.core.events import NULL_SINK, EventSink
 from yakiire.core.ids import new_ulid
-from yakiire.telemetry import fileio, store_feeds
-from yakiire.telemetry.inv_write import build_invocations, transaction
+from yakiire.telemetry import store_feeds
+from yakiire.telemetry.inv_write import (
+    MAX_IDENTITY_BYTES as MAX_IDENTITY_BYTES,
+)
+from yakiire.telemetry.inv_write import (
+    DrainInstalls as DrainInstalls,
+)
+from yakiire.telemetry.inv_write import (
+    InstallIdentity as InstallIdentity,
+)
+from yakiire.telemetry.inv_write import (
+    build_invocations,
+    transaction,
+)
+from yakiire.telemetry.inv_write import (
+    drain_installs as drain_installs,
+)
+from yakiire.telemetry.inv_write import (
+    read_install_identity as read_install_identity,
+)
 from yakiire.telemetry.invocations import DeriveConfig, dirty_sessions, norm_ts
 from yakiire.telemetry.measures import (
     ANY,
@@ -156,178 +152,7 @@ from yakiire.telemetry.measures import (
     rebuild_daily,
     store_measures,
 )
-from yakiire.telemetry.pipeline_types import (
-    InstallAction,
-    InstallEvent,
-    SkillVersion,
-    TelemetryError,
-)
-from yakiire.telemetry.pseudonym import pseudonymize
-
-IDENTITY_FILE_NAME: Final[str] = "identity.json"
-#: The same cap as the hook emitter and the CLI: a real identity file is a few hundred bytes.
-MAX_IDENTITY_BYTES: Final[int] = 64 * 1024
-#: The agent stored for an `ins_event` row that names none (`tel_install_event.agent` is NOT NULL).
-UNKNOWN_AGENT: Final[str] = "unknown"
-
-_INSTALLED_KIND: Final[str] = "item_installed"
-_REMOVED_KIND: Final[str] = "item_removed"
-_UNDELIVERED_SQL: Final[str] = (
-    "SELECT id, ts, kind, agent, skill, version, source_sha256 FROM ins_event"
-    " WHERE delivered_at IS NULL"
-)
-_ALREADY_INSTALLED_SQL: Final[str] = (
-    "SELECT 1 FROM tel_install_event WHERE user_key = ? AND agent = ? AND skill_key = ?"
-    " AND action IN ('install', 'update') LIMIT 1"
-)
-_MARK_DELIVERED_SQL: Final[str] = (
-    "UPDATE ins_event SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL"
-)
-
-
-@dataclass(frozen=True, slots=True)
-class InstallIdentity:
-    """Who this install is: the random user reference and the optional team.
-
-    `user_ref` stays out of `repr` so that a log line or a failed assertion never carries it.
-    """
-
-    user_ref: str = field(repr=False)
-    team: str | None = None
-
-
-def read_install_identity(telemetry_dir: Path) -> InstallIdentity | None:
-    """The identity of this install, or None when there is nothing to act on.
-
-    Reads `identity.json` in `telemetry_dir` through one non-blocking descriptor opened without
-    following a link, accepts a regular file of at most 64 KiB holding a JSON object, and returns
-    an identity only when `enabled` is the JSON value true and `user_ref` is a non-empty string.
-    `team` is kept when it is a non-empty string and is None otherwise (a PROPOSAL: the spec only
-    says the team is optional). Every other case (a missing file or folder, a link, a folder, a
-    pipe, a file that is too big or cannot be read, bad JSON, JSON that is not an object, `enabled`
-    false, missing or not the value true, an empty or missing user reference) is None. Nothing is
-    raised for those cases and no text of the file is echoed.
-    """
-    path = telemetry_dir / IDENTITY_FILE_NAME
-    try:
-        with fileio.open_regular_file(path, MAX_IDENTITY_BYTES) as handle:
-            body = handle.read(MAX_IDENTITY_BYTES + 1)
-        if len(body) > MAX_IDENTITY_BYTES:
-            return None
-        loaded = json.loads(body)
-    except (OSError, ValueError, RecursionError):  # RecursionError: nested far too deep to parse
-        return None
-    if not isinstance(loaded, dict) or loaded.get("enabled") is not True:
-        return None
-    user_ref = loaded.get("user_ref")
-    if not isinstance(user_ref, str) or not user_ref:
-        return None
-    team = loaded.get("team")
-    return InstallIdentity(user_ref=user_ref, team=team if isinstance(team, str) and team else None)
-
-
-@dataclass(frozen=True, slots=True)
-class DrainInstalls:
-    """What one `drain_installs` run did.
-
-    `handled` rows were marked delivered, `created` of them became a new `tel_install_event` row,
-    and `skipped_invalid` rows were left undelivered because their time does not parse.
-    """
-
-    handled: int
-    created: int
-    skipped_invalid: int
-
-
-@dataclass(frozen=True, slots=True)
-class _PendingEvent:
-    """One undelivered `ins_event` row with its time already in the millisecond form."""
-
-    event_id: str
-    ts: str
-    kind: str
-    agent: str | None
-    skill: str | None
-    version: str | None
-    sha256: str | None
-
-
-def _pending_events(conn: sqlite3.Connection) -> tuple[list[_PendingEvent], int]:
-    """The undelivered rows in time order, and how many were left out for a time that is bad."""
-    pending: list[_PendingEvent] = []
-    skipped_invalid = 0
-    for row in conn.execute(_UNDELIVERED_SQL).fetchall():
-        try:
-            ts = norm_ts(str(row[1]))
-        except ValueError:
-            skipped_invalid += 1
-            continue
-        pending.append(_PendingEvent(str(row[0]), ts, str(row[2]), row[3], row[4], row[5], row[6]))
-    pending.sort(key=lambda event: (event.ts, event.event_id))
-    return pending, skipped_invalid
-
-
-def _action_for(
-    conn: sqlite3.Connection, event: _PendingEvent, agent: str, skill: str, user_key: str
-) -> InstallAction:
-    """`remove`, else `update` when an install or update is stored for this triple, else `install`.
-
-    Reads the table at the time of the call, so a row written earlier in the same run counts.
-    """
-    if event.kind == _REMOVED_KIND:
-        return "remove"
-    known = conn.execute(_ALREADY_INSTALLED_SQL, (user_key, agent, skill)).fetchone()
-    return "update" if known is not None else "install"
-
-
-def _record_install(
-    conn: sqlite3.Connection, event: _PendingEvent, identity: InstallIdentity, user_key: str
-) -> bool:
-    """Write the install event of a row that names a skill; True when a new row was written."""
-    if event.skill is None or event.kind not in (_INSTALLED_KIND, _REMOVED_KIND):
-        return False
-    agent = UNKNOWN_AGENT if event.agent is None else event.agent
-    install = InstallEvent(
-        event_key=event.event_id,
-        ts=event.ts,
-        user_ref=identity.user_ref,
-        team_key=identity.team,
-        agent=agent,
-        skill_key=event.skill,
-        action=_action_for(conn, event, agent, event.skill, user_key),
-        version=event.version,
-        sha256=event.sha256,
-    )
-    return store_feeds.insert_install_event(conn, install, new_ulid(), user_key)
-
-
-def drain_installs(
-    conn: sqlite3.Connection,
-    *,
-    identity: InstallIdentity | None,
-    pseudonym_key: bytes | None,
-    now: str,
-) -> DrainInstalls:
-    """Move the undelivered `ins_event` rows into `tel_install_event` (see the module text).
-
-    Without an identity or a key the result is all zeros and nothing is read or written. A `now`
-    or a key that cannot be used is a `ValueError` before any statement, and so is a connection
-    that already has a transaction. A busy database is `StoreBusy`; any other failure rolls the
-    whole run back (no row is marked delivered) and is raised unchanged.
-    """
-    if identity is None or pseudonym_key is None:
-        return DrainInstalls(handled=0, created=0, skipped_invalid=0)
-    delivered_at = norm_ts(now)
-    user_key = pseudonymize(identity.user_ref, pseudonym_key)
-    with transaction(conn):
-        pending, skipped_invalid = _pending_events(conn)
-        created = 0
-        for event in pending:
-            if _record_install(conn, event, identity, user_key):
-                created += 1
-            conn.execute(_MARK_DELIVERED_SQL, (delivered_at, event.event_id))
-    return DrainInstalls(handled=len(pending), created=created, skipped_invalid=skipped_invalid)
-
+from yakiire.telemetry.pipeline_types import SkillVersion, TelemetryError
 
 #: A chain of aliases longer than this many hops is not followed (decision D14).
 MAX_ALIAS_CHAIN: Final[int] = 64
@@ -689,6 +514,21 @@ def _emit_completed(
     )
 
 
+def _emit_failed(
+    sink: EventSink, *, run_id: str, from_ts: str, to_ts: str, sessions_built: int
+) -> None:
+    """Send the `failed` event; an error of the sink must not replace the one being raised."""
+    with contextlib.suppress(Exception):
+        _emit_completed(
+            sink,
+            run_id=run_id,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            sessions_built=sessions_built,
+            status=_FAILED,
+        )
+
+
 def rollup(
     conn: sqlite3.Connection,
     *,
@@ -706,7 +546,6 @@ def rollup(
     from_ts = _starting_point(conn, since)
     run_id = _start_run(conn, from_ts=from_ts, to_ts=to_ts)
     sessions_built = 0
-    status = _FAILED  # stays so for an error and for an interrupt; set to ok at the very end
     try:
         feeds = _run_feeds(conn, cfg, identity, pseudonym_key)
         touched = set(feeds.alias_days)
@@ -715,27 +554,28 @@ def rollup(
             sessions_built += 1
         refreshed = refresh_measures(conn, touched_days=sorted(touched), now=cfg.now)
         _finish_run(conn, run_id, finished_at=to_ts, sessions_built=sessions_built, status=_OK)
-        status = _OK
-    except Exception as exc:
+    except BaseException as exc:  # an interrupt too: the row must not stay `running`
         _record_failure(
             conn, run_id, finished_at=to_ts, sessions_built=sessions_built, error=type(exc).__name__
         )
-        raise
-    finally:
-        _emit_completed(
-            sink,
-            run_id=run_id,
-            from_ts=from_ts,
-            to_ts=to_ts,
-            sessions_built=sessions_built,
-            status=status,
+        _emit_failed(
+            sink, run_id=run_id, from_ts=from_ts, to_ts=to_ts, sessions_built=sessions_built
         )
+        raise
+    _emit_completed(
+        sink,
+        run_id=run_id,
+        from_ts=from_ts,
+        to_ts=to_ts,
+        sessions_built=sessions_built,
+        status=_OK,
+    )
     return RollupSummary(
         run_id=run_id,
         from_ts=from_ts,
         to_ts=to_ts,
         sessions_built=sessions_built,
-        status=status,
+        status=_OK,
         installs_created=feeds.installs_created,
         aliases_merged=feeds.aliases_merged,
         skill_versions_added=feeds.skill_versions_added,

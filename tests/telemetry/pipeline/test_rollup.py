@@ -578,3 +578,74 @@ def test_the_database_files_stay_0600_and_hold_no_raw_user_reference(tmp_path: P
         assert scan_tree(tmp_path, [pseudonymize(RAW, KEY).encode()]) != []
     finally:
         db.close()
+
+
+# --- the failed event, a broken sink and an interrupt -------------------------------------------
+
+
+class BrokenSink:
+    """An event sink whose emit always fails (implements `EventSink`; not a test class)."""
+
+    def emit(self, name: str, payload: Mapping[str, object]) -> None:
+        raise RuntimeError("the sink is broken")
+
+
+class InterruptingKey(bytes):
+    """A pseudonym key whose length probe raises an interrupt, as a signal could at any point."""
+
+    def __len__(self) -> int:
+        raise KeyboardInterrupt
+
+
+def _refuse_every_invocation(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON tel_invocation"
+        " BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    )
+    conn.commit()
+
+
+def test_a_broken_sink_on_the_failed_path_does_not_replace_the_original_error(
+    conn: sqlite3.Connection,
+) -> None:
+    _add_session(make_store(conn), "S-1")
+    _refuse_every_invocation(conn)
+    with pytest.raises(sqlite3.DatabaseError) as excinfo:
+        rollup(conn, since=None, cfg=_cfg(NOW1), sink=BrokenSink())
+    [row] = _runs(conn)
+    assert (row["status"], row["error"]) == ("failed", excinfo.type.__name__)
+
+
+def test_an_interrupt_marks_the_run_failed_and_the_event_says_the_same(
+    conn: sqlite3.Connection,
+) -> None:
+    _add_session(make_store(conn), "S-1")
+    sink = RecordingSink()
+    with pytest.raises(KeyboardInterrupt):
+        rollup(
+            conn,
+            since=None,
+            cfg=_cfg(NOW1),
+            identity=IDENTITY,
+            pseudonym_key=InterruptingKey(KEY),
+            sink=sink,
+        )
+    [row] = _runs(conn)
+    assert (row["status"], row["error"], row["finished_at"]) == (
+        "failed",
+        "KeyboardInterrupt",
+        NOW1_MS,
+    )
+    [(name, payload)] = sink.events
+    assert (name, payload["status"], payload["run_id"]) == (EVENT_NAME, row["status"], row["id"])
+
+
+def test_a_broken_sink_on_the_ok_path_raises_after_the_row_is_ok(
+    conn: sqlite3.Connection,
+) -> None:
+    _add_session(make_store(conn), "S-1")
+    with pytest.raises(RuntimeError):
+        rollup(conn, since=None, cfg=_cfg(NOW1), sink=BrokenSink())
+    [row] = _runs(conn)
+    assert (row["status"], row["error"], row["sessions_built"]) == ("ok", None, 1)
+    assert {r["session_id"] for r in read_invocations(conn)} == {"S-1"}
