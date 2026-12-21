@@ -1,9 +1,10 @@
 """The skill measures of S05: window, `SkillMeasures`, nearest rank and measures 1 to 12.
 
-This module reads `tel_invocation` (and `tel_session` for reach, `tel_skill_version` for measure 10
-and `tel_install_event` for measure 12) and nothing else; it never writes, begins no transaction,
-prints nothing and imports no other pipeline module. `compute_measures` merges the twelve measures
-of one skill and window; a later unit adds the stored windows to this file.
+The measure functions read `tel_invocation` (and `tel_session` for reach, `tel_skill_version` for
+measure 10 and `tel_install_event` for measure 12) and nothing else; they never write and begin no
+transaction. `compute_measures` merges the twelve measures of one skill and window. The stored
+windows (`store_measures`, `rebuild_daily`, `get_measures`, last section of this text) are the only
+writers of this module; the module prints nothing and imports `invocations.norm_ts` for the clock.
 
 Window (D9, spec 5.6). A window is `window_days` calendar days ending on `window_end`
 (`YYYY-MM-DD`) inclusive, so its first day is `window_end` minus `window_days - 1` days. A row of
@@ -82,6 +83,16 @@ reads), by the order `full` < `degraded` < `otel_only` < `hook_only`; a window w
 function never does), so a rollup that commits between two of them can show a count and a ratio of
 different moments; a caller that needs one snapshot calls it inside its own read transaction.
 
+Stored windows (D11). `store_measures` upserts one `tel_measure_window` row on the key
+`(window_end, window_days, skill_key, agent, team)`: the row keeps its id, `measures_json` is
+canonical (sorted keys, compact separators, no NaN) and holds `SkillMeasures.as_dict()`, `quality`
+is the column, `built_at` is the given `now` in millisecond form. `rebuild_daily` rewrites
+`tel_measure_daily` for the given days only: one row per skill for the agent `'*'` and one per
+agent, over the rows that count (`is_eval = 0`, `name_redacted = 0`), with a day's rows that no
+longer have an invocation deleted. `get_measures` reads the newest stored window of the skill for
+the agent `'*'` and the team `'*'`. The two writers run inside the caller's transaction (they begin
+and commit none) and running either twice changes nothing but `built_at`.
+
 Percentiles are nearest rank (`nearest_rank`, D17). Ties are broken by content (skill key, count),
 never by id or insertion order, so two runs over equal rows return equal results.
 
@@ -94,12 +105,14 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, cast
 
 from yakiire.core.clock import format_utc_ms, parse_utc
+from yakiire.core.ids import new_ulid
+from yakiire.telemetry.invocations import norm_ts
 
 #: Distinct days of use that make a user "retained" (spec 5.6 measure 2).
 RETENTION_DAYS: Final[int] = 3
@@ -234,6 +247,55 @@ _INSTALLED_ACTIONS: Final[frozenset[str]] = frozenset({"install", "update"})
 _QUALITIES_SQL: Final[str] = (
     "SELECT DISTINCT quality FROM tel_invocation WHERE skill_key = :skill AND " + _INV_FILTER
 )
+_UPSERT_WINDOW_SQL: Final[str] = (
+    "INSERT INTO tel_measure_window (id, window_end, window_days, skill_key, agent, team,"
+    " measures_json, quality, built_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ON CONFLICT (window_end, window_days, skill_key, agent, team) DO UPDATE SET"
+    " measures_json = excluded.measures_json, quality = excluded.quality,"
+    " built_at = excluded.built_at"
+)
+_LATEST_WINDOW_SQL: Final[str] = (
+    "SELECT window_end, window_days, skill_key, agent, team, measures_json, quality"
+    " FROM tel_measure_window WHERE skill_key = ? AND window_days = ? AND agent = '*'"
+    " AND team = '*' ORDER BY window_end DESC LIMIT 1"
+)
+#: The keys `as_dict` adds to the measure keys; `get_measures` takes them from the row instead.
+_IDENTITY_KEYS: Final[frozenset[str]] = frozenset(
+    {"skill_key", "window_end", "window_days", "agent", "team", "quality"}
+)
+_DAILY_FILTER: Final[str] = "day = :day AND is_eval = 0 AND name_redacted = 0"
+_DAILY_AGGREGATES: Final[str] = (
+    "COUNT(*), COUNT(DISTINCT user_key), SUM(cost_inv_micros), COUNT(cost_inv_micros),"
+    " COUNT(CASE WHEN error_count >= 1 THEN 1 END), SUM(latency_ms), COUNT(latency_ms)"
+)
+#: One row per skill and agent, then one per skill for the agent `'*'` (its users are counted over
+#: every agent, so they are not the sum of the agent rows); an agent literally named `*` is `'*'`.
+_DAILY_SQL: Final[str] = (
+    "SELECT skill_key, agent, "
+    + _DAILY_AGGREGATES
+    + " FROM tel_invocation WHERE "
+    + _DAILY_FILTER
+    + " AND agent <> '*' GROUP BY skill_key, agent UNION ALL SELECT skill_key, '*', "
+    + _DAILY_AGGREGATES
+    + " FROM tel_invocation WHERE "
+    + _DAILY_FILTER
+    + " GROUP BY skill_key ORDER BY 1, 2"
+)
+_DAILY_STALE_SQL: Final[str] = (
+    "DELETE FROM tel_measure_daily WHERE day = :day AND NOT EXISTS (SELECT 1 FROM tel_invocation"
+    " AS i WHERE i.day = tel_measure_daily.day AND i.skill_key = tel_measure_daily.skill_key"
+    " AND i.is_eval = 0 AND i.name_redacted = 0"
+    " AND (tel_measure_daily.agent = '*' OR i.agent = tel_measure_daily.agent))"
+)
+_UPSERT_DAILY_SQL: Final[str] = (
+    "INSERT INTO tel_measure_daily (id, day, skill_key, agent, invocations, users,"
+    " cost_sum_micros, cost_n, error_inv, latency_sum_ms, latency_n)"
+    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    " ON CONFLICT (day, skill_key, agent) DO UPDATE SET invocations = excluded.invocations,"
+    " users = excluded.users, cost_sum_micros = excluded.cost_sum_micros,"
+    " cost_n = excluded.cost_n, error_inv = excluded.error_inv,"
+    " latency_sum_ms = excluded.latency_sum_ms, latency_n = excluded.latency_n"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +346,14 @@ class SkillMeasures:
         }
 
 
+def _day_start_ms(day: str, name: str) -> int:
+    """The epoch milliseconds at the start of `day`; anything but a `YYYY-MM-DD` day is an error."""
+    start_ms = parse_utc(day + "T00:00:00.000Z")
+    if format_utc_ms(start_ms)[:10] != day:
+        raise ValueError(name + " must be a day in the form YYYY-MM-DD")
+    return start_ms
+
+
 def make_window(
     window_end: str, window_days: int = RETENTION_WINDOW, agent: str = ANY, team: str = ANY
 ) -> Window:
@@ -294,9 +364,7 @@ def make_window(
     """
     if window_days < 1:
         raise ValueError("window_days must be at least 1")
-    end_ms = parse_utc(window_end + "T00:00:00.000Z")
-    if format_utc_ms(end_ms)[:10] != window_end:
-        raise ValueError("window_end must be a day in the form YYYY-MM-DD")
+    end_ms = _day_start_ms(window_end, "window_end")
     start_day = format_utc_ms(end_ms - (window_days - 1) * _MS_PER_DAY)[:10]
     return Window(start_day=start_day, end_day=window_end, agent=agent, team=team)
 
@@ -615,4 +683,80 @@ def compute_measures(
         team=team,
         quality=window_quality(conn, skill_key, window),
         data=data,
+    )
+
+
+def store_measures(conn: sqlite3.Connection, m: SkillMeasures, *, now: str) -> None:
+    """Upsert the stored window of `m` (one row per window end, length, skill, agent and team).
+
+    Runs inside the caller's transaction: it begins and commits none. A second call for the same
+    key changes the measures, the quality and `built_at` and keeps the row and its id. `now` is
+    `...Z` text and `built_at` is written in millisecond form; a bad `now` and a NaN or an infinity
+    in the measures are a `ValueError` and nothing is written.
+    """
+    payload = json.dumps(m.as_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    conn.execute(
+        _UPSERT_WINDOW_SQL,
+        (
+            new_ulid(),
+            m.window_end,
+            m.window_days,
+            m.skill_key,
+            m.agent,
+            m.team,
+            payload,
+            m.quality,
+            norm_ts(now),
+        ),
+    )
+
+
+def rebuild_daily(conn: sqlite3.Connection, days: Collection[str]) -> int:
+    """Rewrite `tel_measure_daily` for the given `YYYY-MM-DD` days and return the rows written.
+
+    A day gets one row per skill for the agent `'*'` and one per skill and agent, over the rows of
+    `tel_invocation` that count (`is_eval = 0`, `name_redacted = 0`): the invocations, the distinct
+    non-NULL users, the sum and the count of the non-NULL costs (the sum is NULL without a cost),
+    the invocations with an error and the sum and the count of the non-NULL latencies. The rows of
+    a day that no longer have an invocation are deleted; days not in `days` are not touched. Runs
+    inside the caller's transaction. Every day is checked before the first write, so an unparseable
+    day is a `ValueError` and leaves the table as it was.
+    """
+    ordered = sorted(set(days))
+    for day in ordered:
+        _day_start_ms(day, "every day")
+    written = 0
+    for day in ordered:
+        conn.execute(_DAILY_STALE_SQL, {"day": day})
+        for row in conn.execute(_DAILY_SQL, {"day": day}).fetchall():
+            conn.execute(_UPSERT_DAILY_SQL, (new_ulid(), day, *row))
+            written += 1
+    return written
+
+
+def get_measures(
+    conn: sqlite3.Connection, skill_key: str, window_days: int = RETENTION_WINDOW
+) -> SkillMeasures | None:
+    """The newest stored window of `skill_key` for the agent `'*'` and the team `'*'`, or None.
+
+    Read only. The identity comes from the row, the quality from its column and the measure keys
+    from `measures_json`; a row whose `measures_json` is not a JSON object is None, never an error.
+    """
+    row = conn.execute(_LATEST_WINDOW_SQL, (skill_key, window_days)).fetchone()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row[5])
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return SkillMeasures(
+        skill_key=row[2],
+        window_end=row[0],
+        window_days=row[1],
+        agent=row[3],
+        team=row[4],
+        quality=row[6],
+        data={key: value for key, value in payload.items() if key not in _IDENTITY_KEYS},
     )
