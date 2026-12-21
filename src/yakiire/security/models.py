@@ -10,17 +10,25 @@ A rule emits `RawFinding`s, which carry the digest of the matched line; scoring 
 id, a confidence with more than two decimals and a line or column below 1: those are bugs in a
 rule, and the scan wraps the error rather than report a result.
 
+A scan can run under a tier and a baseline (`ScanOptions.tier`, `.baseline`); without a tier no
+baseline counts. The tier is kept on the result in memory only (`ScanResult.tier`), never in the
+report, and an outside scanner's verdict is kept in `ScanResult.external` and reported under
+`external.skillspector`; with none, that key stays `null` and the report bytes do not change.
+
 Standard library only; the default secret check imports `core.redact` on first use.
 """
 
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from yakiire.core.canonical_json import canonical_sha256
 from yakiire.security.catalog import RuleSpec, rule_by_id
+
+if TYPE_CHECKING:
+    from yakiire.security.baseline import Baseline, Tier
 
 RULESET_VERSION: Final = "1.0.0"
 SCANNER_NAME: Final = "yakiire-scan"
@@ -252,15 +260,31 @@ class Completeness:
         return shown
 
 
+def _plain(value: object) -> object:
+    """A copy of `value` made of dicts and lists only, so a report holds no read-only mapping."""
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class ScanResult:
-    """The scan-report/1 object for one skill or one plugin tree."""
+    """The scan-report/1 object for one skill or one plugin tree.
+
+    `tier` is the tier the scan ran under (None: no tier-dependent trust); it is not in the report.
+    `external` is the verdict of an outside scanner as a read-only mapping, or None. It is left out
+    of the hash (a mapping cannot be hashed) but takes part in equality and in the report.
+    """
 
     target: Target
     features: Features
     risk: RiskAssessment
     completeness: Completeness
     findings: tuple[Finding, ...]
+    tier: "Tier | None" = None
+    external: Mapping[str, object] | None = field(default=None, hash=False)
 
     @property
     def report_sha256(self) -> str:
@@ -285,7 +309,7 @@ class ScanResult:
             "analysis_completeness": self.completeness.to_dict(),
             "issues": [finding.to_dict() for finding in self.findings],
             "suppressed_count": sum(1 for finding in self.findings if finding.suppressed),
-            "external": {"skillspector": None},
+            "external": {"skillspector": None if self.external is None else _plain(self.external)},
         }
 
 
@@ -345,6 +369,11 @@ class ScanOptions:
     `secret_check=None` means the secret rule cannot run: the scan then reports itself incomplete
     (reason `secret_rule_unavailable`) rather than pass without looking. `clock` is injectable so
     deadline tests need no sleeping.
+
+    `tier` and `baseline` say which findings a baseline suppresses: with `tier=None` (the default)
+    the baseline is ignored, with a tier the baseline counts only where the tier honours it
+    (`security.baseline.suppressed_set`). A tier that is not one of `baseline.TIERS` is a
+    ValueError.
     """
 
     time_budget_s: float = DEFAULT_TIME_BUDGET_S
@@ -352,6 +381,8 @@ class ScanOptions:
     max_ast_bytes: int = DEFAULT_MAX_AST_BYTES
     secret_check: Callable[[str], bool] | None = redact_secret_check
     clock: Callable[[], float] = time.monotonic
+    tier: "Tier | None" = None
+    baseline: "Baseline | None" = None
 
     def __post_init__(self) -> None:
         if not self.time_budget_s > 0:  # also true for NaN
@@ -360,3 +391,8 @@ class ScanOptions:
             raise ValueError(f"max_file_bytes must be at least 1, got {self.max_file_bytes}")
         if self.max_ast_bytes < 1:
             raise ValueError(f"max_ast_bytes must be at least 1, got {self.max_ast_bytes}")
+        if self.tier is not None:
+            from yakiire.security.baseline import TIERS
+
+            if self.tier not in TIERS:
+                raise ValueError(f"unknown tier {self.tier!r}: expected one of {', '.join(TIERS)}")

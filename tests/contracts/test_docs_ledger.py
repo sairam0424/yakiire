@@ -17,6 +17,7 @@ from typing import Final
 
 import pytest
 
+from tests.contracts.ledger_wave2.loader import wave2_numbers, wave2_tokens
 from tests.contracts.test_docs_ledger_checks import group_problems
 from tests.contracts.test_docs_ledger_numbers_changelog import CHANGELOG_NUMBERS
 from tests.contracts.test_docs_ledger_numbers_readme import README_NUMBERS
@@ -37,14 +38,14 @@ from tests.contracts.test_docs_ledger_tokens_security import SECURITY_TOKENS
 from tests.contracts.test_docs_support import read_doc
 
 NUMBERS: Final[dict[str, tuple[NumberEntry, ...]]] = {
-    "README.md": README_NUMBERS,
-    "CHANGELOG.md": CHANGELOG_NUMBERS,
-    "SECURITY.md": SECURITY_NUMBERS,
+    "README.md": (*README_NUMBERS, *wave2_numbers("README.md")),
+    "CHANGELOG.md": (*CHANGELOG_NUMBERS, *wave2_numbers("CHANGELOG.md")),
+    "SECURITY.md": (*SECURITY_NUMBERS, *wave2_numbers("SECURITY.md")),
 }
 TOKENS: Final[dict[str, tuple[Entry, ...]]] = {
-    "README.md": (*README_TOKENS, *README_TOKENS_MORE),
-    "CHANGELOG.md": CHANGELOG_TOKENS,
-    "SECURITY.md": SECURITY_TOKENS,
+    "README.md": (*README_TOKENS, *README_TOKENS_MORE, *wave2_tokens("README.md")),
+    "CHANGELOG.md": (*CHANGELOG_TOKENS, *wave2_tokens("CHANGELOG.md")),
+    "SECURITY.md": (*SECURITY_TOKENS, *wave2_tokens("SECURITY.md")),
 }
 DOCUMENTS: Final = tuple(NUMBERS)
 

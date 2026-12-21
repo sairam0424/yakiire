@@ -136,9 +136,9 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             ),
             of(t.BAND_NAMES, "SAFE", "CAUTION", "DO_NOT_INSTALL"),
             of(t.RISK_CLASSES, "R0", "R3"),
-            opt("scan skill", "--json", "--fail-on"),
+            opt("scan skill", "--json", "--fail-on", "--output", "--record", "--skillspector"),
+            opt("scan plugin", "--output", "--record", "--skillspector"),
             path("yakiire.security.scan-report/1"),
-            absent("scan skill", "--output", "--record", "--baseline", "--tier"),
             val("scan skill", "--fail-on caution|do-not-install"),
             code("reason: partial_coverage", "PATH", "file_too_large"),
             rule("SCAN-AST-003", "SCAN-AST-004"),
@@ -160,8 +160,10 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- The root help says that `l",
         (
-            cmd("", "lint"),
+            cmd("", "lint check", "scan skill", "scan plugin"),
             opt("lint check", "--output", "--record"),
+            opt("scan skill", "--output", "--record", "--skillspector"),
+            opt("scan plugin", "--output", "--record", "--skillspector"),
         ),
     ),
     Entry(
