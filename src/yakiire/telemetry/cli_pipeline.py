@@ -5,9 +5,10 @@ the later docs-queue wave that registers it (`register_pipeline_commands`, which
 replace a command that already exists). `import yakiire.cli` and `import yakiire.telemetry.hook`
 never load it.
 
-This part holds the plumbing every command shares and the two commands that ship before the
-network gate (S05-15): `otel-env` and `token create`. The command table is frozen by the M3
-contract; the commands of later units are bound in `_register` only.
+This part holds the plumbing every command shares, `ingest` (a replay of one OTLP/JSON file, or
+a drain of the hook spool) and the two commands that ship before the network gate (S05-15):
+`otel-env` and `token create`. The command table is frozen by the M3 contract; the commands of
+later units are bound in `_register` only.
 
 Exit codes (R10): 0 ok; 1 runtime failure (an operating system error as `cannot <action>:
 <reason> (<file>)`, a busy database, an undecodable file); 2 usage or environment refusal (Typer
@@ -29,7 +30,7 @@ import secrets
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Any, Final, NoReturn
 
@@ -37,19 +38,27 @@ import typer
 import typer.main
 from typer.models import TyperInfo
 
+from yakiire.cli_common import JsonOption
 from yakiire.core.clock import SystemClock, format_utc_ms
 from yakiire.core.config import db_path, home_dir
 from yakiire.core.errors import ConfigError
 from yakiire.core.exitcodes import ExitCode
-from yakiire.core.safeio import UnsafeFile, write_private_file
+from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes, write_private_file
 from yakiire.core.terminal import printable
-from yakiire.telemetry import otel_env
-from yakiire.telemetry.drain import STATE_FILE_NAME
+from yakiire.telemetry import otel_env, otlp, otlp_value
+from yakiire.telemetry.drain import _DEFAULT_MAX_BATCH as DRAIN_DEFAULT_MAX_BATCH
+from yakiire.telemetry.drain import STATE_FILE_NAME, drain_spool
 from yakiire.telemetry.inv_write import read_install_identity
 from yakiire.telemetry.options import HomeOption
-from yakiire.telemetry.pipeline_types import StoreBusy, TelemetryError
-from yakiire.telemetry.pseudonym import key_path
-from yakiire.telemetry.store import open_store_readonly
+from yakiire.telemetry.pipeline_types import (
+    DecodeResult,
+    OtlpDecodeError,
+    PayloadRejected,
+    StoreBusy,
+    TelemetryError,
+)
+from yakiire.telemetry.pseudonym import key_path, load_or_create_key
+from yakiire.telemetry.store import TelemetryStore, open_store, open_store_readonly
 
 TELEMETRY_DIR_NAME: Final[str] = "telemetry"
 SPOOL_DIR_NAME: Final[str] = "spool"
@@ -60,6 +69,12 @@ TOKEN_FILE_MODE: Final[int] = 0o600
 #: `secrets.token_urlsafe` draws this many random bytes (43 URL-safe characters).
 TOKEN_BYTES: Final[int] = 32
 JSON_INDENT: Final[int] = 2
+#: `ingest --json` carries this schema number, as every JSON document of the pipeline does.
+INGEST_JSON_SCHEMA: Final[int] = 1
+GZIP_MAGIC: Final[bytes] = b"\x1f\x8b"
+GZIP_ENCODING: Final[str] = "gzip"
+REPLAY_CHANNEL: Final[str] = "replay"
+INGEST_USAGE: Final[str] = "give an OTLP/JSON FILE or --spool"
 DATE_LENGTH: Final[int] = len("YYYY-MM-DD")
 _EXCLUSIVE_FLAGS: Final[int] = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -176,6 +191,109 @@ def open_readonly(paths: PipelinePaths) -> sqlite3.Connection:
         return open_store_readonly(paths.db)
     except ConfigError as exc:
         _fail(printable(str(exc)), ExitCode.USAGE)
+
+
+# --- ingest ---------------------------------------------------
+
+
+def _decode_replay_file(file: Path) -> DecodeResult:
+    """Read and decode one OTLP/JSON file (plain or gzip); nothing is written.
+
+    A missing file is exit 2, an unsafe one (link, not a regular file, too large) is exit 2 through
+    `mapped_errors`, and a body the decoder refuses is exit 1 as `cannot ingest <file>: <reason>`.
+    """
+    if not file.exists():
+        _fail(f"no such file: {printable(str(file))}", ExitCode.USAGE)
+    body = read_untrusted_bytes(file, max_bytes=otlp_value.MAX_BODY_BYTES)
+    encoding = GZIP_ENCODING if body.startswith(GZIP_MAGIC) else None
+    try:
+        return otlp.decode_logs(body, otlp.JSON_TYPE, encoding, receive_ms=SystemClock().now_ms())
+    except (OtlpDecodeError, PayloadRejected) as exc:
+        _fail(f"cannot ingest {printable(str(file))}: {printable(str(exc))}", ExitCode.NEGATIVE)
+
+
+@contextmanager
+def _open_writer(where: PipelinePaths) -> Iterator[TelemetryStore]:
+    """The store of `where`, made on first use; the pseudonym key is created here too (OD-W2-40)."""
+    key = load_or_create_key(where.telemetry_dir)
+    conn = open_store(where.db)
+    try:
+        yield TelemetryStore(conn, pseudonym_key=key, clock=SystemClock())
+    finally:
+        conn.close()
+
+
+def _replay(file: Path, where: PipelinePaths) -> tuple[dict[str, str | int], str]:
+    """Store the file as one batch of the `replay` channel; the JSON document and the text line."""
+    result = _decode_replay_file(file)
+    with _open_writer(where) as store:
+        summary = store.ingest(result, channel=REPLAY_CHANNEL)
+    counts = {
+        "records_total": summary.records_total,
+        "accepted": summary.accepted,
+        "duplicate": summary.duplicate,
+        "rejected": summary.rejected,
+    }
+    text = (
+        f"ingested replay: records {summary.records_total}, accepted {summary.accepted}, "
+        f"duplicate {summary.duplicate}, rejected {summary.rejected}"
+    )
+    return {"schema": INGEST_JSON_SCHEMA, "mode": REPLAY_CHANNEL, **counts}, text
+
+
+def _drain(
+    where: PipelinePaths, spool_dir: Path | None, max_batch: int
+) -> tuple[dict[str, str | int], str]:
+    """Drain every new complete spool line once (the files stay); the JSON document and the line."""
+    folder = spool_dir if spool_dir is not None else where.spool_dir
+    with _open_writer(where) as store:
+        done = drain_spool(
+            folder, where.drain_state, store, clock=SystemClock(), max_batch=max_batch
+        )
+    text = (
+        f"drained spool: files {done.files}, lines {done.lines_read}, accepted {done.accepted}, "
+        f"duplicate {done.duplicate}, rejected {done.rejected}, "
+        f"pending partial bytes {done.pending_partial_bytes}"
+    )
+    return {"schema": INGEST_JSON_SCHEMA, "mode": "spool", **asdict(done)}, text
+
+
+def ingest_command(
+    file: Annotated[
+        Path | None, typer.Argument(help="An OTLP/JSON body (plain or gzip) to replay.")
+    ] = None,
+    spool: Annotated[
+        bool,
+        typer.Option(
+            "--spool",
+            help="Drain the hook spool into the database instead (the spool files stay).",
+        ),
+    ] = False,
+    spool_dir: Annotated[
+        Path | None,
+        typer.Option("--spool-dir", help="Spool folder to drain (default: the telemetry spool)."),
+    ] = None,
+    max_batch: Annotated[
+        int,
+        typer.Option(
+            "--max-batch", min=1, help="Most spool lines stored in one batch (at least 1)."
+        ),
+    ] = DRAIN_DEFAULT_MAX_BATCH,
+    home: HomeOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Store telemetry in the database: replay one OTLP/JSON FILE, or drain the hook spool."""
+    if (file is not None) == spool:  # exactly one of FILE and --spool
+        _fail(INGEST_USAGE, ExitCode.USAGE)
+    where = paths(home)
+    with mapped_errors("ingest telemetry"):
+        document, text = (
+            _replay(file, where) if file is not None else _drain(where, spool_dir, max_batch)
+        )
+    if as_json:
+        emit_json(document)
+    else:
+        typer.echo(text)
 
 
 # --- otel-env ---------------------------------------------------
@@ -339,6 +457,7 @@ def _build_token_app() -> typer.Typer:
 
 def _register(app: typer.Typer) -> None:
     """Bind every pipeline command on `app`; later units add their commands here only."""
+    app.command("ingest")(ingest_command)
     app.command("otel-env")(otel_env_command)
     app.add_typer(_build_token_app(), name="token")
 
