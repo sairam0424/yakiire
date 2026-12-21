@@ -1,0 +1,167 @@
+{
+  "schema": "yakiire.market.index/1",
+  "marketplace": "acme-skills",
+  "generated_at": "2026-12-20T00:00:00Z",
+  "source_commit": "0123456789abcdef0123456789abcdef01234567",
+  "tiers": {
+    "always-on": {
+      "plugins": 1,
+      "skills": 1,
+      "listing_chars": 80
+    },
+    "core": {
+      "plugins": 1,
+      "skills": 2,
+      "listing_chars": 180
+    },
+    "domain": {
+      "plugins": 2,
+      "skills": 1,
+      "listing_chars": 90
+    }
+  },
+  "plugins": [
+    {
+      "name": "data-analyst",
+      "version": "0.3.0",
+      "tier": "domain",
+      "area": "data",
+      "path": "plugins/domain/data/data-analyst",
+      "description": "Warehouse query helpers",
+      "license": "Apache-2.0",
+      "maintainers": [
+        "@acme/data-team",
+        "@alice"
+      ],
+      "content_hash": "sha256:ee2726737249153f9e98b3fbb7126b93b9362ef3ad416d748e260115fa5c8672",
+      "tag": "data-analyst--v0.3.0",
+      "has_scripts": true,
+      "code_components": [],
+      "dependencies": [],
+      "listing_chars": 90,
+      "skills": [
+        {
+          "name": "run-query",
+          "qualified": "data-analyst:run-query",
+          "path": "plugins/domain/data/data-analyst/skills/run-query",
+          "description": "Runs a read-only warehouse query. Use when the user asks for data.",
+          "when_to_use": null,
+          "lines": 5,
+          "has_scripts": true,
+          "content_hash": "sha256:215632db4810ddc3ae00da206769cb52cf105bbfa1730f1143e6d54e2b58f768",
+          "listing_chars": 90
+        }
+      ]
+    },
+    {
+      "name": "lint-kit",
+      "version": "1.2.0",
+      "tier": "core",
+      "area": null,
+      "path": "plugins/core/lint-kit",
+      "description": "Lint helpers",
+      "license": "Apache-2.0",
+      "maintainers": [
+        "@bob"
+      ],
+      "content_hash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "tag": "lint-kit--v1.2.0",
+      "has_scripts": true,
+      "code_components": [
+        "hooks-dir",
+        "bin"
+      ],
+      "dependencies": [
+        "pr-tools"
+      ],
+      "listing_chars": 180,
+      "skills": [
+        {
+          "name": "add-rule",
+          "qualified": "lint-kit:add-rule",
+          "path": "plugins/core/lint-kit/skills/add-rule",
+          "description": "Adds a lint rule.",
+          "when_to_use": null,
+          "lines": 12,
+          "has_scripts": false,
+          "content_hash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "listing_chars": 60
+        },
+        {
+          "name": "fix-style",
+          "qualified": "lint-kit:fix-style",
+          "path": "plugins/core/lint-kit/skills/fix-style",
+          "description": "Fixes style issues, écrit en français.",
+          "when_to_use": "Use after a failed lint run.",
+          "lines": 40,
+          "has_scripts": true,
+          "content_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "listing_chars": 120
+        }
+      ]
+    },
+    {
+      "name": "net-probe",
+      "version": "2.0.1",
+      "tier": "domain",
+      "area": "infra",
+      "path": "plugins/domain/infra/net-probe",
+      "description": "Network probes",
+      "license": "Apache-2.0",
+      "maintainers": [
+        "@bob",
+        "@carol"
+      ],
+      "content_hash": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "tag": "net-probe--v2.0.1",
+      "has_scripts": false,
+      "code_components": [],
+      "dependencies": [],
+      "listing_chars": 0,
+      "skills": []
+    },
+    {
+      "name": "pr-tools",
+      "version": "1.0.0",
+      "tier": "always-on",
+      "area": null,
+      "path": "plugins/always-on/pr-tools",
+      "description": "Pull request helpers",
+      "license": "Apache-2.0",
+      "maintainers": [
+        "@acme/platform"
+      ],
+      "content_hash": "sha256:0fac42fc7a4791f7296bda1c9ae09223876daf07a2046bf26790b7b010638192",
+      "tag": "pr-tools--v1.0.0",
+      "has_scripts": false,
+      "code_components": [],
+      "dependencies": [],
+      "listing_chars": 80,
+      "skills": [
+        {
+          "name": "review-pr",
+          "qualified": "pr-tools:review-pr",
+          "path": "plugins/always-on/pr-tools/skills/review-pr",
+          "description": "Reviews a pull request. Use when the user asks for a review.",
+          "when_to_use": null,
+          "lines": 5,
+          "has_scripts": false,
+          "content_hash": "sha256:5da33f0b934f7d8f79bcd3a5eeab92fc670d2a70df74153f131732b907cbb4a0",
+          "listing_chars": 80
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "plugin": "data-analyst",
+      "path": "graduations/data-analyst/0.3.0.json",
+      "evidence_sha256": "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+    },
+    {
+      "plugin": "lint-kit",
+      "path": "graduations/lint-kit/1.2.0.json",
+      "evidence_sha256": "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+    }
+  ]
+}
