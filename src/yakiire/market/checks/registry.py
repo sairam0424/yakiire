@@ -13,10 +13,13 @@ from collections.abc import Iterable
 from typing import Final
 
 from yakiire.market.checks.area import AreaCheck
+from yakiire.market.checks.code import CodeComponentsCheck
 from yakiire.market.checks.deps import DepsCheck
 from yakiire.market.checks.hygiene import HygieneCheck
 from yakiire.market.checks.layout import HashCapsCheck, LayoutCheck, SkillsCheck, SymlinkCheck
+from yakiire.market.checks.lint import SkillLintCheck
 from yakiire.market.checks.manifest import ManifestCheck
+from yakiire.market.checks.mcp import NoMcpCheck
 from yakiire.market.checks.names import NamesCheck
 from yakiire.market.checks.retire import RetireCheck
 from yakiire.market.checks.version import VersionCheck
@@ -38,6 +41,9 @@ _REGISTERED: Final[tuple[Check, ...]] = (
     RetireCheck(),
     VersionCheck(),
     DepsCheck(),
+    SkillLintCheck(),
+    NoMcpCheck(),
+    CodeComponentsCheck(),
 )
 
 
