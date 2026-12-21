@@ -4,6 +4,7 @@ A feed (`yakiire.security.revocations/1`) is parsed strictly: an unknown key, a 
 `name` target without an `asset_kind` is a `FeedError` that says where and never quotes the input.
 An import is one transaction per source, keyed by the serial the feed carries (S12G-5):
 
+* a feed that is not known to be authentic is rejected before anything is read or written (D-6);
 * a lower serial is a rollback: rejected, nothing changes, a `fail` ledger event is requested;
 * an equal serial of the same subject is a no-op, and of another subject is rejected the same way;
 * a `generated_at` in the future (beyond five minutes of clock skew) is refused;
@@ -15,8 +16,12 @@ that owns the ledger to append. `is_revoked` matches the five kinds in the order
 hash, name with its `asset_kind`, publisher, signer; an installed asset is tested under every hash
 it is given (D-X-8); a store that cannot be read raises `StoreError`, it never means "none
 revoked" (S12G-6). `StoreRevocations` is the `RevocationView` of the gate over a connection.
-Known limits (S12G-5, not built here): the signed `expires` field, the check that a feed once seen
-is never missing (needs the lock or the ledger), and the monotonic check of `index.json`.
+A serial is `0 <= serial < MAX_SERIAL`: a feed with the largest value could never be followed, so
+the channel would freeze (D-6). `import_feed` takes the caller's word that the feed is authentic;
+only a verified fetcher may say so and none exists in segment 2, so nothing on the command line
+reaches `import_feed`. Known limits (S12G-5, not built here): the signed `expires` field, the check
+that a feed once seen is never missing (needs the lock or the ledger), the monotonic check of
+`index.json`, and a limit on how far a serial may jump (documented for W12).
 """
 
 import hashlib
@@ -63,7 +68,7 @@ type ImportStatus = Literal["applied", "noop", "rejected"]
 SCHEMA: Final = "yakiire.security.revocations/1"
 MAX_CLOCK_SKEW_MS: Final = 300_000
 MAX_ENTRIES: Final = 100_000
-MAX_SERIAL: Final = 2**63 - 1
+MAX_SERIAL: Final = 2**63 - 1  # the first value a feed may NOT carry: it would end the serials
 _HOUR_MS: Final = 3_600_000
 _CHUNK: Final = 500
 _NOTE_MAX: Final = 500
@@ -262,8 +267,8 @@ def parse_feed(text: str) -> Feed:
     if root["schema"] != SCHEMA:
         raise FeedError(_WHERE, f"schema is not {SCHEMA}")
     serial = root["serial"]
-    if isinstance(serial, bool) or not isinstance(serial, int) or not 0 <= serial <= MAX_SERIAL:
-        raise FeedError(_WHERE, "serial is not a non-negative integer")
+    if isinstance(serial, bool) or not isinstance(serial, int) or not 0 <= serial < MAX_SERIAL:
+        raise FeedError(_WHERE, "serial is not a non-negative integer below the largest serial")
     generated = root["generated_at"]
     try:
         parse_utc(generated if isinstance(generated, str) else "")
@@ -367,9 +372,18 @@ def import_feed(
     source: RevocationSource,
     now_ms: int,
     *,
+    authentic: bool,
     ids: IdSource | None = None,
 ) -> FeedImport:
-    """Import `feed` for `source` in one transaction (see the module text for the rules)."""
+    """Import `feed` for `source` in one transaction (see the module text for the rules).
+
+    `authentic` has no default and only the value True lets the import go on: anything else is a
+    `rejected` import with the reason `feed_not_authentic` and a ledger request, decided before the
+    serial, the clock or the database is looked at, with nothing written. Only a verified fetcher
+    may pass True; none exists in segment 2, so `import_feed` is unreachable from the command line.
+    """
+    if authentic is not True:
+        return _rejected(feed, source, "feed_not_authentic", None)
     if parse_utc(feed.generated_at) > now_ms + MAX_CLOCK_SKEW_MS:
         return _rejected(feed, source, "feed_from_future", None)
     source_ids = ids if ids is not None else _PROCESS_IDS
