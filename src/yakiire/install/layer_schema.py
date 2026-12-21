@@ -5,9 +5,12 @@ allowlist of its layer before any value is read. Three refusals are told apart b
 fixes them differently: a key that removes things (`exclude`, `remove`, `disable`, `deny`) is
 `E_CONFIG_REMOVAL_KEY` in every layer (the merge only adds), a key some other layer may carry is
 `E_CONFIG_FORBIDDEN_KEY` (a repo file may not set `mcp` or `marketplace`: that is how a clone would
-redirect the gateway token), and a key nobody knows is `E_CONFIG_UNKNOWN_KEY`. `x-*` keys are
-extensions: they are accepted at the top level only and their values are never looked at. Every
-other refusal (a wrong type, a bad name, an unknown agent) is `E_CONFIG_PARSE`.
+redirect the gateway token), and a key nobody knows is `E_CONFIG_UNKNOWN_KEY`. The same refusal
+covers `marketplace.max_tier` (the cap on a marketplace's declared tier, D-4) in every layer
+but the local one: the company file is read from the marketplace copy, so a cap there would be
+the marketplace's own word about itself. `x-*` keys are extensions: they are accepted at the top
+level only and their values are never looked at. Every other refusal (a wrong type, a bad name, an
+unknown agent) is `E_CONFIG_PARSE`.
 
 Nothing here reads a file or the environment. A message names the layer and, for a key, the key
 (shown with control characters escaped and cut short); it never repeats a value or a piece of the
@@ -26,6 +29,7 @@ from yakiire.core.strictyaml import load_mapping
 from yakiire.core.terminal import printable
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.seam import AGENT_IDS, AgentId, ItemKind, ItemRequest
+from yakiire.install.tiers import TIER_ORDER
 
 FileLayerKind = Literal["company", "persona", "group", "repo", "dir", "user", "local"]
 LayerKind = Literal["company", "persona", "group", "repo", "dir", "user", "local", "env"]
@@ -62,7 +66,7 @@ LAYER_KEYS: Final[Mapping[FileLayerKind, frozenset[str]]] = MappingProxyType(
 )
 KNOWN_KEYS: Final = frozenset().union(*LAYER_KEYS.values())
 _ENTRY_KEYS: Final = frozenset({"name", "marketplace", "version", "agents"})
-_MARKETPLACE_KEYS: Final = frozenset({"name", "url", "ref"})
+_MARKETPLACE_KEYS: Final = frozenset({"name", "url", "ref", "max_tier"})
 _SYNC_KEYS: Final = frozenset({"interval_minutes", "auto_update"})
 _MCP_KEYS: Final = frozenset({"gateway_url", "token_env", "token_file", "allow_direct"})
 
@@ -147,7 +151,7 @@ def validate_layer(
         agents=_agents(mapping.get("agents"), ref, "agents"),
         plugins=_entries(mapping.get("plugins"), "plugin", ref, "plugins"),
         skills=_entries(mapping.get("skills"), "skill", ref, "skills"),
-        marketplace=_marketplace(mapping.get("marketplace"), ref),
+        marketplace=_marketplace(mapping.get("marketplace"), ref, kind),
         sync=_sync(mapping.get("sync"), ref),
         mcp=_mcp(mapping.get("mcp"), ref),
     )
@@ -303,14 +307,35 @@ def _link(value: object, ref: str, key: str) -> str | None:
     return value
 
 
-def _marketplace(value: object, ref: str) -> Mapping[str, object]:
+def _max_tier(value: object, ref: str) -> str | None:
+    """The cap on a marketplace's declared tier: one of `TIER_ORDER`, or null to clear it."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in TIER_ORDER:
+        raise _bad(ref, "marketplace.max_tier", f"must be one of {', '.join(TIER_ORDER)}")
+    return value
+
+
+def _marketplace(value: object, ref: str, kind: FileLayerKind) -> Mapping[str, object]:
     block = _block(value, _MARKETPLACE_KEYS, ref, "marketplace")
+    if "max_tier" in block and kind != "local":
+        # the company file comes from the marketplace copy, so a cap there is self-declared
+        raise fail(
+            "E_CONFIG_FORBIDDEN_KEY",
+            ref,
+            f"key 'marketplace.max_tier' is not allowed in a {kind} layer: only the local layer"
+            " may cap a marketplace",
+            key="marketplace.max_tier",
+            kind=kind,
+        )
     found: dict[str, object] = {}
     if "name" in block:
         found["name"] = _name(block["name"], ref, "marketplace.name")
     for field_name in ("url", "ref"):
         if field_name in block:
             found[field_name] = _link(block[field_name], ref, f"marketplace.{field_name}")
+    if "max_tier" in block:
+        found["max_tier"] = _max_tier(block["max_tier"], ref)
     return MappingProxyType(found)
 
 

@@ -289,10 +289,11 @@ def test_gate_the_kind_picks_the_scan_and_the_tree_is_the_candidate_tree(
 # --- an absent or broken scanner ------------------------------------------------------------
 
 
-def test_gate_an_absent_scanner_allows_with_the_unscanned_warning(tmp_path: Path) -> None:
+def test_gate_an_absent_scanner_is_denied_as_scanner_missing(tmp_path: Path) -> None:
+    # R-6b (NEW-SCANNER-ABSENT, owner-approved): this used to pin allow / scanner_absent.
     outcome = ScanGate(load_scanner=loader_of(None)).decide(candidate(good_skill(tmp_path)))
-    assert (outcome.decision, outcome.reason) == ("allow", "scanner_absent")
-    assert outcome.warnings == (UNSCANNED_WARNING,)
+    assert (outcome.decision, outcome.reason) == ("deny", "scanner_missing")
+    assert outcome.warnings == ()
     assert outcome.scanned_hash is None
     assert outcome.observed["gate"] == "skipped"
 
