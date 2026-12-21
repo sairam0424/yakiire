@@ -1,9 +1,9 @@
 """The rollup of the S05 telemetry pipeline (M2): identity, install drain, measure refresh.
 
-This module is built in parts. This part holds the third reader of the install identity file
+This module holds the third reader of the install identity file
 (decision D16), the install drain (`drain_installs`), the alias merge (`merge_aliases`) and the
-skill version sync (`sync_skill_versions`) and the measure refresh (`refresh_measures`); the
-later part adds the `rollup` entry point.
+skill version sync (`sync_skill_versions`) and the measure refresh (`refresh_measures`), and the
+`rollup` entry point that runs them in order.
 
 The commands of this wave stay UNREGISTERED: nothing in `yakiire.cli` or `yakiire.telemetry.hook`
 imports this module, and no console command calls it yet (the wiring is a later docs-queue wave and
@@ -102,10 +102,39 @@ the touched days only. A second call with the same arguments changes nothing; wi
 the same day it changes `built_at` only. A bad `now` or touched day is a `ValueError` and nothing
 stays written; a connection that is already in a transaction is a `ValueError`, a busy database is
 `StoreBusy`, any other failure rolls the whole refresh back and is raised unchanged.
+
+The rollup (`rollup`, spec 4.5 and 5.5) is one run with a row in `tel_rollup_run`. It takes the
+spec arguments (`conn`, `since`) plus the derive configuration and keyword only extras with
+defaults; reading `pseudonym.key` and `identity.json` is the job of the command line (M3). Steps:
+
+1. A connection that is already in a transaction is a `ValueError`, before any statement. `to_ts`
+   is the configured `now` in the millisecond form (never the time of the last event). `from_ts`
+   is `since` when given, else the `to_ts` of the last `ok` run minus `LATE_SLACK_MS` (15 minutes,
+   so a batch in flight when that run ended is seen again), else the epoch; runs that are not
+   `ok` never move it. A `since` that does not parse is a `ValueError`.
+2. The run row is inserted as `running` (`started_at` = `to_ts`) in a transaction of its own.
+3. `drain_installs`, `merge_aliases`, `sync_skill_versions`, each in its own transaction.
+4. The sessions: all of `tel_session` by (started_at, session_id) with `full`, else
+   `dirty_sessions(conn, from_ts, cfg)`; one `build_invocations` transaction each. Before a build
+   the days of the session's UNSEALED rows are read (the rebuild deletes them, and a day that
+   loses all its rows still needs a recompute). Touched days = those days, the days of the rows
+   built and the days of the alias merge. A sealed row is never rebuilt, `full` included.
+5. `refresh_measures` over the touched days at the configured `now`.
+6. The row becomes `ok` (`finished_at` = `to_ts`: the run has no clock but the configured one)
+   and `telemetry.rollup.completed` goes to the sink with exactly `run_id`, `from_ts`, `to_ts`,
+   `sessions_built` and `status`.
+
+A failure at any step marks the row `failed` with the CLASS NAME of the exception as `error` (a
+message could carry a record value) and the sessions built so far (each session is its own
+transaction, so that work stays), emits the event with status `failed`, and raises the original
+exception again. If the failed mark itself cannot be written (a database error) the row stays
+`running` and the original exception is still the one raised. Every step is idempotent, so the
+next run redoes the work. Two runs over the same data differ only in `built_at` and the run table.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from collections.abc import Collection, Mapping
@@ -113,10 +142,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from yakiire.core.clock import format_utc_ms, parse_utc
+from yakiire.core.events import NULL_SINK, EventSink
 from yakiire.core.ids import new_ulid
 from yakiire.telemetry import fileio, store_feeds
-from yakiire.telemetry.inv_write import transaction
-from yakiire.telemetry.invocations import norm_ts
+from yakiire.telemetry.inv_write import build_invocations, transaction
+from yakiire.telemetry.invocations import DeriveConfig, dirty_sessions, norm_ts
 from yakiire.telemetry.measures import (
     ANY,
     RETENTION_WINDOW,
@@ -125,7 +156,12 @@ from yakiire.telemetry.measures import (
     rebuild_daily,
     store_measures,
 )
-from yakiire.telemetry.pipeline_types import InstallAction, InstallEvent, SkillVersion
+from yakiire.telemetry.pipeline_types import (
+    InstallAction,
+    InstallEvent,
+    SkillVersion,
+    TelemetryError,
+)
 from yakiire.telemetry.pseudonym import pseudonymize
 
 IDENTITY_FILE_NAME: Final[str] = "identity.json"
@@ -488,3 +524,221 @@ def refresh_measures(
                     windows += 1
         daily = rebuild_daily(conn, touched_days)
     return RefreshSummary(windows=windows, daily=daily)
+
+
+#: How often a scheduler is meant to call `rollup`, in hours (spec 5.5). The function never sleeps.
+ROLLUP_EVERY_HOURS: Final[int] = 3
+
+#: An incremental run starts this many milliseconds before the end of the last `ok` run (15 min).
+LATE_SLACK_MS: Final[int] = 900_000
+
+#: The `from_ts` of a first run: the start of the Unix epoch, which is before every event.
+EPOCH_TS: Final[str] = "1970-01-01T00:00:00.000Z"
+
+#: The event a finished run hands to its sink (EVENTS.md, section 1).
+ROLLUP_COMPLETED_EVENT: Final[str] = "telemetry.rollup.completed"
+
+_RUNNING: Final[str] = "running"
+_OK: Final[str] = "ok"
+_FAILED: Final[str] = "failed"
+_LAST_OK_SQL: Final[str] = "SELECT max(to_ts) FROM tel_rollup_run WHERE status = 'ok'"
+_START_RUN_SQL: Final[str] = (
+    "INSERT INTO tel_rollup_run (id, started_at, finished_at, from_ts, to_ts, sessions_built,"
+    " status, error) VALUES (?, ?, NULL, ?, ?, 0, ?, NULL)"
+)
+_FINISH_RUN_SQL: Final[str] = (
+    "UPDATE tel_rollup_run SET finished_at = ?, sessions_built = ?, status = ?, error = ?"
+    " WHERE id = ?"
+)
+_ALL_SESSIONS_SQL: Final[str] = "SELECT session_id FROM tel_session ORDER BY started_at, session_id"
+_UNSEALED_DAYS_SQL: Final[str] = (
+    "SELECT DISTINCT day FROM tel_invocation WHERE session_id = ? AND t0 >= ?"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RollupSummary:
+    """What one `rollup` run did.
+
+    `run_id`, `from_ts`, `to_ts` and `status` are the values of its `tel_rollup_run` row.
+    `sessions_built` counts the sessions that were selected and rebuilt (not the rows written).
+    The rest are the counts of the steps: install events created, alias rows rewritten, skill
+    versions added, stored measure windows upserted and daily rows written.
+    """
+
+    run_id: str
+    from_ts: str
+    to_ts: str
+    sessions_built: int
+    status: str
+    installs_created: int
+    aliases_merged: int
+    skill_versions_added: int
+    windows: int
+    daily: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Feeds:
+    """The results of the three feeds that run before the sessions are built."""
+
+    installs_created: int
+    aliases_merged: int
+    alias_days: frozenset[str]
+    skill_versions_added: int
+
+
+def _starting_point(conn: sqlite3.Connection, since: str | None) -> str:
+    """`since` when given, else the end of the last `ok` run minus the slack, else the epoch."""
+    if since is not None:
+        return norm_ts(since)
+    last_ok = conn.execute(_LAST_OK_SQL).fetchone()[0]
+    if last_ok is None:
+        return EPOCH_TS
+    return format_utc_ms(max(0, parse_utc(str(last_ok)) - LATE_SLACK_MS))
+
+
+def _start_run(conn: sqlite3.Connection, *, from_ts: str, to_ts: str) -> str:
+    """Insert the `running` row in a transaction of its own (a crash leaves it visible)."""
+    run_id = new_ulid()
+    with transaction(conn):
+        conn.execute(_START_RUN_SQL, (run_id, to_ts, from_ts, to_ts, _RUNNING))
+    return run_id
+
+
+def _finish_run(
+    conn: sqlite3.Connection,
+    run_id: str,
+    *,
+    finished_at: str,
+    sessions_built: int,
+    status: str,
+    error: str | None = None,
+) -> None:
+    with transaction(conn):
+        conn.execute(_FINISH_RUN_SQL, (finished_at, sessions_built, status, error, run_id))
+
+
+def _record_failure(
+    conn: sqlite3.Connection, run_id: str, *, finished_at: str, sessions_built: int, error: str
+) -> None:
+    """Mark the run `failed`; a database error here must not hide the error that got us here."""
+    with contextlib.suppress(sqlite3.Error, TelemetryError):
+        _finish_run(
+            conn,
+            run_id,
+            finished_at=finished_at,
+            sessions_built=sessions_built,
+            status=_FAILED,
+            error=error,
+        )
+
+
+def _run_feeds(
+    conn: sqlite3.Connection,
+    cfg: DeriveConfig,
+    identity: InstallIdentity | None,
+    pseudonym_key: bytes | None,
+) -> _Feeds:
+    """Steps 1 to 3 of decision D12: the install drain, the alias merge, the skill versions."""
+    drained = drain_installs(conn, identity=identity, pseudonym_key=pseudonym_key, now=cfg.now)
+    merged = merge_aliases(conn)
+    versions = sync_skill_versions(conn)
+    return _Feeds(
+        installs_created=drained.created,
+        aliases_merged=merged.rows,
+        alias_days=merged.invocation_days,
+        skill_versions_added=versions,
+    )
+
+
+def _select_sessions(
+    conn: sqlite3.Connection, *, full: bool, from_ts: str, cfg: DeriveConfig
+) -> list[str]:
+    """Every session by (started_at, session_id) for a full run, else the dirty ones."""
+    if full:
+        return [str(row[0]) for row in conn.execute(_ALL_SESSIONS_SQL)]
+    return dirty_sessions(conn, from_ts, cfg)
+
+
+def _rebuild_session(
+    conn: sqlite3.Connection, session_id: str, cfg: DeriveConfig
+) -> frozenset[str]:
+    """Rebuild one session; the days its old unsealed rows had plus the days of the rows built.
+
+    The old days are read first because the rebuild deletes those rows, and a day that loses all
+    its rows still has to be recomputed. A sealed row is never rebuilt (`write_invocations`).
+    """
+    old_days = {str(row[0]) for row in conn.execute(_UNSEALED_DAYS_SQL, (session_id, cfg.horizon))}
+    built = build_invocations(conn, [session_id], cfg)
+    return frozenset(old_days | {row.day for row in built})
+
+
+def _emit_completed(
+    sink: EventSink, *, run_id: str, from_ts: str, to_ts: str, sessions_built: int, status: str
+) -> None:
+    sink.emit(
+        ROLLUP_COMPLETED_EVENT,
+        {
+            "run_id": run_id,
+            "from_ts": from_ts,
+            "to_ts": to_ts,
+            "sessions_built": sessions_built,
+            "status": status,
+        },
+    )
+
+
+def rollup(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None,
+    cfg: DeriveConfig,
+    full: bool = False,
+    identity: InstallIdentity | None = None,
+    pseudonym_key: bytes | None = None,
+    sink: EventSink = NULL_SINK,
+) -> RollupSummary:
+    """Run the whole rollup once (see the module text for the steps, the run row and the event)."""
+    if conn.in_transaction:
+        raise ValueError("connection is already in a transaction")
+    to_ts = norm_ts(cfg.now)
+    from_ts = _starting_point(conn, since)
+    run_id = _start_run(conn, from_ts=from_ts, to_ts=to_ts)
+    sessions_built = 0
+    status = _FAILED  # stays so for an error and for an interrupt; set to ok at the very end
+    try:
+        feeds = _run_feeds(conn, cfg, identity, pseudonym_key)
+        touched = set(feeds.alias_days)
+        for session_id in _select_sessions(conn, full=full, from_ts=from_ts, cfg=cfg):
+            touched.update(_rebuild_session(conn, session_id, cfg))
+            sessions_built += 1
+        refreshed = refresh_measures(conn, touched_days=sorted(touched), now=cfg.now)
+        _finish_run(conn, run_id, finished_at=to_ts, sessions_built=sessions_built, status=_OK)
+        status = _OK
+    except Exception as exc:
+        _record_failure(
+            conn, run_id, finished_at=to_ts, sessions_built=sessions_built, error=type(exc).__name__
+        )
+        raise
+    finally:
+        _emit_completed(
+            sink,
+            run_id=run_id,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            sessions_built=sessions_built,
+            status=status,
+        )
+    return RollupSummary(
+        run_id=run_id,
+        from_ts=from_ts,
+        to_ts=to_ts,
+        sessions_built=sessions_built,
+        status=status,
+        installs_created=feeds.installs_created,
+        aliases_merged=feeds.aliases_merged,
+        skill_versions_added=feeds.skill_versions_added,
+        windows=refreshed.windows,
+        daily=refreshed.daily,
+    )
