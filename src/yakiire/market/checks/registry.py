@@ -12,10 +12,12 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
+from yakiire.market.checks.area import AreaCheck
 from yakiire.market.checks.hygiene import HygieneCheck
 from yakiire.market.checks.layout import HashCapsCheck, LayoutCheck, SkillsCheck, SymlinkCheck
 from yakiire.market.checks.manifest import ManifestCheck
 from yakiire.market.checks.names import NamesCheck
+from yakiire.market.checks.retire import RetireCheck
 from yakiire.market.ci_model import Check
 
 __all__ = ["all_checks", "ordered_checks"]
@@ -30,6 +32,8 @@ _REGISTERED: Final[tuple[Check, ...]] = (
     HashCapsCheck(),
     ManifestCheck(),
     NamesCheck(),
+    AreaCheck(),
+    RetireCheck(),
 )
 
 
