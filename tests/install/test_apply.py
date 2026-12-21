@@ -266,6 +266,10 @@ def test_a_token_that_proves_another_hash_than_the_plan_is_refused_before_any_wr
     assert_nothing_written(apply_world, probe)
 
 
+def drop_event(**fields: object) -> None:
+    """A ledger sink that keeps nothing."""
+
+
 def skipped_tokens(
     apply_world: aw.ApplyWorld, op: PlannedOp
 ) -> tuple[PlannedOp, dict[GateKey, GateToken]]:
@@ -297,7 +301,7 @@ def test_a_skipped_gate_with_a_ledger_sink_passes_the_preflight(
     apply_world: aw.ApplyWorld,
 ) -> None:
     op, tokens = skipped_tokens(apply_world, aw.skill_op(apply_world, "codex", "slugify"))
-    report = run(apply_world, [op], tokens, skipped_gate=lambda event: None)
+    report = run(apply_world, [op], tokens, skipped_gate=drop_event)
     assert statuses(report) == ["applied"]
 
 
@@ -656,7 +660,7 @@ def test_the_exclude_writer_of_the_context_receives_the_live_project_skills(
     assert excluded.calls == [(apply_world.roots.scope_root("project"), ("slugify",))]
 
 
-# --- the withdraw hook and the stubs of part 2 ------------------------------------------------
+# --- the withdraw hook ------------------------------------------------------------------------
 
 
 def test_the_withdraw_hook_runs_before_the_folder_is_deleted(apply_world: aw.ApplyWorld) -> None:
@@ -692,28 +696,6 @@ def test_a_refusing_withdraw_hook_keeps_the_folder_the_row_and_the_adapter_call(
     assert probe.seen == []
     assert canonical(apply_world, "slugify").is_dir()
     assert [row.status for row in apply_world.db.store.installs()] == ["installed"]
-
-
-def test_the_dry_run_branch_is_a_stub_until_w8_u6b_and_writes_nothing(
-    apply_world: aw.ApplyWorld,
-) -> None:
-    ops, tokens = planned(apply_world, [("codex", "slugify")])
-    probe = Probe()
-    with pytest.raises(NotImplementedError):
-        run(apply_world, ops, tokens, probe, options=ApplyOptions(dry_run=True))
-    assert_nothing_written(apply_world, probe)
-
-
-def test_a_native_install_is_a_stub_until_w8_u6b_and_writes_nothing(
-    apply_world: aw.ApplyWorld,
-) -> None:
-    op = native_op(apply_world, "install")
-    tokens = aw.gate_tokens(apply_world, [op])
-    hashed = replace(op, source_sha256=tokens[key_of(op)].source_sha256)
-    probe = Probe()
-    with pytest.raises(NotImplementedError):
-        run(apply_world, [hashed], tokens, probe, registry_for=ok_registry)
-    assert_nothing_written(apply_world, probe)
 
 
 # --- misuse -----------------------------------------------------------------------------------

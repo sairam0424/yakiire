@@ -1,4 +1,4 @@
-"""apply_plan: the one write driver of an InstallPlan (S03 step 16, part 1 of 2: W8-U6a).
+"""apply_plan: the one write driver of an InstallPlan (S03 step 16, W8-U6a and W8-U6b).
 
 Library code: nothing registers it in the root CLI. It starts no process of its own and reads no
 environment or home folder; every collaborator arrives in the `ApplyContext`.
@@ -10,7 +10,9 @@ event, so a refusal leaves the disk exactly as it was:
    E_SECURITY_GATE `no_gate_evidence`;
 2. that token proves the hash the planner put on the op, else `plan_gate_mismatch`;
 3. an item whose token says the scan was skipped (`--no-scan`) needs a ledger sink in the context,
-   else `skip_not_recorded` (the sink is appended to in W8-U6b);
+   else `skip_not_recorded`; a native install, update or repair needs `ctx.registry_for` (it
+   verifies the registered copy: ValueError without it) and is refused with
+   `native_installs_refused` when `options.native_policy` is `refuse`, before any CLI call;
 4. `targets.refuse_poisoned(plan.ops, roots)` checks every remove op (E_PATH_ESCAPE) and returns the
    folders that may be deleted; a remove op is run only when its folder is a MEMBER of that set, the
    result is never zipped with the plan by position (a native remove has no folder, so a positional
@@ -19,10 +21,34 @@ event, so a refusal leaves the disk exactly as it was:
    `W_REGISTRY_VERSION` when the plugin registry is unknown or unreadable (a plan with a native
    remove needs `ctx.registry_for`, else ValueError).
 
-Not here yet (W8-U6b, each raises before any write): the dry-run branch, the native install
-verification and rollback, the `native_policy` refusal, the append to the skipped-gate sink and
-the handling of an interrupt. This part therefore refuses a native install, update or repair with
-NotImplementedError and a dry run with NotImplementedError, both in the preflight.
+A DRY RUN runs that same preflight (so it refuses what the real run would refuse) and then returns
+one outcome per op: `would_apply` for a change or remove, `noop` and `skipped` as planned. It never
+calls `adapters_for`, builds no applier, stages nothing, opens no database transaction and records
+nothing, so it creates neither the database nor a state file nor a skills folder.
+
+NATIVE CLAUDE (D-2 option 1, fail closed). After `ClaudeAdapter.apply` of a native install, update
+or repair, `native_gate.verify_native` hashes the folder the registry names and the row stores that
+path and hash. When the verdict is a refusal the failure is E_SECURITY_GATE (exit 3, later ops
+halted) and the plugin is treated by what the op was:
+
+- an INSTALL is rolled back by the matching native remove, run through `guard_destructive` (a
+  registry that is unknown or unreadable skips the rollback and warns `W_REGISTRY_VERSION`); nothing
+  is recorded;
+- an UPDATE or REPAIR keeps the plugin (an uninstall would take away what the user had before),
+  marks the stored row drifted and warns `W_UNSCANNED` that the registered copy is unverified.
+
+`MemberCandidate.member_hashes` holds hashes without skill names, so no name-to-hash map is built
+here: the recorder's own `native_skills` callback reads the verified folder (`row.target_path`).
+
+The SKIPPED-GATE TRACE: an item whose token says the scan was skipped appends one event through
+`ctx.skipped_gate(kind=, name=, origin=, folder_hash=, tier=, actor=)`, once per item and only after
+the op that carried it was recorded (a failed record appends nothing). `install` does not import
+`supplychain`: the caller passes a sink that builds `skipped_gate_event(**fields)` and appends it to
+its ledger. A sink that raises fails that op with E_SECURITY_GATE `skip_not_recorded` (the row stays
+recorded; PROPOSAL: a skipped gate without its trace is a security failure, so it halts the run).
+
+`KeyboardInterrupt` and `SystemExit` are never swallowed: every op that finished was recorded before
+the next one ran, so the rerun finds them as they were left.
 
 EXECUTION runs the ops in plan order. `adapters_for(applier)` is called AFTER the preflight with the
 `GatedDirectoryApplier` built from the context, and each op goes through the public
@@ -54,7 +80,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, Protocol
 
 from yakiire.core.ids import UlidGenerator
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
@@ -78,11 +104,18 @@ from yakiire.install.dir_applier import (
     canonical_dir_of,
 )
 from yakiire.install.dir_links import DIR_MODES
-from yakiire.install.errors import InstallError, install_error
+from yakiire.install.errors import InstallError, install_error, scrub_text
 from yakiire.install.events import Actor
+from yakiire.install.gate import UNSCANNED_WARNING
 from yakiire.install.gate_plan import GATED_OPS, GateKey, key_of
 from yakiire.install.gate_token import GateToken
-from yakiire.install.native_gate import NativePolicy
+from yakiire.install.native_gate import (
+    REASON_REFUSED,
+    VERIFIED_OPS,
+    NativePolicy,
+    NativeVerdict,
+    verify_native,
+)
 from yakiire.install.op_rows import row_for, row_id_for
 from yakiire.install.plan_model import InstallPlan, PlanWarning, op_key
 from yakiire.install.reconcile import CLAUDE_DIR
@@ -92,14 +125,36 @@ from yakiire.install.seam import AgentId, InstalledRow, OpResult, PlannedOp
 from yakiire.install.store import InstallRecorder, InstallStore, RecordOutcome
 from yakiire.install.targets import refuse_poisoned
 
-# The event the ledger sink receives lives in `supplychain`; `install` does not import that package.
-type SkippedGateSink = Callable[..., object]
+
+class SkippedGateSink(Protocol):
+    """Appends the ledger event of an install whose scan was skipped (`--no-scan`, R-6).
+
+    The fields are those of `supplychain.gate_skipped.skipped_gate_event`; the caller's sink builds
+    that event and appends it, because `install` does not import `supplychain`.
+    """
+
+    def __call__(
+        self,
+        *,
+        kind: str,
+        name: str,
+        origin: str,
+        folder_hash: str | None,
+        tier: str | None,
+        actor: str,
+    ) -> object: ...
+
 
 PASSIVE_OPS: Final = frozenset({"noop", "skip"})
 REASON_SKIP_NOT_RECORDED: Final = "skip_not_recorded"
 REASON_POISONED_TARGET: Final = "poisoned_target"
 REASON_WITHDRAW_FAILED: Final = "withdraw_failed"
 NOTE_HALTED: Final = "halted_after_security_failure"
+NOTE_DRY_RUN: Final = "dry_run"
+NOTE_ROLLED_BACK: Final = "native_rolled_back"
+NOTE_ROLLBACK_SKIPPED: Final = "native_rollback_skipped"
+NOTE_ROLLBACK_FAILED: Final = "native_rollback_failed"
+NOTE_KEPT_UNVERIFIED: Final = "native_kept_unverified"
 CODE_LOCAL_MODIFICATION: Final = "E_LOCAL_MODIFICATION"
 CODE_NO_CODE: Final = "E_AGENT_CMD_FAILED"  # a failed result that names no code of its own
 
@@ -148,6 +203,7 @@ class _Step:
     outcome: OpOutcome
     event_ids: tuple[str, ...] = ()
     refreshed: bool | None = None
+    warnings: tuple[PlanWarning, ...] = ()
 
 
 def apply_plan(
@@ -159,6 +215,8 @@ def apply_plan(
 ) -> ApplyReport:
     """Apply `plan` op by op (see the module text); the preflight raises before any write."""
     checked = _preflight(plan, db, ctx)
+    if ctx.options.dry_run:
+        return ApplyReport(tuple(_would(op) for op in checked.ops), checked.warnings)
     applier = GatedDirectoryApplier(
         ctx.roots,
         ctx.tokens,
@@ -180,15 +238,12 @@ def apply_plan(
 def _preflight(plan: InstallPlan, db: sqlite3.Connection, ctx: ApplyContext) -> _Checked:
     if db.in_transaction:
         raise ValueError("apply_plan records one transaction per op: it cannot run inside one")
-    if ctx.options.dry_run:
-        raise NotImplementedError("the dry-run branch lands in W8-U6b")
     changes = tuple(op for op in plan.ops if op.op in GATED_OPS)
     for op in changes:
         _require_evidence(op, ctx)
     if ctx.skipped_gate is None:
         _require_no_skipped_gate(changes, ctx)
-    if any(op.mode == "native" for op in changes):
-        raise NotImplementedError("the native install verification lands in W8-U6b")
+    _require_native_ready(tuple(op for op in changes if op.mode == "native"), ctx)
     folders = frozenset(refuse_poisoned(plan.ops, ctx.roots))
     ops, warnings = _guard_registry(plan, ctx)
     return _Checked(ops, (*plan.warnings, *warnings), folders)
@@ -230,6 +285,31 @@ def _require_no_skipped_gate(changes: tuple[PlannedOp, ...], ctx: ApplyContext) 
             )
 
 
+def _require_native_ready(natives: tuple[PlannedOp, ...], ctx: ApplyContext) -> None:
+    """A native change op needs the policy to allow it and a registry reader to verify its copy."""
+    if not natives:
+        return
+    if ctx.options.native_policy == "refuse":
+        op = natives[0]
+        raise install_error(
+            "E_SECURITY_GATE",
+            f"{op.name}: native installs are refused by the run's policy: nothing was written",
+            {"reason": REASON_REFUSED, "plugin": op.plugin or op.name, "item": _item_of(op)},
+        )
+    if ctx.registry_for is None:
+        raise ValueError("a native install, update or repair needs ctx.registry_for to verify it")
+
+
+def _would(op: PlannedOp) -> OpOutcome:
+    """What a dry run reports for `op`: the plan's own noop and skip, `would_apply` otherwise."""
+    result = OpResult(op, True, notes=(NOTE_DRY_RUN,))
+    if op.op == "noop":
+        return OpOutcome(op, "noop", result=result)
+    if op.op == "skip":
+        return OpOutcome(op, "skipped", result=result)
+    return OpOutcome(op, "would_apply", result=result)
+
+
 def _guard_registry(
     plan: InstallPlan, ctx: ApplyContext
 ) -> tuple[tuple[PlannedOp, ...], tuple[PlanWarning, ...]]:
@@ -254,6 +334,8 @@ def _execute(
 ) -> ApplyReport:
     outcomes: list[OpOutcome] = []
     event_ids: list[str] = []
+    warnings: list[PlanWarning] = []
+    traced: frozenset[GateKey] = frozenset()
     refreshed = False
     halted = False
     for op in checked.ops:
@@ -261,11 +343,61 @@ def _execute(
             outcomes.append(_halted(op))
             continue
         step = _run_op(op, adapters, ctx, checked.folders)
+        key = _untraced_key(step, ctx, traced)
+        if key is not None:
+            step = _trace_skipped_gate(step, key, ctx)
+            traced = traced | {key}
         outcomes.append(step.outcome)
         event_ids.extend(step.event_ids)
+        warnings.extend(step.warnings)
         refreshed = refreshed if step.refreshed is None else step.refreshed
         halted = _is_security_halt(step.outcome)
-    return ApplyReport(tuple(outcomes), checked.warnings, tuple(event_ids), refreshed)
+    return ApplyReport(tuple(outcomes), (*checked.warnings, *warnings), tuple(event_ids), refreshed)
+
+
+def _untraced_key(step: _Step, ctx: ApplyContext, traced: frozenset[GateKey]) -> GateKey | None:
+    """The key of an item that was just applied with a skipped scan and has no trace yet."""
+    op = step.outcome.op
+    if step.outcome.status != "applied" or op.op not in GATED_OPS or ctx.skipped_gate is None:
+        return None
+    key = key_of(op)
+    return key if ctx.tokens[key].skipped_gate and key not in traced else None
+
+
+def _trace_skipped_gate(step: _Step, key: GateKey, ctx: ApplyContext) -> _Step:
+    """Append the skipped-gate event after the record; a failing sink fails that op."""
+    sink = ctx.skipped_gate
+    if sink is None:  # unreachable: _untraced_key returned a key only with a sink
+        return step
+    token = ctx.tokens[key]
+    outcome = step.outcome
+    try:
+        sink(
+            kind=key.kind,
+            name=key.name,
+            origin=key.marketplace,
+            folder_hash=token.source_sha256,
+            tier=token.candidate.tier,
+            actor=ctx.options.actor,
+        )
+    except Exception as error:  # caller code (a ledger): the op is recorded, so fail it loudly
+        failure = install_error(
+            "E_SECURITY_GATE",
+            f"{outcome.op.name} was installed but its skipped-gate event could not be written "
+            f"({type(error).__name__})",
+            {"reason": REASON_SKIP_NOT_RECORDED, "item": _item_of(outcome.op)},
+        )
+        failure.__cause__ = error
+        failed = OpOutcome(
+            outcome.op,
+            "failed",
+            result=outcome.result,
+            error=failure,
+            rows=outcome.rows,
+            reload=outcome.reload,
+        )
+        return replace(step, outcome=failed)
+    return step
 
 
 def _is_security_halt(outcome: OpOutcome) -> bool:
@@ -298,6 +430,8 @@ def _run_op(
         return _Step(OpOutcome(op, "failed", error=error))
     if not result.ok:
         return _failed_result(op, result, ctx)
+    if op.mode == "native" and op.op in VERIFIED_OPS:
+        return _verified_native(op, result, adapter, ctx)
     return _applied(op, result, adapter, ctx)
 
 
@@ -361,7 +495,9 @@ def _derived_target(op: PlannedOp, roots: Roots) -> Path:
     return roots.scope_root(op.scope).joinpath(*CLAUDE_DIR, canonical.name)
 
 
-def _rows_to_record(op: PlannedOp, result: OpResult, ctx: ApplyContext) -> tuple[InstalledRow, ...]:
+def _rows_to_record(
+    op: PlannedOp, result: OpResult, ctx: ApplyContext, verdict: NativeVerdict | None
+) -> tuple[InstalledRow, ...]:
     existing = _existing_row(ctx.store, op)
     if op.op == "remove":
         return () if existing is None else (existing,)
@@ -370,17 +506,23 @@ def _rows_to_record(op: PlannedOp, result: OpResult, ctx: ApplyContext) -> tuple
         op,
         result,
         source_sha256=token.source_sha256,
-        installed_sha256=result.installed_sha256,
-        target_path=_derived_target(op, ctx.roots),
+        installed_sha256=result.installed_sha256 if verdict is None else verdict.installed_sha256,
+        target_path=_derived_target(op, ctx.roots) if verdict is None else verdict.install_path,
         row_id=row_id_for(existing, "" if existing is not None else ctx.ids.new()),
         existing=existing,
     )
     return (row,)
 
 
-def _applied(op: PlannedOp, result: OpResult, adapter: AgentAdapter, ctx: ApplyContext) -> _Step:
+def _applied(
+    op: PlannedOp,
+    result: OpResult,
+    adapter: AgentAdapter,
+    ctx: ApplyContext,
+    verdict: NativeVerdict | None = None,
+) -> _Step:
     try:
-        rows = _rows_to_record(op, result, ctx)
+        rows = _rows_to_record(op, result, ctx, verdict)
     except (InstallError, ValueError) as error:
         return _record_failed(op, result, f"{type(error).__name__}: {error}")
     recorded = _record(op, result, rows, ctx)
@@ -403,6 +545,11 @@ def _failed_result(op: PlannedOp, result: OpResult, ctx: ApplyContext) -> _Step:
     failed = OpOutcome(op, "failed", result=result, error=error)
     if error.code != CODE_LOCAL_MODIFICATION:
         return _Step(failed)
+    return _drifted(failed, result, op, ctx)
+
+
+def _drifted(failed: OpOutcome, result: OpResult, op: PlannedOp, ctx: ApplyContext) -> _Step:
+    """`failed` plus the stored row marked drifted (when there is one and the database allows)."""
     existing = _existing_row(ctx.store, op)
     if existing is None:
         return _Step(failed)
@@ -423,3 +570,74 @@ def _error_of(op: PlannedOp, result: OpResult) -> InstallError:
         details["reason"] = LOCK_BUSY
     message = result.notes[-1] if result.notes else f"{op.name} was not applied"
     return install_error(code, message, details)
+
+
+# --- native Claude: verify the registered copy -------------------------------------------------
+
+
+def _verified_native(
+    op: PlannedOp, result: OpResult, adapter: AgentAdapter, ctx: ApplyContext
+) -> _Step:
+    """Hash the folder the registry names after the CLI ran; record it, or fail closed (D-2)."""
+    if ctx.registry_for is None:  # unreachable: the preflight refused a native op without it
+        raise ValueError("a native install, update or repair needs ctx.registry_for to verify it")
+    registry = ctx.registry_for(ctx.roots)
+    try:
+        verdict = verify_native(
+            op, ctx.tokens[key_of(op)], registry, policy=ctx.options.native_policy
+        )
+    except InstallError as error:
+        if op.op == "install":
+            return _rolled_back(op, adapter, error, registry)
+        return _kept_unverified(op, result, error, ctx)
+    return _applied(op, result, adapter, ctx, verdict)
+
+
+def _unverified_warning(op: PlannedOp, error: InstallError) -> PlanWarning:
+    reason = error.details.get("reason", "unknown")
+    item = scrub_text(f"{op.plugin or op.name}@{op.marketplace}")
+    return PlanWarning(
+        UNSCANNED_WARNING,
+        op.agent,
+        item,
+        scrub_text(f"the registered copy is unverified ({reason})"),
+    )
+
+
+def _rolled_back(
+    op: PlannedOp, adapter: AgentAdapter, error: InstallError, registry: RegistryRead
+) -> _Step:
+    """A failed INSTALL is undone by the matching remove; nothing is recorded."""
+    removal = replace(
+        op,
+        op="remove",
+        source_sha256=None,
+        installed_sha256=None,
+        notes=(*op.notes, NOTE_ROLLED_BACK),
+    )
+    (guarded,), warnings = guard_destructive((removal,), registry)
+    note = _uninstall(guarded, adapter) if guarded.op == "remove" else NOTE_ROLLBACK_SKIPPED
+    remains = (_unverified_warning(op, error),) if note != NOTE_ROLLED_BACK else ()
+    result = OpResult(op, False, error_code=error.code, notes=(error.message, note))
+    return _Step(
+        OpOutcome(op, "failed", result=result, error=error), warnings=(*warnings, *remains)
+    )
+
+
+def _uninstall(removal: PlannedOp, adapter: AgentAdapter) -> str:
+    try:
+        undone = adapter.apply(removal)
+    except InstallError:
+        return NOTE_ROLLBACK_FAILED
+    return NOTE_ROLLED_BACK if undone.ok else NOTE_ROLLBACK_FAILED
+
+
+def _kept_unverified(
+    op: PlannedOp, result: OpResult, error: InstallError, ctx: ApplyContext
+) -> _Step:
+    """A failed UPDATE or REPAIR keeps the plugin, marks the row drifted and warns."""
+    kept = replace(
+        result, ok=False, error_code=error.code, notes=(*result.notes, NOTE_KEPT_UNVERIFIED)
+    )
+    step = _drifted(OpOutcome(op, "failed", result=kept, error=error), kept, op, ctx)
+    return replace(step, warnings=(*step.warnings, _unverified_warning(op, error)))
