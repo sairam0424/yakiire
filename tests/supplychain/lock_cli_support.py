@@ -26,7 +26,12 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from tests.supplychain.ledger_support import Store
+    from yakiire.supplychain.ledger import Ledger, LedgerEvent
+    from yakiire.supplychain.lockfile import LockEntry, Lockfile
 
 SRC_PACKAGE: Final = Path(__file__).resolve().parents[2] / "src" / "yakiire" / "supplychain"
 NEW_MODULE_GLOBS: Final = (
@@ -253,3 +258,83 @@ def _names_final(annotation: ast.expr) -> bool:
     if isinstance(target, ast.Attribute):
         return target.attr == "Final"
     return isinstance(target, ast.Name) and target.id == "Final"
+
+
+# --- the lock-plus-ledger transaction (unit U3) -------------------------------------------------
+
+LOCK_CHANGED_NAME: Final = "security.lock.changed"
+BASIC_HEX: Final = "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d"
+# The payload of `security.lock.changed` for `lock add` of the golden entry: the key order is the
+# one of `events.PAYLOAD_KEYS`, the hash is bare hex (it survives `events.clean_text` unchanged).
+GOLDEN_LOCK_CHANGED: Final[Mapping[str, object]] = {
+    "key": "skill:basic@local",
+    "action": "add",
+    "folder_hash": BASIC_HEX,
+    "tier": "external",
+}
+
+
+def real_ledger(tmp_path: Path) -> "tuple[Ledger, Store]":
+    """A real ledger (store, chain and mirror under `tmp_path/state`) with a stepping clock."""
+    from tests.supplychain.ledger_support import make_store, open_ledger
+
+    store = make_store(tmp_path)
+    return open_ledger(store), store
+
+
+def adding(entry: "LockEntry") -> "Callable[[Lockfile], Lockfile]":
+    """A `change` for the lock transaction that adds `entry`."""
+
+    def change(lock: "Lockfile") -> "Lockfile":
+        from yakiire.supplychain.lockfile import with_entry
+
+        return with_entry(lock, entry.key, entry)
+
+    return change
+
+
+class ProbeLedger:
+    """A real ledger behind a recorder, for the order and failure tests of the transaction.
+
+    `calls` holds `(event, subject_key)` of every append asked for, in order. `before(index)` runs
+    at the start of append number `index` (a test reads the lock bytes there). `fail_before` maps an
+    index to the error raised instead of the append; `fail_after` maps an index to the error raised
+    AFTER the real ledger stored the row, which is what a failed mirror write looks like.
+    """
+
+    def __init__(
+        self,
+        inner: "Ledger",
+        *,
+        before: Callable[[int], None] | None = None,
+        fail_before: Mapping[int, Exception] | None = None,
+        fail_after: Mapping[int, Exception] | None = None,
+    ) -> None:
+        self.inner = inner
+        self.calls: list[tuple[str, str]] = []
+        self._before = before
+        self._fail_before = dict(fail_before or {})
+        self._fail_after = dict(fail_after or {})
+
+    def append(
+        self,
+        event: str,
+        subject_key: str,
+        *,
+        folder_hash: str | None,
+        tier: str | None,
+        actor: str,
+        detail: Mapping[str, object],
+    ) -> "LedgerEvent":
+        index = len(self.calls)
+        self.calls.append((event, subject_key))
+        if self._before is not None:
+            self._before(index)
+        if index in self._fail_before:
+            raise self._fail_before[index]
+        stored = self.inner.append(
+            event, subject_key, folder_hash=folder_hash, tier=tier, actor=actor, detail=detail
+        )
+        if index in self._fail_after:
+            raise self._fail_after[index]
+        return stored
