@@ -98,16 +98,19 @@ PRODUCERS: Final[Mapping[str, tuple[tuple[str, str], ...]]] = MappingProxyType(
     }
 )
 
-# A path: an absolute one, `~/`, `./`, `../`, a drive letter, a UNC share. At the start of the text,
-# or after a space or one of `= ( [ { < " ' : , ;`, a path may start; so may one after the scheme
-# `file://` (any host), also when a VCS prefix names it (`git+file:///home/a/r`); a name that ends
-# in `file` (`profile://host/x`) is no such scheme. A slash that follows no such character is plain
-# text (`and/or`, `1/2`), and an origin (`git:github.com/o/r`) or an identity URL
-# (`https://github.com/o/r`, whose `//` is not followed by a name at once) is not a path. Every part
+# A path: an absolute one, `~/`, `./`, `../`, a drive letter, a UNC share. At the start of the text
+# or after ANY character that is not an ASCII letter, a digit, `_`, `-`, `.`, `~`, `/` or a
+# backslash, a path may start (after a space, `=`, `(`, `|`, `>`, a backtick, a quote, a letter with
+# an accent...): those are the characters that a file name, an origin or an ordinary word puts
+# right before a slash, so they keep it plain (`and/or`, `1/2`, `a/b`, `x-/y`). So may a path
+# after the scheme `file://` (any host), also when a VCS prefix names it (`git+file:///home/a/r`);
+# a name that ends in `file` (`profile://host/x`) is no such scheme. An origin
+# (`git:github.com/o/r`) and an identity URL (`https://github.com/o/r`, whose `//` is not followed
+# by a name at once) are not paths. The boundary is a one-character lookbehind and every part
 # reads a few characters at each position, so the search is linear in the text.
 _PATH: Final = re.compile(
     r"^(?:~|\.{1,2})?/|^[A-Za-z]:[\\/]|\\\\"
-    r"|[\s=(\[{<\"':,;](?:(?:~|\.{1,2})?/[^\s/]|[A-Za-z]:[\\/])"
+    r"|(?<![A-Za-z0-9_\-.~/\\])(?:(?:~|\.{1,2})?/[^\s/]|[A-Za-z]:[\\/])"
     r"|(?<![A-Za-z0-9])(?i:file)://[^\s/]*/[^\s/]"
 )
 

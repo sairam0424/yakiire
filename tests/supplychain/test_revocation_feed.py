@@ -276,7 +276,8 @@ def test_the_age_of_the_feed_is_read_from_generated_at_and_not_from_the_fetch_ti
     assert feed_age_hours(conn, now_ms=T0) == pytest.approx(240.0)
     assert StoreRevocations(conn, FixedClock(T0)).feed_age_hours == pytest.approx(240.0)
     apply_feed(conn, feed_text(serial=1, generated_at="2026-12-15T10:00:00Z"), source="import")
-    assert feed_age_hours(conn, now_ms=T0) == pytest.approx(24.0)
+    # D-6: the oldest feed decides, so the fresh import (24 hours) does not hide the stale one
+    assert feed_age_hours(conn, now_ms=T0) == pytest.approx(240.0)
 
 
 def test_a_stored_time_in_the_future_or_garbage_is_stale_or_an_error(tmp_path: Path) -> None:
@@ -354,14 +355,14 @@ def test_the_largest_serial_is_the_one_of_the_spec() -> None:
     assert revocation.MAX_SERIAL == _MAX_SERIAL
 
 
-@pytest.mark.parametrize("serial", [0, 1, _MAX_SERIAL])
+@pytest.mark.parametrize("serial", [0, 1, _MAX_SERIAL - 1])
 def test_a_serial_in_range_is_accepted(serial: int) -> None:
     from yakiire.supplychain.revocation import parse_feed
 
     assert parse_feed(feed_text(serial=serial)).serial == serial
 
 
-@pytest.mark.parametrize("serial", [-1, _MAX_SERIAL + 1])
+@pytest.mark.parametrize("serial", [-1, _MAX_SERIAL, _MAX_SERIAL + 1])
 def test_a_serial_out_of_range_is_refused(serial: int) -> None:
     from yakiire.supplychain.revocation import FeedError, parse_feed
 
@@ -371,17 +372,19 @@ def test_a_serial_out_of_range_is_refused(serial: int) -> None:
     assert "serial" in str(caught.value)
 
 
-def test_serial_zero_and_the_largest_serial_are_imported_and_ordered(tmp_path: Path) -> None:
+def test_serial_zero_and_the_last_allowed_serial_are_imported_and_ordered(tmp_path: Path) -> None:
     conn = open_home(tmp_path)
 
     first = apply_feed(conn, feed_text(serial=0))
     again = apply_feed(conn, feed_text(serial=0))
-    last = apply_feed(conn, feed_text(serial=_MAX_SERIAL, entries=[skill_entry(summary="last")]))
-    older = apply_feed(conn, feed_text(serial=_MAX_SERIAL - 1))
+    last = apply_feed(
+        conn, feed_text(serial=_MAX_SERIAL - 1, entries=[skill_entry(summary="last")])
+    )
+    older = apply_feed(conn, feed_text(serial=_MAX_SERIAL - 2))
 
     assert (first.status, again.status, last.status) == ("applied", "noop", "applied")
     assert (older.status, older.reason) == ("rejected", "feed_serial_rollback")
-    assert table(conn, "sec_feed_state")[0]["serial"] == _MAX_SERIAL
+    assert table(conn, "sec_feed_state")[0]["serial"] == _MAX_SERIAL - 1
 
 
 @pytest.mark.parametrize("text", ["[" * 100_000, '{"a":' * 100_000])

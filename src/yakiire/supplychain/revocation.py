@@ -2,8 +2,9 @@
 
 A feed (`yakiire.security.revocations/1`) is parsed strictly: an unknown key, a bad hash or a
 `name` target without an `asset_kind` is a `FeedError` that says where and never quotes the input.
-An import is one transaction per source, keyed by the serial the feed carries (S12G-5):
+An import is one transaction per feed, keyed by the serial the feed carries (S12G-5):
 
+* a feed that is not known to be authentic is rejected before anything is read or written (D-6);
 * a lower serial is a rollback: rejected, nothing changes, a `fail` ledger event is requested;
 * an equal serial of the same subject is a no-op, and of another subject is rejected the same way;
 * a `generated_at` in the future (beyond five minutes of clock skew) is refused;
@@ -15,8 +16,17 @@ that owns the ledger to append. `is_revoked` matches the five kinds in the order
 hash, name with its `asset_kind`, publisher, signer; an installed asset is tested under every hash
 it is given (D-X-8); a store that cannot be read raises `StoreError`, it never means "none
 revoked" (S12G-6). `StoreRevocations` is the `RevocationView` of the gate over a connection.
-Known limits (S12G-5, not built here): the signed `expires` field, the check that a feed once seen
-is never missing (needs the lock or the ledger), and the monotonic check of `index.json`.
+A serial is `0 <= serial < MAX_SERIAL`: a feed with the largest value could never be followed, so
+the channel would freeze (D-6). `import_feed` takes the caller's word that the feed is authentic;
+only a verified fetcher may say so and none exists in segment 2, so nothing on the command line
+reaches `import_feed`. The serial, rollback and reuse checks and the state row belong to one FEED:
+the state key is the source class when no `feed_id` is given and `source:feed_id` when one is, so
+two marketplaces keep two counters (D-6). The entries of every feed of one class are still stored
+under that plain class (the column has a CHECK), so two feeds of a class that name the same target
+share its row. Known limits (S12G-5, not built here): the signed `expires` field, the check that a
+feed once seen is never missing (needs the lock or the ledger), the monotonic check of `index.json`,
+a limit on how far a serial may jump, and the entry rows shared by feeds of one class (documented
+for W12).
 """
 
 import hashlib
@@ -63,7 +73,7 @@ type ImportStatus = Literal["applied", "noop", "rejected"]
 SCHEMA: Final = "yakiire.security.revocations/1"
 MAX_CLOCK_SKEW_MS: Final = 300_000
 MAX_ENTRIES: Final = 100_000
-MAX_SERIAL: Final = 2**63 - 1
+MAX_SERIAL: Final = 2**63 - 1  # the first value a feed may NOT carry: it would end the serials
 _HOUR_MS: Final = 3_600_000
 _CHUNK: Final = 500
 _NOTE_MAX: Final = 500
@@ -71,6 +81,7 @@ _FEED_KEYS: Final = frozenset({"schema", "serial", "generated_at", "entries"})
 _ENTRY_KEYS: Final = frozenset({"id", "status", "kind", "summary", "references", "target"})
 _ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _SHA: Final = re.compile(r"[0-9a-f]{64}")
+_FEED_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ASSET_KINDS: Final = ("skill", "plugin")
 _TARGET_FIELD: Final[Mapping[str, str]] = {
     "skill_sha256": "sha256",
@@ -262,8 +273,8 @@ def parse_feed(text: str) -> Feed:
     if root["schema"] != SCHEMA:
         raise FeedError(_WHERE, f"schema is not {SCHEMA}")
     serial = root["serial"]
-    if isinstance(serial, bool) or not isinstance(serial, int) or not 0 <= serial <= MAX_SERIAL:
-        raise FeedError(_WHERE, "serial is not a non-negative integer")
+    if isinstance(serial, bool) or not isinstance(serial, int) or not 0 <= serial < MAX_SERIAL:
+        raise FeedError(_WHERE, "serial is not a non-negative integer below the largest serial")
     generated = root["generated_at"]
     try:
         parse_utc(generated if isinstance(generated, str) else "")
@@ -337,28 +348,38 @@ def _upsert(
     return row_id
 
 
-def _rejected(feed: Feed, source: RevocationSource, reason: str, stored: int | None) -> FeedImport:
+def _state_key(source: RevocationSource, feed_id: str) -> str:
+    """The `sec_feed_state.source` key of one feed: the class itself when `feed_id` is empty, so
+    every stored row and call of before is unchanged, else `source:feed_id`. A `feed_id` has no `:`
+    and so cannot be, or mimic, a class name. An invalid one is a `FeedError` that does not quote
+    it."""
+    if feed_id == "":
+        return source
+    if _FEED_ID.fullmatch(feed_id) is None:
+        raise FeedError(_WHERE, "feed_id is not 1 to 64 characters of A-Z, a-z, 0-9, '.', '_', '-'")
+    return f"{source}:{feed_id}"
+
+
+def _rejected(feed: Feed, key: str, reason: str, stored: int | None) -> FeedImport:
     detail: dict[str, object] = {"reason": reason, "serial": feed.serial, "stored_serial": stored}
-    request = LedgerRequest("fail", f"feed:{source}", detail)
+    request = LedgerRequest("fail", f"feed:{key}", detail)
     return FeedImport("rejected", reason, feed.serial, 0, request)
 
 
-def _check_serial(
-    conn: sqlite3.Connection, feed: Feed, source: RevocationSource
-) -> FeedImport | None:
+def _check_serial(conn: sqlite3.Connection, feed: Feed, key: str) -> FeedImport | None:
     rows = conn.execute(
-        "SELECT serial, subject_sha256 FROM sec_feed_state WHERE source = ?", (source,)
+        "SELECT serial, subject_sha256 FROM sec_feed_state WHERE source = ?", (key,)
     ).fetchall()
     if not rows:
         return None
     stored, subject = int(rows[0][0]), str(rows[0][1])
     if feed.serial < stored:
-        return _rejected(feed, source, "feed_serial_rollback", stored)
+        return _rejected(feed, key, "feed_serial_rollback", stored)
     if feed.serial > stored:
         return None
     if feed.subject_sha256 == subject:
         return FeedImport("noop", None, feed.serial, 0, None)
-    return _rejected(feed, source, "feed_serial_reused", stored)
+    return _rejected(feed, key, "feed_serial_reused", stored)
 
 
 def import_feed(
@@ -367,14 +388,31 @@ def import_feed(
     source: RevocationSource,
     now_ms: int,
     *,
+    authentic: bool,
+    feed_id: str = "",
     ids: IdSource | None = None,
 ) -> FeedImport:
-    """Import `feed` for `source` in one transaction (see the module text for the rules)."""
+    """Import `feed` for `source` in one transaction (see the module text for the rules).
+
+    `authentic` has no default and only the value True lets the import go on: anything else is a
+    `rejected` import with the reason `feed_not_authentic` and a ledger request, decided before the
+    serial, the clock or the database is looked at, with nothing written. Only a verified fetcher
+    may pass True; none exists in segment 2, so `import_feed` is unreachable from the command line.
+
+    `feed_id` names one feed of the class `source` (1 to 64 characters of `A-Za-z0-9._-`): its
+    serial, rollback and reuse checks, its state row and the subject `feed:<key>` of a refusal use
+    the key `source:feed_id`, or just `source` when it is empty. An invalid `feed_id` is a
+    `FeedError`, raised first, so that no refusal ever has to carry it. The revocation rows keep
+    the plain class in `source`. `feed_age_hours(configured=...)` takes these keys.
+    """
+    key = _state_key(source, feed_id)
+    if authentic is not True:
+        return _rejected(feed, key, "feed_not_authentic", None)
     if parse_utc(feed.generated_at) > now_ms + MAX_CLOCK_SKEW_MS:
-        return _rejected(feed, source, "feed_from_future", None)
+        return _rejected(feed, key, "feed_from_future", None)
     source_ids = ids if ids is not None else _PROCESS_IDS
     with write_transaction(conn, _WHERE_STATE):
-        refused = _check_serial(conn, feed, source)
+        refused = _check_serial(conn, feed, key)
         if refused is not None:
             return refused
         for entry in feed.entries:
@@ -393,7 +431,7 @@ def import_feed(
             )
         conn.execute(
             _STATE,
-            (source, feed.serial, feed.generated_at, format_utc_ms(now_ms), feed.subject_sha256),
+            (key, feed.serial, feed.generated_at, format_utc_ms(now_ms), feed.subject_sha256),
         )
     return FeedImport("applied", None, feed.serial, len(feed.entries), None)
 
@@ -434,24 +472,51 @@ def add_local_revocation(
 # --- reading ------------------------------------------------------------------------------------
 
 
-def feed_age_hours(conn: sqlite3.Connection, *, now_ms: int) -> float | None:
-    """Hours since the signed `generated_at` of the newest stored feed, or None with no feed.
+def _feed_keys(given: str | Collection[str] | None) -> frozenset[str] | None:
+    """The configured feed state keys as a set; None, an empty collection or an empty text means
+    that no list was given. A bare text is one key, not its letters."""
+    if given is None:
+        return None
+    values = (given,) if isinstance(given, str) else given
+    return frozenset(each for each in values if each) or None
 
-    A time in the future beyond the skew is `math.inf` (stale): the gate treats a non-finite age
-    as stale. A stored time that is not a UTC time is a `StoreError`.
+
+def feed_age_hours(
+    conn: sqlite3.Connection, *, now_ms: int, configured: Collection[str] | None = None
+) -> float | None:
+    """Hours since the signed `generated_at` of the OLDEST considered feed (D-6, S12G-5), or None
+    when there is no row to consider and no configured feed.
+
+    The oldest stamp decides, so that a fresh feed cannot hide a stale one. Which rows are
+    considered depends on `configured`, the state keys the caller has set up (`marketplace`,
+    `local`, `import`):
+
+    - Without it every stored row counts, including a one-off `import` made long ago: a caller
+      that has a list of feeds MUST pass it (W8/W10 own that list), or an old import ages the
+      whole answer.
+    - With it only those keys count, and a configured key that has no row was never fetched: the
+      answer is `math.inf` (stale) at once. An empty collection is the same as None.
+
+    A stamp in the future beyond the skew is also `math.inf`: the gate treats a non-finite age as
+    stale. A considered stored time that is not a UTC time is a `StoreError`.
     """
-    newest: int | None = None
-    for row in read_rows(conn, _WHERE_STATE, "SELECT generated_at FROM sec_feed_state"):
+    keys = _feed_keys(configured)
+    stamps: dict[str, int] = {}
+    for row in read_rows(conn, _WHERE_STATE, "SELECT source, generated_at FROM sec_feed_state"):
+        source = str(row[0])
+        if keys is not None and source not in keys:
+            continue
         try:
-            stamp = parse_utc(str(row[0]))
+            stamps[source] = parse_utc(str(row[1]))
         except ValueError:
             raise StoreError(_WHERE_STATE, "a stored feed time is not a UTC time") from None
-        newest = stamp if newest is None else max(newest, stamp)
-    if newest is None:
-        return None
-    if newest > now_ms + MAX_CLOCK_SKEW_MS:
+    if keys is not None and not keys <= stamps.keys():
         return math.inf
-    return max(0, now_ms - newest) / _HOUR_MS
+    if not stamps:
+        return None
+    if max(stamps.values()) > now_ms + MAX_CLOCK_SKEW_MS:
+        return math.inf
+    return max(0, now_ms - min(stamps.values())) / _HOUR_MS
 
 
 def _source_of(value: object) -> RevocationSource:
@@ -529,15 +594,27 @@ def is_revoked(
 
 
 class StoreRevocations:
-    """The `RevocationView` of the install gate over a connection to the security store."""
+    """The `RevocationView` of the install gate over a connection to the security store.
 
-    def __init__(self, conn: sqlite3.Connection, clock: Clock) -> None:
+    `configured_feeds` are the feed state keys the caller has set up (see `feed_age_hours`): with
+    them the age is that of the oldest of those feeds and a configured feed that was never
+    fetched is stale; without them (the default) every stored feed row counts. A caller that has
+    feeds configured MUST pass them (W8/W10), or a stale one-off import ages the whole view."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        clock: Clock,
+        *,
+        configured_feeds: Collection[str] = (),
+    ) -> None:
         self._conn = conn
         self._clock = clock
+        self._configured = _feed_keys(configured_feeds)
 
     @property
     def feed_age_hours(self) -> float | None:
-        return feed_age_hours(self._conn, now_ms=self._clock.now_ms())
+        return feed_age_hours(self._conn, now_ms=self._clock.now_ms(), configured=self._configured)
 
     def is_revoked(
         self,

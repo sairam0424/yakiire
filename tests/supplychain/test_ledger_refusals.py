@@ -2,14 +2,16 @@
 
 What is pinned here and nowhere else: `approvals_for` reads the rows in `id` order (a clock that
 stepped back must not hide a tampered later approval), returns the `approve` events only, refuses
-a malformed one instead of skipping it, refuses a mirror two lines behind but not one line behind,
-and refuses a row spliced into the middle of the chain (the row after it no longer links to it);
+a malformed one instead of skipping it, refuses a mirror two lines behind and one line behind the
+head approval (W5, S12G-4 option 1), and refuses a row spliced into the middle of the chain (the
+row after it no longer links to it);
 `verify_chain` treats an empty anchor as a mismatch and reads the mirror without following a
 symbolic link; the heal refuses a torn tail with no missing row and a missing row that is not linked
 to the last mirrored one; an error never echoes an id that is no ULID nor a value of the stored row;
 a `BaseException` inside the transaction rolls it back.
 The limit that remains is pinned too: a forger who rewrites every later row and the mirror is
-revealed only by the external anchor, and so is a forged head approval that has no mirror line yet.
+revealed only by the external anchor, while a forged head approval that has no mirror line yet is
+refused by `approvals_for` and still shown by the anchor.
 The second fix round adds: a store error on the read of the rows after the approving row is
 refused, the error of a broken link there never echoes the stored link, those rows are read in id
 order, and an approving row that rows follow must have its mirror line.
@@ -129,12 +131,13 @@ def test_approvals_for_refuses_a_mirror_two_lines_behind_the_approving_row(tmp_p
         ledger.approvals_for(BASIC, "external")
 
 
-def test_approvals_for_accepts_a_mirror_exactly_one_line_behind_the_approving_row(
-    tmp_path: Path,
-) -> None:
+def test_approvals_for_refuses_a_mirror_one_line_behind_the_head_approval(tmp_path: Path) -> None:
+    from yakiire.supplychain.errors import LedgerTampered
+
     store, ledger = _scan_approve_approve(tmp_path)
     _write_mirror_lines(store, mirror_lines(store.mirror)[:2])
-    assert [e.actor for e in ledger.approvals_for(BASIC, "external")] == ["alice", "bob"]
+    with pytest.raises(LedgerTampered, match="mirror_truncated"):
+        ledger.approvals_for(BASIC, "external")
 
 
 def test_an_empty_anchor_fails_closed_as_a_mismatch_and_never_means_no_anchor(
@@ -389,9 +392,11 @@ def test_approvals_for_refuses_an_approving_row_with_no_mirror_line_when_rows_fo
     assert approved.id in str(caught.value)
 
 
-def test_a_forged_head_approval_with_no_mirror_line_is_the_limit_the_anchor_reveals(
+def test_a_forged_head_approval_with_no_mirror_line_is_refused_and_the_anchor_still_reveals_it(
     tmp_path: Path,
 ) -> None:
+    from yakiire.supplychain.errors import LedgerTampered
+
     store = make_store(tmp_path)
     ledger = open_ledger(store, ids=ScriptedIds(spaced_id(1), spaced_id(3)))
     _scan(ledger)
@@ -399,7 +404,8 @@ def test_a_forged_head_approval_with_no_mirror_line_is_the_limit_the_anchor_reve
     forged = approve_row(row_id=spaced_id(2), prev_hash=anchor)
     insert_row(store.conn, forged)  # the database only: the mirror has no line for it
     assert len(mirror_lines(store.mirror)) == 1
-    assert [e.actor for e in ledger.approvals_for(BASIC, "external")] == ["mallory"]
+    with pytest.raises(LedgerTampered, match="mirror_truncated"):
+        ledger.approvals_for(BASIC, "external")
     report = ledger.verify_chain()
     assert report.ok
     assert report.warnings == ("mirror_behind",)
@@ -408,3 +414,4 @@ def test_a_forged_head_approval_with_no_mirror_line_is_the_limit_the_anchor_reve
     assert revealed.reason == "anchor_mismatch"
     _scan(ledger, "next")  # the next append writes the line that the crash window needs
     assert mirror_lines(store.mirror)[1] == expected_line(forged)
+    assert [e.actor for e in ledger.approvals_for(BASIC, "external")] == ["mallory"]
