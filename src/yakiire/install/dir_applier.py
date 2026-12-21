@@ -1,4 +1,4 @@
-"""The gated directory applier: skills-dir installs through the one gated entry (S03 W8-U5a).
+"""The gated directory applier: skills-dir and symlink ops through the one gated entry (W8).
 
 `GatedDirectoryApplier` is the `adapters.base.DirectoryApplier` that `SkillsDirAdapter.apply`
 hands an op to, so no adapter file is edited. For an `install`, `update` or `repair` op in mode
@@ -17,12 +17,20 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
 6. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
 7. maps the per-op install errors to a failed `OpResult`, and lets E_SECURITY_GATE, E_PATH_ESCAPE
    and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
-8. for a project scope, rewrites the managed exclude block with the full sorted union of the live
+8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`;
+   a foreign entry there is a failed result `E_TARGET_NOT_MANAGED`, the folder stays);
+9. for a project scope, rewrites the managed exclude block with the full sorted union of the live
    project skills plus this one (the writer is injected; the default is `write_exclude_block`).
 
-Mode `symlink` and `remove` ops are refused with E_MODE_UNSUPPORTED until W8-U5b replaces the
-refusal; so are native and skip ops (this applier writes folders). Recording the row is the
-caller's job. Library code: no process start of its own and no environment read.
+A `remove` op (W8-U5b) needs no token. It re-derives the scope root and the folder, requires the
+op's stored target to be that path (E_PATH_ESCAPE `poisoned_target` before any write), removes the
+Claude link of a `symlink` row, deletes the shared folder only when no other live row shares it
+(`dir_links.rows_sharing_folder`, read from the store at that moment, so an earlier remove of the
+batch counts once it is recorded) and rewrites the exclude block without the skills that no live
+row owns any more. An undeletable folder or a foreign link is a failed result, not an exception.
+
+Native and skip ops are refused with E_MODE_UNSUPPORTED (this applier writes folders). Recording
+the row is the caller's job. Library code: no process start of its own and no environment read.
 """
 
 import time
@@ -34,15 +42,25 @@ from typing import Final
 from yakiire.core.errors import ConfigError
 from yakiire.core.ids import UlidGenerator
 from yakiire.install.adapters.base import AGENTS_SKILLS, require_skill_name
+from yakiire.install.dir_links import (
+    DIR_MODES,
+    apply_exclude,
+    exclude_names,
+    exclude_notes,
+    link_claude,
+    remove_dir,
+    rows_sharing_folder,
+)
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.fsjail import FsJail
 from yakiire.install.gate_plan import GateKey, key_of
 from yakiire.install.gate_token import GateToken
 from yakiire.install.gated_stage import GatedPlacement, install_gated
+from yakiire.install.plan_model import op_key
 from yakiire.install.reconcile import STORE_DIR
 from yakiire.install.roots import Roots, Scope
-from yakiire.install.seam import OpResult, PlannedOp
-from yakiire.install.skillstore.exclude_block import ExcludeResult, write_exclude_block
+from yakiire.install.seam import InstalledRow, OpResult, PlannedOp
+from yakiire.install.skillstore.exclude_block import ExcludeResult
 from yakiire.install.skillstore.locks import acquire_lock
 from yakiire.install.skillstore.stage import BeforeOpen
 from yakiire.install.skillstore.swap import PhaseHook, sweep_leftovers
@@ -53,7 +71,6 @@ type JailFor = Callable[[Scope, Path], FsJail]
 
 LOCK_TIMEOUT_S: Final = 30.0
 _WRITE_OPS: Final = frozenset({"install", "update", "repair"})
-_SKILLS_DIR_MODE: Final = "skills-dir"
 # The per-op failures an install answers with a failed result; every other error is the plan's.
 _PER_OP_CODES: Final = frozenset(
     {
@@ -66,6 +83,9 @@ _PER_OP_CODES: Final = frozenset(
         "E_NAME_COLLISION",
     }
 )
+# A removal that meets these is that op's failure; a poisoned target is never one of them.
+_REMOVE_PER_OP_CODES: Final = frozenset({"E_TARGET_NOT_MANAGED", "E_CROSS_DEVICE"})
+_UNDELETABLE_REASONS: Final = frozenset({"not_writable", "write_failed"})
 REASON_LOCK_BUSY: Final = "lock_busy"
 REASON_NO_EVIDENCE: Final = "no_gate_evidence"
 REASON_MISMATCH: Final = "target_mismatch"
@@ -128,8 +148,10 @@ class GatedDirectoryApplier:
         self._swept: set[tuple[Scope, Path]] = set()
 
     def apply(self, op: PlannedOp) -> OpResult:
-        """Place the op's gated skill; see the module text for the order and the error rules."""
+        """Place the op's gated skill or remove its row's part; see the module text."""
         _require_supported(op)
+        if op.op == "remove":
+            return self._remove(op)
         token = self._tokens.get(key_of(op))
         if token is None:
             raise install_error(
@@ -142,6 +164,11 @@ class GatedDirectoryApplier:
         _require_gated_tree(op, token, name)
         folder = scope_root.joinpath(*STORE_DIR, name)
         jail = self._jail_for(op.scope, scope_root)
+        return self._run_locked(
+            op, jail, lambda: self._apply_locked(op, token, jail, scope_root, folder)
+        )
+
+    def _run_locked(self, op: PlannedOp, jail: FsJail, action: Callable[[], OpResult]) -> OpResult:
         try:
             lock = acquire_lock(jail, timeout_s=self._lock_timeout_s)
         except InstallError as error:
@@ -149,7 +176,7 @@ class GatedDirectoryApplier:
                 return OpResult(op, False, error_code=error.code, notes=(REASON_LOCK_BUSY,))
             raise
         with lock:
-            return self._apply_locked(op, token, jail, scope_root, folder)
+            return action()
 
     def _apply_locked(
         self,
@@ -167,12 +194,14 @@ class GatedDirectoryApplier:
                 token.source_sha256,
                 skills_root=AGENTS_SKILLS,
                 stage_id=self._ids.new(),
-                recorded_sha256=self._recorded_sha256(folder),
+                recorded_sha256=self._recorded_sha256(scope_root, folder.name),
                 force=self._force,
                 on_phase=self._hooks.on_phase,
                 after_gate=self._hooks.after_gate,
                 before_open=self._hooks.before_open,
             )
+            if op.mode == "symlink":
+                notes = (*notes, f"link:{link_claude(jail, folder.name)}")
         except InstallError as error:
             if error.code in _PER_OP_CODES:
                 return OpResult(op, False, error_code=error.code, notes=(*notes, error.message))
@@ -183,7 +212,8 @@ class GatedDirectoryApplier:
         self, op: PlannedOp, placement: GatedPlacement, scope_root: Path, notes: tuple[str, ...]
     ) -> OpResult:
         action = f"action:{placement.outcome.action}"
-        exclude = self._write_exclude(op, scope_root)
+        extra = (op.skill,) if op.skill else ()
+        exclude = self._write_exclude(op, scope_root, self._live_rows(), extra=extra)
         return OpResult(
             op,
             True,
@@ -202,39 +232,75 @@ class GatedDirectoryApplier:
             return (f"sweep-incomplete:{error.code}",)
         return ()
 
-    def _recorded_sha256(self, folder: Path) -> str | None:
-        """The installed hash of the live row of this folder, read from the store now."""
-        live = [row for row in self._store.rows_for_target(folder) if row.status != "removed"]
-        return live[0].installed_sha256 if live else None
+    def _remove(self, op: PlannedOp) -> OpResult:
+        scope_root = _scope_root_of(op, self._roots)
+        name = _skill_name_of(op)
+        jail = self._jail_for(op.scope, scope_root)
+        return self._run_locked(op, jail, lambda: self._remove_locked(op, jail, scope_root, name))
 
-    def _write_exclude(self, op: PlannedOp, scope_root: Path) -> tuple[str, ...]:
-        if op.scope != "project" or op.skill is None:
-            return ()
-        names = sorted(
-            {op.skill}
-            | {
-                row.skill
-                for row in self._store.installs(include_removed=False)
-                if row.scope == "project" and row.scope_root == scope_root and row.skill
-            }
-        )
-        writer = self._exclude_writer or self._default_exclude
+    def _remove_locked(self, op: PlannedOp, jail: FsJail, scope_root: Path, name: str) -> OpResult:
+        here = op_key(op)
+        live = self._live_rows()
+        others = [row for row in rows_sharing_folder(scope_root, name, live) if row.key != here]
         try:
-            result = writer(scope_root, names)
+            notes = remove_dir(
+                jail,
+                scope_root=scope_root,
+                name=name,
+                mode=op.mode,
+                stored=op.targets,
+                is_last_row=not others,
+            )
+        except InstallError as error:
+            if _is_per_op_remove_failure(error):
+                return OpResult(op, False, error_code=error.code, notes=(error.message,))
+            raise
+        remaining = tuple(row for row in live if row.key != here)
+        return OpResult(op, True, notes=(*notes, *self._write_exclude(op, scope_root, remaining)))
+
+    def _live_rows(self) -> tuple[InstalledRow, ...]:
+        return self._store.installs(include_removed=False)
+
+    def _recorded_sha256(self, scope_root: Path, name: str) -> str | None:
+        """The installed hash of the live row that owns this folder, read from the store now.
+
+        A `symlink` row counts: its `target_path` is the link, but the folder it shares is the one.
+        """
+        shared = rows_sharing_folder(scope_root, name, self._live_rows())
+        return shared[0].installed_sha256 if shared else None
+
+    def _write_exclude(
+        self,
+        op: PlannedOp,
+        scope_root: Path,
+        rows: Sequence[InstalledRow],
+        *,
+        extra: Sequence[str] = (),
+    ) -> tuple[str, ...]:
+        if op.scope != "project":
+            return ()
+        names = exclude_names(rows, scope_root, extra=extra)
+        try:
+            result, warning = apply_exclude(
+                self._exclude_writer, scope_root, names, self._roots.home
+            )
         except InstallError as error:
             return (f"exclude-block-failed:{error.code}",)
-        return (f"exclude-block:{result.action}",)
+        return exclude_notes(result, warning)
 
-    def _default_exclude(self, scope_root: Path, names: Sequence[str]) -> ExcludeResult:
-        return write_exclude_block(scope_root, names, home=self._roots.home)
+
+def _is_per_op_remove_failure(error: InstallError) -> bool:
+    if error.code in _REMOVE_PER_OP_CODES:
+        return True
+    return error.code == "E_PATH_ESCAPE" and error.details.get("reason") in _UNDELETABLE_REASONS
 
 
 def _require_supported(op: PlannedOp) -> None:
-    if op.op in _WRITE_OPS and op.mode == _SKILLS_DIR_MODE:
+    if op.mode in DIR_MODES and (op.op in _WRITE_OPS or op.op == "remove"):
         return
     raise install_error(
         "E_MODE_UNSUPPORTED",
-        f"the directory applier does not write a {op.op} op in mode {op.mode} yet",
+        f"the directory applier does not write a {op.op} op in mode {op.mode}",
         {"op": op.op, "mode": op.mode},
     )
 

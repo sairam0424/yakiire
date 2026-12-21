@@ -364,15 +364,14 @@ def test_a_failing_exclude_writer_is_a_note_and_not_a_failed_install(
 
 
 REFUSED: Final[list[tuple[OpKind, InstallMode]]] = [
-    ("install", "symlink"),
-    ("remove", "skills-dir"),
     ("install", "native"),
+    ("remove", "native"),
     ("skip", "skills-dir"),
 ]
 
 
 @pytest.mark.parametrize(("op_kind", "mode"), REFUSED)
-def test_a_symlink_a_remove_a_native_and_a_skip_op_are_refused_before_any_write(
+def test_a_native_and_a_skip_op_are_refused_before_any_write(
     apply_world: aw.ApplyWorld, op_kind: OpKind, mode: InstallMode
 ) -> None:
     op = aw.skill_op(apply_world, "codex", "slugify", op=op_kind, mode=mode)
