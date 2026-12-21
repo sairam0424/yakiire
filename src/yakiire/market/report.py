@@ -8,8 +8,10 @@ nothing that identifies the machine, so every text field is checked when the rec
   capability, a message that starts with `strict-skips: `); a path is repo-relative and posix; a
   message is one printable line of 1 to 400 characters.
 - `finding()` and `skipped()` are the factories the checks use. They clean the free text (control
-  characters become spaces, a long message is cut) so a hostile file name cannot stop a run.
-  The record itself refuses what is left wrong.
+  characters become spaces, a long message is cut) and repair a path (a backslash or a control
+  character becomes `?`, a drive-like `x:` prefix loses its colon, a path over 4096 characters is
+  cut), so a hostile file name cannot stop a run. The record itself stays strict and refuses what
+  is left wrong, such as an absolute path or a `..` segment.
 - `sort_findings` is the one order of a report: severity (error, warn, info), id, plugin, path,
   and then the rest of the fields so that the order is total and a run is byte-stable.
 - `report_to_json` writes the keys in a fixed order; `plugins_checked` is never part of the
@@ -29,6 +31,7 @@ __all__ = [
     "CHANGE_KINDS",
     "CI_SCHEMA",
     "MAX_MESSAGE_CHARS",
+    "MAX_PATH_CHARS",
     "STRICT_SKIPS_PREFIX",
     "ChangeKind",
     "ChangedPlugin",
@@ -106,9 +109,20 @@ def _one_line(text: str, limit: int = MAX_MESSAGE_CHARS) -> str:
     return flat[: limit - len(ELLIPSIS)] + ELLIPSIS
 
 
-def _printable(text: str) -> str:
-    """The text with every character that cannot be printed replaced by a question mark."""
-    return "".join(char if char.isprintable() else "?" for char in text)
+def _safe_path(path: str) -> str:
+    """A path as a finding carries it: a hostile file name is repaired, not refused.
+
+    A backslash or a character that cannot be printed becomes `?`, a drive-like `x:` prefix loses
+    its colon, and a path over `MAX_PATH_CHARS` is cut (a cut that ends on a slash drops it). An
+    absolute path, an empty segment and a `.` or `..` segment are left as they are, so the record
+    refuses them: they are a defect of the check, not of a file name.
+    """
+    repaired = "".join("?" if char == "\\" or not char.isprintable() else char for char in path)
+    if _MK_DRIVE.match(repaired) is not None:
+        repaired = repaired[0] + "?" + repaired[2:]
+    if len(repaired) > MAX_PATH_CHARS:
+        return repaired[:MAX_PATH_CHARS].rstrip("/")
+    return repaired
 
 
 def _optional_line(value: str | None, name: str, limit: int) -> None:
@@ -186,7 +200,7 @@ def finding(
         skipped=False,
         skip_kind=None,
         plugin=None if plugin is None else _one_line(plugin, MAX_NAME_CHARS),
-        path=None if path is None else _printable(path),
+        path=None if path is None else _safe_path(path),
         message=_one_line(message),
         fix=None if fix is None else _one_line(fix),
     )
@@ -207,7 +221,7 @@ def skipped(
         skipped=True,
         skip_kind=_as_skip_kind(kind),
         plugin=None if plugin is None else _one_line(plugin, MAX_NAME_CHARS),
-        path=None if path is None else _printable(path),
+        path=None if path is None else _safe_path(path),
         message=_one_line(message),
         fix=None,
     )

@@ -9,8 +9,6 @@ written here so that the real implementations satisfy them by shape and are neve
 `CheckContext.cfg` is the JUDGING configuration: the base configuration when there is a base, the
 head configuration otherwise, so a change cannot loosen the rules it is judged by. `head_cfg` is
 the configuration at head and is read only to generate `marketplace.json` and the index metadata.
-`repo` (`owner/name`) is where MK-017 and MK-018 ask GitHub; `None` means the run does not know it
-and those checks report a missing capability.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -267,7 +265,6 @@ class CheckContext:
     head_sha: str
     event: CiEvent
     pr: PullContext | None
-    repo: str | None = None
     ports: Ports
     github: GitHubPort | None
     options: CiOptions
@@ -290,10 +287,6 @@ class CheckContext:
                 raise TypeError(f"CheckContext.{name} must be a tuple")
         if not self.head or not self.head_sha:
             raise ValueError("CheckContext.head and CheckContext.head_sha must not be empty")
-        if self.repo is not None and not is_repo_slug(self.repo):
-            raise ValueError("CheckContext.repo must be an owner/name slug")
-        if self.pr is not None and self.repo is not None and self.pr.repo != self.repo:
-            raise ValueError("CheckContext.pr is for another repository than CheckContext.repo")
         object.__setattr__(self, "areas", MappingProxyType(dict(self.areas)))
 
 

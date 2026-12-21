@@ -319,28 +319,86 @@ def test_the_factory_still_refuses_an_empty_message() -> None:
 # --- no absolute path, no environment value ----------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "",
-        "/etc/passwd",
-        "/Users/someone/repo/plugins",
-        "C:\\Users\\someone",
-        "c:/work/repo",
-        "plugins\\core\\x",
-        "../outside",
-        "plugins/../x",
-        "plugins//x",
-        "./plugins",
-        "plugins/x/",
-        "x" * 5000,
-    ],
+# File names a hostile pull request can carry: the record refuses all of them, the factories repair
+# them, so the engine reports MK-001 for the file instead of ending the run.
+HOSTILE_NAMES: Final = ("C:\\Users\\someone", "c:/work/repo", "plugins\\core\\x", "x" * 5000)
+# A defect of the check, not of a file name: the record and the factories both refuse it.
+NOT_RELATIVE: Final = (
+    "",
+    "/etc/passwd",
+    "/Users/someone/repo/plugins",
+    "../outside",
+    "plugins/../x",
+    "plugins//x",
+    "./plugins",
+    "plugins/x/",
 )
-def test_a_path_that_is_not_repo_relative_posix_is_refused(path: str) -> None:
+HOSTILE_TEXT: Final = "a\u202eb\x1b[31mred\x00z"
+
+
+@pytest.mark.parametrize("path", [*NOT_RELATIVE, *HOSTILE_NAMES])
+def test_the_record_refuses_a_path_that_is_not_repo_relative_posix(path: str) -> None:
     with pytest.raises(ValueError, match="path"):
         _raw(path=path)
+
+
+@pytest.mark.parametrize("path", NOT_RELATIVE)
+def test_the_factories_refuse_a_path_that_no_repair_makes_repo_relative(path: str) -> None:
     with pytest.raises(ValueError, match="path"):
         report.finding("MK-001", "warn", "m", path=path)
+    with pytest.raises(ValueError, match="path"):
+        report.skipped("MK-018", "missing-capability", "m", path=path)
+
+
+@pytest.mark.parametrize(
+    ("path", "repaired"),
+    [
+        ("plugins/core/x/a\\b.md", "plugins/core/x/a?b.md"),
+        ("plugins\\core\\x", "plugins?core?x"),
+        ("C:\\Users\\someone", "C??Users?someone"),
+        ("c:/work/repo", "c?/work/repo"),
+        ("a:b", "a?b"),
+        ("dir/\x1b[31m.md", "dir/?[31m.md"),
+        ("dir/\u202efdp.md", "dir/?fdp.md"),
+    ],
+)
+def test_the_factories_repair_a_hostile_file_name_so_the_run_is_not_stopped(
+    path: str, repaired: str
+) -> None:
+    found = report.finding("MK-001", "error", "m", path=path)
+    skip = report.skipped("MK-001", "not-applicable", "m", path=path)
+    assert (found.path, skip.path) == (repaired, repaired)
+    assert report.is_repo_relative_path(repaired)
+
+
+@pytest.mark.parametrize("path", ["x" * 5000, "a/" * 3000, "plugins/" + "d/" * 2500 + "f.md"])
+def test_the_factories_cut_a_path_over_the_limit_to_a_valid_prefix(path: str) -> None:
+    for item in (
+        report.finding("MK-001", "error", "m", path=path),
+        report.skipped("MK-001", "not-applicable", "m", path=path),
+    ):
+        assert item.path is not None
+        assert 0 < len(item.path) <= report.MAX_PATH_CHARS
+        assert path.startswith(item.path)
+        assert report.is_repo_relative_path(item.path)
+
+
+def test_a_path_cut_without_a_trailing_slash_keeps_the_whole_limit() -> None:
+    cut = report.finding("MK-001", "error", "m", path="x" * 5000).path
+    assert cut == "x" * report.MAX_PATH_CHARS
+    exact = "x" * report.MAX_PATH_CHARS
+    assert report.finding("MK-001", "error", "m", path=exact).path == exact
+
+
+def test_the_factories_replace_control_and_bidi_characters_in_every_free_text_field() -> None:
+    found = report.finding("MK-001", "error", HOSTILE_TEXT, plugin=HOSTILE_TEXT, fix=HOSTILE_TEXT)
+    skip = report.skipped("MK-018", "missing-capability", HOSTILE_TEXT, plugin=HOSTILE_TEXT)
+    texts = (found.message, found.plugin, found.fix, skip.message, skip.plugin)
+    for text in texts:
+        assert text is not None
+        assert text.isprintable()
+        assert not set(text) & {"\x1b", "\x00", "\u202e"}
+    assert texts == ("a b [31mred z",) * 5
 
 
 @pytest.mark.parametrize("path", ["README.md", "plugins/core/x/skills/a/SKILL.md", "a b/c d"])

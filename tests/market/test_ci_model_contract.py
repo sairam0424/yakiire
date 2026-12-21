@@ -38,7 +38,6 @@ CONTEXT_FIELDS: Final = [
     "head_sha",
     "event",
     "pr",
-    "repo",
     "ports",
     "github",
     "options",
@@ -454,24 +453,23 @@ def test_the_context_has_the_fields_of_the_contract_in_order() -> None:
     assert [field.name for field in dataclasses.fields(ci_model.CheckContext)] == CONTEXT_FIELDS
 
 
-def test_the_seams_and_the_repository_default_to_none_and_nothing_else_has_a_default() -> None:
+def test_the_two_seams_default_to_none_and_nothing_else_has_a_default() -> None:
     with_default = {
         field.name
         for field in dataclasses.fields(ci_model.CheckContext)
         if field.default is not dataclasses.MISSING
     }
-    assert with_default == {"repo", "mcp_finder", "claude_validator"}
+    assert with_default == {"mcp_finder", "claude_validator"}
     ctx = _context()
-    assert (ctx.mcp_finder, ctx.claude_validator, ctx.repo) == (None, None, None)
+    assert (ctx.mcp_finder, ctx.claude_validator) == (None, None)
 
 
 def test_the_context_keeps_the_injected_seams_and_the_port_it_was_given() -> None:
     github = _FakeGitHub()
-    ctx = _context(mcp_finder=_finder, claude_validator=_validator, github=github, repo=REPO)
+    ctx = _context(mcp_finder=_finder, claude_validator=_validator, github=github)
     assert ctx.mcp_finder is _finder
     assert ctx.claude_validator is _validator
     assert ctx.github is github
-    assert ctx.repo == REPO
 
 
 def test_the_context_holds_the_diff_as_diff_entries_and_the_changes_as_changed_plugins() -> None:
@@ -499,16 +497,14 @@ def test_the_areas_of_the_context_are_a_read_only_copy() -> None:
         _set_item(ctx.areas, "infra", source["infra"])
 
 
-def test_a_pull_request_of_another_repository_than_the_context_repository_is_refused() -> None:
+def test_the_context_keeps_the_pull_request_it_was_given() -> None:
     pull = ci_model.PullContext(REPO, 1, HEAD_SHA, "alice")
-    assert _context(pr=pull, repo=REPO).pr is pull
-    assert _context(pr=pull).repo is None
-    with pytest.raises(ValueError, match="another repository"):
-        _context(pr=pull, repo="acme/other")
+    assert _context(pr=pull).pr is pull
+    assert _context().pr is None
 
 
-@pytest.mark.parametrize("changes", [{"repo": "acme"}, {"head": ""}, {"head_sha": ""}])
-def test_a_context_with_an_unusable_head_or_repository_is_refused(changes: dict[str, Any]) -> None:
+@pytest.mark.parametrize("changes", [{"head": ""}, {"head_sha": ""}])
+def test_a_context_with_an_empty_head_is_refused(changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="CheckContext"):
         _context(**changes)
 
