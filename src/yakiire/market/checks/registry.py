@@ -5,20 +5,28 @@ own; the tests of the engine hand it fake checks and never touch this table.
 
 Every check unit adds exactly two lines here, in its own commit: one import of its module and one
 entry in `_REGISTERED`. Nothing else in this file changes, and the order of the entries does not
-matter, because `ordered_checks` sorts by id. No check is registered yet.
+matter, because `ordered_checks` sorts by id.
 """
 
 import re
 from collections.abc import Iterable
 from typing import Final
 
+from yakiire.market.checks.hygiene import HygieneCheck
+from yakiire.market.checks.layout import HashCapsCheck, LayoutCheck, SkillsCheck, SymlinkCheck
 from yakiire.market.ci_model import Check
 
 __all__ = ["all_checks", "ordered_checks"]
 
 _MK_REGISTRY_ID: Final = re.compile(r"MK-[0-9]{3}")
 
-_REGISTERED: Final[tuple[Check, ...]] = ()
+_REGISTERED: Final[tuple[Check, ...]] = (
+    LayoutCheck(),
+    SymlinkCheck(),
+    HygieneCheck(),
+    SkillsCheck(),
+    HashCapsCheck(),
+)
 
 
 def ordered_checks(checks: Iterable[Check]) -> tuple[Check, ...]:
