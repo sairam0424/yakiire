@@ -79,9 +79,12 @@ class ResolveContext:
 
 @dataclass(frozen=True, slots=True)
 class MarketplaceRef:
+    """The marketplace as configured; `max_tier` (D-4) is the local cap on its declared tier."""
+
     name: str | None = None
     url: str | None = None
     ref: str | None = None
+    max_tier: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,7 +400,10 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
         plugins=_fold_items(docs, "plugin"),
         skills=_fold_items(docs, "skill"),
         marketplace=MarketplaceRef(
-            _text(market.get("name")), _text(market.get("url")), _text(market.get("ref"))
+            _text(market.get("name")),
+            _text(market.get("url")),
+            _text(market.get("ref")),
+            _text(market.get("max_tier")),
         ),
         sync=_config_sync(_patched(docs, "sync")),
         mcp=_config_mcp(_patched(docs, "mcp")),
