@@ -8,8 +8,8 @@ never load it.
 This part holds the plumbing every command shares, `ingest` (a replay of one OTLP/JSON file, or
 a drain of the hook spool), `rollup` (rebuild the invocations and the stored measures), `prune`
 (delete database rows past retention; the spool day files are never deleted, OD-W2-26 option A)
-`measures` and `leaders` (reads of the stored data) and the two commands that ship before the
-network gate (S05-15): `otel-env` and `token create`.
+`measures` and `leaders` (reads of the stored data), `doctor` (health checks, `dash.doctor`) and
+the two commands that ship before the network gate (S05-15): `otel-env` and `token create`.
 The command table is frozen by the M3 contract; the commands of later units are bound in
 `_register` only.
 
@@ -48,6 +48,7 @@ from yakiire.core.errors import ConfigError
 from yakiire.core.exitcodes import ExitCode
 from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes, write_private_file
 from yakiire.core.terminal import printable
+from yakiire.dash import doctor
 from yakiire.dash.read import LEADER_KEYS, WINDOW_DAYS, leader_rows, read_windows
 from yakiire.telemetry import otel_env, otlp, otlp_value
 from yakiire.telemetry.drain import _DEFAULT_MAX_BATCH as DRAIN_DEFAULT_MAX_BATCH
@@ -675,6 +676,24 @@ def leaders_command(
             )
 
 
+# --- doctor ---------------------------------------------------
+
+
+def doctor_command(home: HomeOption = None, as_json: JsonOption = False) -> None:
+    """Check the pipeline health: one line per check, exit 1 when a check failed."""
+    where = paths(home)
+    with mapped_errors("check the telemetry pipeline"):
+        checks = doctor.run_checks(
+            db=where.db, telemetry_dir=where.telemetry_dir, environ=os.environ, now=now_utc()
+        )
+    if as_json:
+        emit_json(doctor.as_payload(checks))
+    else:
+        typer.echo(doctor.render_text(checks))
+    if doctor.has_failure(checks):  # the report stays on stdout; only the exit code says failed
+        raise typer.Exit(int(ExitCode.NEGATIVE))
+
+
 # --- the app and its registration ---------------------------------------------------
 
 
@@ -699,6 +718,7 @@ def _register(app: typer.Typer) -> None:
     app.command("rollup")(rollup_command)
     app.command("measures")(measures_command)
     app.command("leaders")(leaders_command)
+    app.command("doctor")(doctor_command)
     app.command("prune")(prune_command)
     app.command("otel-env")(otel_env_command)
     app.add_typer(_build_token_app(), name="token")
