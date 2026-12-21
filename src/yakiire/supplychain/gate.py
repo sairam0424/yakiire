@@ -42,6 +42,13 @@ that is stale (D-6), so the caller passes `revocations=None` when it has no feed
 of a feed is judged strictly (more than the limit), and an age that is not a finite number is stale;
 `now` must carry a time zone and is recorded as UTC. The scan argument is a `ScanResult`; no scan at
 all is an incomplete scan.
+
+A plugin lock entry also names the folder hash of each skill it holds, and `verify` asks the
+revocation view about every one of them (D-5). The gate does the same at install: a candidate may
+carry `member_hashes`, they are judged beside the tree hash (the policy sees them, the view is asked
+once for each) and a hit denies as `revoked`, after the hit on the tree or a file. The gate does not
+bind the members to the tree and cannot tell a plugin that has members from one that has none: an
+empty tuple skips the check, and the caller that installs a plugin supplies the list.
 """
 
 import math
@@ -108,6 +115,7 @@ GATE_REASONS: Final = frozenset(GATE_RULE_ORDER)
 
 _REVIEWED: Final[tuple[Tier, ...]] = ("always-on", "core")
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
+_SHA256: Final = re.compile(r"[0-9a-f]{64}")
 _AGING: Final = "revocation_feed_aging"
 
 
@@ -132,7 +140,12 @@ class SourceRef:
 class InstallCandidate:
     """What is about to be installed. `tree` is the folder exactly as published (S03
     `source_sha256`, `yakiire-evals/` included): the gate hashes it, and that hash is the only one
-    that approvals, revocations and the lock ever see (D-X-8)."""
+    that approvals, revocations and the lock ever see (D-X-8).
+
+    `member_hashes` are the folder hashes of the skills that a plugin holds (64 lowercase hex
+    characters each, else ValueError), as the caller read them: the gate checks each against the
+    revocation view, like `verify` does, and does not bind them to `tree`. The default, an empty
+    tuple, checks nothing more (D-5)."""
 
     kind: Literal["plugin", "skill"]
     name: str
@@ -142,6 +155,12 @@ class InstallCandidate:
     version: str | None
     source: SourceRef
     provenance: ProvenanceResult | None
+    member_hashes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for index, digest in enumerate(self.member_hashes):
+            if not isinstance(digest, str) or _SHA256.fullmatch(digest) is None:
+                raise ValueError(f"member_hashes[{index}] must be 64 lowercase hex characters")
 
 
 def _plain(value: object) -> object:
@@ -232,6 +251,41 @@ def _feed_of(policy: Policy, revocations: RevocationView | None) -> _Feed:
     return _Feed("fresh", age)
 
 
+def _revocation_hit(
+    revocations: RevocationView | None,
+    c: InstallCandidate,
+    scanned: str | None,
+    files: tuple[str, ...],
+    identity: str | None,
+) -> RevocationHit | None:
+    """The first revocation that matches: the tree, its files, name, origin and signer first, then
+    each member folder hash on its own (the way `verify` asks), so the tree hit keeps priority."""
+    if revocations is None:
+        return None
+    hit = revocations.is_revoked(
+        skill_sha256=scanned,
+        file_sha256s=files,
+        name=c.name,
+        asset_kind=c.kind,
+        origin=c.origin,
+        identity=identity,
+    )
+    if hit is not None:
+        return hit
+    for digest in c.member_hashes:
+        member_hit = revocations.is_revoked(
+            skill_sha256=digest,
+            file_sha256s=(),
+            name=None,
+            asset_kind=None,
+            origin=None,
+            identity=None,
+        )
+        if member_hit is not None:
+            return member_hit
+    return None
+
+
 def _signer_of(policy: Policy, result: ProvenanceResult | None) -> TrustedSigner | None:
     if result is None or result.signer_id is None:
         return None
@@ -253,23 +307,12 @@ def _gather(
         asset_kind=c.kind,
         name=c.name,
         catalog_id=f"{c.name}@{c.origin}",
-        skill_sha256s=() if scanned is None else (scanned,),
+        skill_sha256s=(*(() if scanned is None else (scanned,)), *c.member_hashes),
         file_sha256s=files,
         origin=c.origin,
         signer_identity=identity,
     )
-    hit = (
-        None
-        if revocations is None
-        else revocations.is_revoked(
-            skill_sha256=scanned,
-            file_sha256s=files,
-            name=c.name,
-            asset_kind=c.kind,
-            origin=c.origin,
-            identity=identity,
-        )
-    )
+    hit = _revocation_hit(revocations, c, scanned, files, identity)
     index_matches = scanned is not None and result is not None and result.content_hash == scanned
     level = provenance_level(
         result,
