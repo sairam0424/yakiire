@@ -663,4 +663,11 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             opt("unused", "--all"),
         ),
     ),
+    Entry(
+        "- **Policy keys that change",
+        (
+            cmd("", "lock policy check", "lock policy show"),
+            code("fail_on", "tenant_domains", "unsanctioned"),
+        ),
+    ),
 )

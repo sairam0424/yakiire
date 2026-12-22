@@ -17,6 +17,8 @@ marker), so the result does not depend on the runner, the width or the clock; HO
 the test, never the real one.
 """
 
+import ast
+import functools
 import json
 import re
 import subprocess
@@ -222,3 +224,99 @@ def test_no_new_text_names_a_build_plan_label() -> None:
         for found in BUILD_PLAN_LABEL.finditer(read_doc(name))
     ]
     assert hits == []
+
+
+SECURITY: Final = "SECURITY.md"
+LIMITS_SECTION: Final = "Known limits (these are documented behaviour, not bugs)"
+SRC_ROOT: Final = Path(__file__).resolve().parents[2] / "src" / "yakiire"
+POLICY_MODULE: Final = "supplychain/policy.py"
+GATE_MODULE: Final = "supplychain/gate.py"
+VERIFY_MODULE: Final = "supplychain/verify.py"
+SANCTION_CALLERS: Final = (GATE_MODULE, VERIFY_MODULE)
+POLICY_IMPORT_MARKERS: Final = ("supplychain.policy", "supplychain import policy")
+# What SECURITY.md says does nothing yet. Each name must stay inside the policy module: a second
+# reader (a gate, a command, a report) turns the test red and the sentence has to be rewritten.
+# `fail_on` is the key a policy file holds; `effective_fail_on` is the property that answers for it.
+INERT_NAMES: Final = ("effective_fail_on", "tenant_domains", "unsanctioned")
+
+
+@functools.cache
+def _sources() -> dict[str, str]:
+    """The text of every Python file under src/yakiire, by path relative to it."""
+    return {
+        path.relative_to(SRC_ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(SRC_ROOT.rglob("*.py"))
+    }
+
+
+def _files_containing(name: str) -> set[str]:
+    return {path for path, text in _sources().items() if name in text}
+
+
+def test_security_holds_the_help_notes_verbatim() -> None:
+    """Each help note is the end of one bullet of the known limits, word for word."""
+    bullets = [
+        squash(line)
+        for line in section(read_doc(SECURITY), LIMITS_SECTION).splitlines()
+        if line.startswith("- **")
+    ]
+    for note in (lock_help.TERMINAL_RULE_NOTE, lock_help.INERT_KEY_NOTE):
+        holders = [each for each in bullets if each.endswith(squash(note))]
+        assert len(holders) == 1, squash(note)
+
+
+def test_the_inert_policy_keys_have_no_reader_outside_policy() -> None:
+    """Nothing but the policy module names the keys and the sanction that SECURITY.md calls inert.
+
+    The tenant domains and the effective fail-on value are read, merged and written back by the
+    policy module and by nothing else; no module that imports the policy module names `fail_on`;
+    and the sanction `unsanctioned` is named only where it is worked out.
+    """
+    for name in INERT_NAMES:
+        assert _files_containing(name) == {POLICY_MODULE}, name
+    importers = {
+        path
+        for path, text in _sources().items()
+        if any(marker in text for marker in POLICY_IMPORT_MARKERS)
+    }
+    assert importers, "no module imports the policy module, so the check proves nothing"
+    assert (_files_containing("fail_on") & (importers | {POLICY_MODULE})) == {POLICY_MODULE}
+    # The two modules that call the function working the sanction out: the gate (it reports the
+    # answer and denies on forbidden) and the verifier (it denies on forbidden). Neither decides on
+    # any other answer: the next test reads their syntax trees. A third caller turns this red.
+    assert _files_containing("sanction_for") == {POLICY_MODULE, *SANCTION_CALLERS}
+
+
+def _names_sanction(side: ast.expr) -> bool:
+    """An operand that is the sanction of a finding or the answer of the function."""
+    if isinstance(side, ast.Attribute):
+        return side.attr == "sanction"
+    return (
+        isinstance(side, ast.Call)
+        and isinstance(side.func, ast.Name)
+        and side.func.id == "sanction_for"
+    )
+
+
+@pytest.mark.parametrize("module", SANCTION_CALLERS)
+def test_the_callers_decide_on_a_forbidden_sanction_and_on_no_other(module: str) -> None:
+    """Every comparison of a sanction in them is with the constant `forbidden`, never a set."""
+    tree = ast.parse(_sources()[module])
+    compares = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Compare)
+        and any(_names_sanction(side) for side in (node.left, *node.comparators))
+    ]
+    assert compares, f"{module} compares no sanction, so the check proves nothing"
+    for node in compares:
+        others = [side for side in (node.left, *node.comparators) if not _names_sanction(side)]
+        assert len(others) == 1
+        assert isinstance(others[0], ast.Constant)
+        assert others[0].value == "forbidden"
+    matches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Match) and _names_sanction(node.subject)
+    ]
+    assert matches == []

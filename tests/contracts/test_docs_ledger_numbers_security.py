@@ -408,4 +408,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("limited to [8] MiB), so", t.SETTINGS_MIB),
     # line 101
     tie("with Python [3.12] or newer.", t.PY_MIN),
+    # line 108
+    prose("approval needs [both] standard input", R_ORDINARY),
+    prose("script) passes [both] checks. That", R_ORDINARY),
 )
