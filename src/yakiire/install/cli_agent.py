@@ -53,12 +53,20 @@ in this order:
 
 BEFORE the start, and after the report, every item that is installed for this agent and loaded by
 this run is asked of `deps.gate.decide`, with no question put to anyone: the noop ops of the plan
-(drifted ones included) AND every live row of the installed state for the agent (status installed
-or drifted, in the home scope, the project scope or a scope root the plan names), so a row added
-by hand with `skill add` or `plugin add`, or one that the configuration no longer names, is
-checked too. A skill is judged by the copy on disk (the resolved target folder, so a drifted copy
-is hashed as it is), a native plugin by its catalog folder and the hash of each of its member skill
-folders. ANY deny stops the start with E_SECURITY_GATE (exit 3) and nothing is started; the text
+(drifted ones included) AND every live row of the installed state (status installed or drifted, in
+the home scope, the project scope or a scope root the plan names) that this agent LOADS, so a row
+added by hand with `skill add` or `plugin add`, or one that the configuration no longer names, is
+checked too. Rows are chosen by the FOLDERS THE AGENT READS, not by the agent a row was written
+for: a row of the agent itself, and a row of ANY agent whose target lies under `.agents/skills`
+(when the capability table says this agent reads it) or `.claude/skills` (likewise) of a loaded
+scope, because those folders are shared (a revoked codex copy stops `agent run opencode`). A row
+of an agent whose private folder this agent does not read is not asked. A skill is judged by the
+copy on disk (the resolved target folder, so a drifted copy is hashed as it is) AND by the hashes
+its row recorded (`source_sha256`, `installed_sha256`, those that are digests), which reach the
+gate as member hashes, so a feed that lists the recorded hash still stops a copy whose bytes were
+edited after the install; a native plugin is judged by its catalog folder, the hash of each of its
+member skill folders and the hashes its row recorded. ANY deny stops the start with E_SECURITY_GATE
+(exit 3) and nothing is started; the text
 says `revoked` when that is the reason. PROPOSAL (owner decision): the library gate asks its
 revocation hook only for a scan that would allow, and no revocation-only seam exists outside
 `gate.py`, so a deny of any other reason (do_not_install, scan_incomplete, scan_failed,
@@ -67,7 +75,9 @@ fails closed. The price: an installed item that the scanner now rates DO_NOT_INS
 install while the scanner is broken or missing, refuses the start until the item is removed. An
 `ask` does not stop the start. LIMITS: the native copy of a plugin is not hashed on disk; a
 plugin that is no longer in the catalog has nothing to judge; a live row that cannot be named to
-the gate (a skills-dir row with no skill, a native row with no plugin) is refused.
+the gate (a skills-dir row with no skill, a native row with no plugin) is refused. KNOWN LIMIT: a
+folder that sits under a read folder and has NO row (never installed by yakiire) is not listed or
+gated; the adapters' `list_installed` would name it, and that enumeration is left to a later wave.
 
 D-8: claude is vetted by the rows of `core.proc_rules` (twice: the preflight above and
 `exec_replace` itself). The other agent programs (codex, opencode, cursor-agent or agent, gemini)
@@ -85,10 +95,11 @@ error becomes one `error:` line through `cli_exit.guarded`.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
 
@@ -143,6 +154,7 @@ REASON_REVOKED: Final = "revoked"
 PRINT_FLAG: Final = "-p"
 MS_PER_SECOND: Final = 1000
 CLI_AGENT_INDEX_PATTERN: Final = re.compile(r"argument number (\d+)")
+CLI_AGENT_DIGEST_PATTERN: Final = re.compile(r"[0-9a-f]{64}")
 
 EPHEMERAL_CLAUDE_ONLY: Final = "--ephemeral applies to claude only"
 EPHEMERAL_NEEDS_NO_EXEC: Final = "--ephemeral is shown with --no-exec only"
@@ -431,35 +443,85 @@ def _on_disk_trees(targets: tuple[Path, ...]) -> tuple[Path, ...]:
     return tuple(tree for tree in real if tree.is_dir())
 
 
-def _skill_candidates(
-    catalog: Catalog, key: GateKey, targets: tuple[Path, ...]
-) -> list[GateCandidate]:
+@dataclass(frozen=True, slots=True)
+class _Installed:
+    """One installed item this run loads: its gate key, folders and the hashes its rows recorded."""
+
+    key: GateKey
+    targets: tuple[Path, ...]
+    recorded: tuple[str, ...] = ()
+
+
+@functools.cache
+def _recorded_skill_type() -> type[MemberCandidate]:
+    """The candidate type of a skill whose rows recorded hashes: they travel as member hashes.
+
+    The revocation wrapper of the library reads `member_hashes` of a `MemberCandidate` after the
+    inner gate decided, and its constructor allows plugins only, so a skill takes a subclass that
+    keeps the digest check and allows the skill kind.
+    """
+    from yakiire.install.member_gate import MemberCandidate
+
+    class RecordedSkillCandidate(MemberCandidate):
+        __slots__ = ()
+
+        def __post_init__(self) -> None:
+            for digest in self.member_hashes:
+                if CLI_AGENT_DIGEST_PATTERN.fullmatch(digest) is None:
+                    raise ValueError("a recorded hash is 64 lowercase hex characters")
+
+    return RecordedSkillCandidate
+
+
+def _skill_candidates(catalog: Catalog, item: _Installed) -> list[GateCandidate | MemberCandidate]:
     """One candidate per installed copy of the skill, else one over the catalog folder."""
     from yakiire.install.gate import GateCandidate
 
+    key = item.key
     skill = _catalog_skill(catalog, key)
     parent = None if skill is None else catalog.plugin(skill.plugin)
-    trees = _on_disk_trees(targets) or (() if skill is None else (skill.path,))
-    return [
-        GateCandidate(
-            kind="skill",
-            name=key.name,
-            origin=key.marketplace,
-            tier=None if parent is None else parent.tier,
-            tree=tree,
-            version=None if parent is None else parent.version,
-        )
-        for tree in trees
-    ]
+    trees = _on_disk_trees(item.targets) or (() if skill is None else (skill.path,))
+    tier = None if parent is None else parent.tier
+    version = None if parent is None else parent.version
+    candidates: list[GateCandidate | MemberCandidate] = []
+    for tree in trees:
+        if item.recorded:
+            candidates.append(
+                _recorded_skill_type()(
+                    kind="skill",
+                    name=key.name,
+                    origin=key.marketplace,
+                    tier=tier,
+                    tree=tree,
+                    version=version,
+                    member_hashes=item.recorded,
+                )
+            )
+        else:
+            candidates.append(
+                GateCandidate(
+                    kind="skill",
+                    name=key.name,
+                    origin=key.marketplace,
+                    tier=tier,
+                    tree=tree,
+                    version=version,
+                )
+            )
+    return candidates
 
 
 def _installed_candidates(
-    catalog: Catalog, key: GateKey, targets: tuple[Path, ...]
+    catalog: Catalog, item: _Installed
 ) -> list[GateCandidate | MemberCandidate]:
-    if key.kind == "plugin":
-        plugin = catalog.plugin(key.name)
-        return [] if plugin is None else [_member_candidate(catalog, plugin)]
-    return list(_skill_candidates(catalog, key, targets))
+    if item.key.kind != "plugin":
+        return _skill_candidates(catalog, item)
+    plugin = catalog.plugin(item.key.name)
+    if plugin is None:
+        return []
+    member = _member_candidate(catalog, plugin)
+    hashes = tuple(dict.fromkeys((*member.member_hashes, *item.recorded)))
+    return [replace(member, member_hashes=hashes)]
 
 
 def _row_key(row: InstalledRow) -> GateKey | None:
@@ -471,6 +533,12 @@ def _row_key(row: InstalledRow) -> GateKey | None:
     return None if row.skill is None else GateKey("skill", row.marketplace, row.skill, row.plugin)
 
 
+def _recorded_hashes(row: InstalledRow) -> tuple[str, ...]:
+    """The hashes a row recorded that a revocation feed could list: digests only, each once."""
+    named = (row.source_sha256, row.installed_sha256)
+    return tuple(dict.fromkeys(h for h in named if CLI_AGENT_DIGEST_PATTERN.fullmatch(h)))
+
+
 def _loaded_scopes(plan: InstallPlan, roots: Roots, agent: AgentId) -> frozenset[Path]:
     """The scope roots this run loads for `agent`: the home, the project and those of the plan."""
     scopes = {roots.home, *(op.scope_root for op in plan.ops if op.agent == agent)}
@@ -479,28 +547,55 @@ def _loaded_scopes(plan: InstallPlan, roots: Roots, agent: AgentId) -> frozenset
     return frozenset(scopes)
 
 
+def _read_folders(agent: AgentId, scopes: frozenset[Path]) -> tuple[Path, ...]:
+    """The skill folders `agent` reads in each loaded scope, as its capability set names them."""
+    from yakiire.install.adapters.base import AGENTS_SKILLS, CLAUDE_SKILLS
+    from yakiire.install.capabilities import capabilities_for
+
+    caps = capabilities_for(agent)
+    names = (
+        *((AGENTS_SKILLS,) if caps.reads_agents_skills else ()),
+        *((CLAUDE_SKILLS,) if caps.reads_claude_skills else ()),
+    )
+    return tuple(scope / name for scope in sorted(scopes) for name in names)
+
+
+def _is_under(path: Path, folders: tuple[Path, ...]) -> bool:
+    """True when `path` lies under one of `folders`, as written or with every link resolved."""
+    shapes = (Path(os.path.normpath(path)), Path(os.path.realpath(path)))
+    places = {*folders, *(Path(os.path.realpath(folder)) for folder in folders)}
+    return any(shape.is_relative_to(place) for shape in shapes for place in places)
+
+
 def _installed_items(
     plan: InstallPlan, deps: InstallDeps, agent: AgentId, roots: Roots
-) -> tuple[tuple[GateKey, tuple[Path, ...]], ...]:
-    """Every item installed for `agent` that this run loads: the noop ops AND the live state rows.
+) -> tuple[_Installed, ...]:
+    """Every item this run loads for `agent`: the noop ops AND the live state rows it reads.
 
     The rows matter because the plan does not hold them all: a row added by hand, or one that the
     configuration no longer names (`agent run` does not prune), is loaded by the agent all the same.
+    A row is chosen by the folders the agent reads (`_read_folders`), whoever it was written for:
+    the skill folders under `.agents/skills` are shared by several agents.
     """
     from yakiire.install.gate_plan import key_of
 
-    found = [
-        (key_of(op), op.targets) for op in plan.ops if op.agent == agent and op.op in INSTALLED_OPS
-    ]
+    found: dict[tuple[GateKey, tuple[Path, ...]], tuple[str, ...]] = {}
+    for op in plan.ops:
+        if op.agent == agent and op.op in INSTALLED_OPS:
+            found.setdefault((key_of(op), op.targets), ())
     scopes = _loaded_scopes(plan, roots, agent)
-    for row in deps.state_for().for_agent(agent):
+    folders = _read_folders(agent, scopes)
+    for row in deps.state_for().rows:
         if row.status not in LIVE_ROW_STATUSES or row.scope_root not in scopes:
+            continue
+        if row.agent != agent and not _is_under(row.target_path, folders):
             continue
         key = _row_key(row)
         if key is None:
             raise install_error("E_SECURITY_GATE", UNNAMEABLE_REFUSED, {"reason": "unnameable_row"})
-        found.append((key, (row.target_path,)))
-    return tuple(dict.fromkeys(found))
+        slot = (key, (row.target_path,))
+        found[slot] = tuple(dict.fromkeys((*found.get(slot, ()), *_recorded_hashes(row))))
+    return tuple(_Installed(key, targets, hashes) for (key, targets), hashes in found.items())
 
 
 def _refused_installed(candidate: GateCandidate | MemberCandidate, reason: str) -> InstallError:
@@ -524,8 +619,8 @@ def _require_installed_not_revoked(
     answer that was never given.
     """
     catalog = deps.catalog_for(None)
-    for key, targets in _installed_items(plan, deps, agent, roots):
-        for candidate in _installed_candidates(catalog, key, targets):
+    for item in _installed_items(plan, deps, agent, roots):
+        for candidate in _installed_candidates(catalog, item):
             outcome = deps.gate.decide(candidate)
             if outcome.decision == "deny":
                 raise _refused_installed(candidate, outcome.reason)

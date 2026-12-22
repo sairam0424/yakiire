@@ -456,11 +456,14 @@ def test_a_row_of_another_agent_scope_or_state_is_not_asked(
     _start(rig, "codex")
     first = _revoked_first_row(rig)
     elsewhere = _roots_of(rig).home / "another-project"
+    # a gemini row in a folder only gemini reads: a gemini row under the shared `.agents/skills`
+    # folder is codex's business too (test_cli_agent_run_shared_rows).
+    gemini_only = _roots_of(rig).home / ".gemini" / "skills" / first.target_path.name
     harmless = (
         replace(first, status="removed"),
         replace(first, status="missing"),
         replace(first, scope_root=elsewhere),
-        replace(first, agent="gemini"),
+        replace(first, agent="gemini", target_path=gemini_only),
     )
     for row in harmless:
         _empty_plan_check(rig, (row,), "codex")
