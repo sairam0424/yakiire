@@ -16,12 +16,15 @@ import pytest
 
 from tests.install.support import fixtures
 from tests.install.support.sync_fakes import (
+    CAT,
+    FAKE_STDOUT_NAME,
     HEAD,
     SLEEP,
     RecordingRun,
     failed_result,
     fake_git_folder,
     ok_result,
+    tar_of,
 )
 from yakiire.core import proc
 from yakiire.install.errors import InstallError
@@ -31,6 +34,7 @@ from yakiire.install.sync.gitrun import (
     GIT_TIMEOUT_S,
     INIT_OUTPUT_LIMIT,
     LS_REMOTE_OUTPUT_LIMIT,
+    LS_TREE_OUTPUT_LIMIT,
     GitRunError,
     ProcGit,
     archive_argv,
@@ -374,8 +378,15 @@ def proc_git(run: RecordingRun, tmp_path: Path) -> ProcGit:
 
 def test_each_verb_runs_in_the_market_folder_with_its_limit(tmp_path: Path) -> None:
     git_dir = repo(tmp_path)
+    tar = tar_of({})
     run = RecordingRun(
-        results=[ok_result(), ok_result(line(SHA_A, REF_NAME)), ok_result(), ok_result(b"TAR")]
+        results=[
+            ok_result(),
+            ok_result(line(SHA_A, REF_NAME)),
+            ok_result(),
+            ok_result(tar),
+            ok_result(),
+        ]
     )
     git = proc_git(run, tmp_path)
     git.ensure_repo(git_dir)
@@ -383,16 +394,17 @@ def test_each_verb_runs_in_the_market_folder_with_its_limit(tmp_path: Path) -> N
     (git_dir).mkdir()
     (git_dir / "FETCH_HEAD").write_text(SHA_B + "\n", encoding="utf-8")
     assert git.fetch(git_dir, URL, "main") == SHA_B
-    assert git.archive(git_dir, SHA_B, max_bytes=12345) == b"TAR"
+    assert git.archive(git_dir, SHA_B, max_bytes=12345) == tar
     verbs = [
         call.argv[2] if call.argv[1].startswith("--git-dir") else call.argv[1] for call in run.calls
     ]
-    assert verbs == ["init", "ls-remote", "fetch", "archive"]
+    assert verbs == ["init", "ls-remote", "fetch", "archive", "ls-tree"]
     assert [call.max_output_bytes for call in run.calls] == [
         INIT_OUTPUT_LIMIT,
         LS_REMOTE_OUTPUT_LIMIT,
         FETCH_OUTPUT_LIMIT,
         12345,
+        LS_TREE_OUTPUT_LIMIT,
     ]
     assert {call.timeout_s for call in run.calls} == {GIT_TIMEOUT_S}
     assert {call.cwd for call in run.calls} == {git_dir.parent}
@@ -523,10 +535,16 @@ def test_a_real_run_gives_the_ls_remote_sha_and_the_archive_bytes(tmp_path: Path
     make_repo(git_dir)
     listing = fake_git_folder(tmp_path / "ls", stdout=line(SHA_A, REF_NAME))
     assert real_git(tmp_path, listing).remote_sha(git_dir, URL, "main") == SHA_A
-    archive = fake_git_folder(tmp_path / "ar", stdout=b"x" * 1000)
-    assert real_git(tmp_path, archive).archive(git_dir, SHA_A, max_bytes=2000) == b"x" * 1000
+    empty_tar = tar_of({})
+    folder = tmp_path / "ar"
+    archive = fake_git_folder(
+        folder,
+        stdout=empty_tar,
+        body=f"case \"$2\" in ls-tree) exit 0 ;; esac\n{CAT} '{folder / FAKE_STDOUT_NAME}'\n",
+    )
+    assert real_git(tmp_path, archive).archive(git_dir, SHA_A, max_bytes=20000) == empty_tar
     with pytest.raises(GitRunError) as caught:
-        real_git(tmp_path, archive).archive(git_dir, SHA_A, max_bytes=999)
+        real_git(tmp_path, archive).archive(git_dir, SHA_A, max_bytes=len(empty_tar) - 1)
     assert caught.value.kind == "output_too_large"
 
 

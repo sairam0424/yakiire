@@ -16,6 +16,16 @@ call hermetic, as in `market.gitexec`:
   status; the first part of stderr is kept in `detail`, cleaned by `scrub_detail` (userinfo of a
   URL removed, secrets redacted, terminal controls made visible, cut).
 
+- An archive is the committed tree and nothing else. `git archive` obeys the `.gitattributes` of
+  the tree it archives (`export-ignore` drops files, `export-subst`, `filter`, `eol`, `ident` and
+  `working-tree-encoding` change bytes, and a `filter` driver of the user's own configuration
+  would run), so before EVERY archive call `ProcGit` writes `<git_dir>/info/attributes` (the
+  highest attribute precedence; the bare repository is yakiire's own) with a line that switches
+  all of them off, and after the call it checks the tar against `git ls-tree -r -z --full-tree`:
+  every file and link is a blob of the tree (same path, mode class and object id), the sets are
+  equal and the folders are the folders of the tree. A tar that differs is a `failed` error, never
+  returned. The same checks as `market.gitarchive.archive_to`, which this module does not import.
+
 `GIT_ALLOW_PROTOCOL=https:ssh` is forced by `core.proc` (B1, recorded): real git started here can
 never fetch or ls-remote a local path or a `file://` URL, it reports `transport_not_allowed`.
 
@@ -25,13 +35,19 @@ status 128 of ls-remote or fetch is `unreachable` unless stderr names a missing 
 transport; a stderr is judged only by its text, never by its length.
 """
 
+import hashlib
+import io
 import re
+import tarfile
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
 from yakiire.core import proc
-from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes
+from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes, write_private_file
+from yakiire.install.errors import InstallError
+from yakiire.install.state_file import ensure_private_directory
 from yakiire.install.sync.urls import (
     SYNC_SHA_PATTERN,
     check_marketplace_url,
@@ -41,11 +57,13 @@ from yakiire.install.sync.urls import (
 )
 
 __all__ = [
+    "ARCHIVE_ATTRIBUTES",
     "FETCH_HEAD_MAX_BYTES",
     "FETCH_OUTPUT_LIMIT",
     "GIT_TIMEOUT_S",
     "INIT_OUTPUT_LIMIT",
     "LS_REMOTE_OUTPUT_LIMIT",
+    "LS_TREE_OUTPUT_LIMIT",
     "SYNC_LS_REMOTE_LINE_PATTERN",
     "SYNC_REF_MISSING_PATTERN",
     "SYNC_TRANSPORT_PATTERN",
@@ -53,26 +71,58 @@ __all__ = [
     "GitRunError",
     "GitTransport",
     "ProcGit",
+    "TreeEntry",
     "archive_argv",
     "build_git_env",
     "fetch_argv",
     "init_argv",
     "ls_remote_argv",
+    "ls_tree_argv",
     "parse_ls_remote",
+    "parse_ls_tree",
+    "pin_archive_attributes",
     "read_fetch_head",
     "sync_git_env",
+    "verify_archive_matches_tree",
 ]
 
 GIT_TIMEOUT_S: Final = 120.0
 LS_REMOTE_OUTPUT_LIMIT: Final = 64 * 1024
 FETCH_OUTPUT_LIMIT: Final = 1024 * 1024
 INIT_OUTPUT_LIMIT: Final = 64 * 1024
+LS_TREE_OUTPUT_LIMIT: Final = 32 * 1024 * 1024
 FETCH_HEAD_MAX_BYTES: Final = 4096
 NOT_COMPLETED_RETURNCODE: Final = -1
 UNREACHABLE_EXIT: Final = 128
 GIT_PROGRAM: Final = "git"
 FETCH_HEAD_NAME: Final = "FETCH_HEAD"
 ENV_VERB: Final = "env"
+ARCHIVE_VERB: Final = "archive"
+LS_TREE_VERB: Final = "ls-tree"
+INFO_NAME: Final = "info"
+ATTRIBUTES_NAME: Final = "attributes"
+# Every attribute that changes what `git archive` writes, switched off for every path. The file
+# `info/attributes` outranks every `.gitattributes` of the archived tree.
+ARCHIVE_ATTRIBUTES: Final = (
+    b"* -export-ignore -export-subst -filter -text -eol -ident -working-tree-encoding\n"
+)
+TAR_READ_MODE: Final = "r:"
+BLOB_CHUNK_BYTES: Final = 64 * 1024
+EXEC_BITS: Final = 0o111
+TREE_RECORD_FIELDS: Final = 3
+FILE_MODE: Final = "100644"
+EXECUTABLE_MODE: Final = "100755"
+LINK_MODE: Final = "120000"
+GITLINK_MODE: Final = "160000"
+# What `ls-tree` calls each mode: a file, an executable and a link are `blob`, a submodule is a
+# `commit` (git archive writes it as an empty folder).
+_ENTRY_TYPES: Final = {
+    FILE_MODE: "blob",
+    EXECUTABLE_MODE: "blob",
+    LINK_MODE: "blob",
+    GITLINK_MODE: "commit",
+}
+_FILE_TYPES: Final = frozenset((tarfile.REGTYPE, tarfile.AREGTYPE))
 
 HOME_NAME: Final = "HOME"
 PATH_NAME: Final = "PATH"
@@ -252,6 +302,19 @@ def archive_argv(git_dir: Path, sha: str) -> list[str]:
     ]
 
 
+def ls_tree_argv(git_dir: Path, sha: str) -> list[str]:
+    return [
+        GIT_PROGRAM,
+        _git_dir_option(git_dir),
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        "--end-of-options",
+        check_sha(sha),
+    ]
+
+
 # --- what git printed --------------------------------------------------------------------------
 
 
@@ -293,6 +356,136 @@ def read_fetch_head(git_dir: Path) -> str:
     if SYNC_SHA_PATTERN.fullmatch(token) is None:
         raise GitRunError("failed", "fetch", 0, "FETCH_HEAD holds no commit")
     return token
+
+
+# --- the tree an archive must equal --------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TreeEntry:
+    """One entry of `ls-tree -r`: the mode (`100644`, `100755`, `120000` or `160000`) and the
+    object id."""
+
+    mode: str
+    object_id: str
+
+
+def _tree_error(verb: str, detail: str) -> GitRunError:
+    return GitRunError("failed", verb, 0, detail)
+
+
+def parse_ls_tree(stdout: bytes) -> dict[str, TreeEntry]:
+    """The entries of `git ls-tree -r -z --full-tree`, by path. A record is
+    `<mode> SP <type> SP <40 hex> TAB <path>` NUL, the type is the one git gives that mode, and a
+    path occurs once; anything else is a `failed` error whose detail names no path."""
+    entries: dict[str, TreeEntry] = {}
+    for record in stdout.split(b"\0"):
+        if not record:
+            continue
+        meta, tab, raw_path = record.partition(b"\t")
+        fields = meta.decode("ascii", errors="replace").split(" ")
+        if not tab or len(fields) != TREE_RECORD_FIELDS:
+            raise _tree_error(LS_TREE_VERB, "a record of the listing is malformed")
+        mode, kind, object_id = fields
+        path = raw_path.decode("utf-8", errors="surrogateescape")
+        is_known = _ENTRY_TYPES.get(mode) == kind and SYNC_SHA_PATTERN.fullmatch(object_id)
+        if not is_known or not path or path in entries:
+            raise _tree_error(LS_TREE_VERB, "a record of the listing is malformed")
+        entries[path] = TreeEntry(mode, object_id)
+    return entries
+
+
+def _folders_of(entries: Mapping[str, TreeEntry]) -> frozenset[str]:
+    """Every folder the tree implies: the parents of each entry and each submodule path itself."""
+    folders = {path for path, entry in entries.items() if entry.mode == GITLINK_MODE}
+    for path in entries:
+        parts = path.split("/")
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
+    return frozenset(folders)
+
+
+def _blob_id(body_size: int, chunks: Iterable[bytes]) -> str:
+    """The object id git gives a blob: the SHA-1 of `blob <size> NUL` and the bytes."""
+    digest = hashlib.sha1(b"blob %d\0" % body_size, usedforsecurity=False)
+    for chunk in chunks:
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _member_chunks(tar: tarfile.TarFile, member: tarfile.TarInfo) -> Iterable[bytes]:
+    source = tar.extractfile(member)
+    if source is None:
+        return
+    with source:
+        while chunk := source.read(BLOB_CHUNK_BYTES):
+            yield chunk
+
+
+def _is_entry(tar: tarfile.TarFile, member: tarfile.TarInfo, entry: TreeEntry) -> bool:
+    """True when a file or link of the tar is the blob of the tree entry: a link is a `120000`
+    entry whose target is the blob, a file a `100755` entry when it has an exec bit and a `100644`
+    one when it has none, and the bytes of a file hash to the object id."""
+    if member.issym():
+        target = member.linkname.encode("utf-8", errors="surrogateescape")
+        return entry.mode == LINK_MODE and _blob_id(len(target), (target,)) == entry.object_id
+    if member.type not in _FILE_TYPES:
+        return False
+    expected_mode = EXECUTABLE_MODE if member.mode & EXEC_BITS else FILE_MODE
+    if entry.mode != expected_mode:
+        return False
+    return _blob_id(member.size, _member_chunks(tar, member)) == entry.object_id
+
+
+def verify_archive_matches_tree(data: bytes, entries: Mapping[str, TreeEntry]) -> None:
+    """Refuse unless the tar `data` is the tree `entries` (from `parse_ls_tree`): its files and
+    links are exactly the blob entries (path, mode class, object id), and its folders are folders
+    of the tree. A submodule entry is a folder in the tar. The error is `failed`, names the verb
+    `archive`, and never a member."""
+    blobs = {path: entry for path, entry in entries.items() if entry.mode != GITLINK_MODE}
+    folders = _folders_of(entries)
+    seen: set[str] = set()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode=TAR_READ_MODE) as tar:
+            for member in tar:
+                if member.isdir():
+                    is_expected = member.name in folders
+                else:
+                    entry = blobs.get(member.name)
+                    is_expected = (
+                        entry is not None
+                        and member.name not in seen
+                        and _is_entry(tar, member, entry)
+                    )
+                    seen.add(member.name)
+                if not is_expected:
+                    raise _tree_error(ARCHIVE_VERB, "archive differs from the tree")
+    except (tarfile.TarError, EOFError) as exc:
+        raise _tree_error(ARCHIVE_VERB, "archive is not a readable tar") from exc
+    if seen != set(blobs):
+        raise _tree_error(ARCHIVE_VERB, "archive differs from the tree")
+
+
+def pin_archive_attributes(git_dir: Path) -> None:
+    """Write `ARCHIVE_ATTRIBUTES` to `<git_dir>/info/attributes`, atomically with mode 0600. A link
+    or a non-folder as `info`, and a link or a non-file as `attributes`, are `refused`; nothing is
+    written through them. A missing `info` folder is made (0700)."""
+    info = git_dir / INFO_NAME
+    if info.is_symlink() or (info.exists() and not info.is_dir()):
+        raise GitRunError(
+            "refused", ARCHIVE_VERB, NOT_COMPLETED_RETURNCODE, "repository info is not a folder"
+        )
+    try:
+        if not info.exists():
+            ensure_private_directory(info)
+        write_private_file(info / ATTRIBUTES_NAME, ARCHIVE_ATTRIBUTES)
+    except (UnsafeFile, InstallError) as exc:
+        raise GitRunError(
+            "refused", ARCHIVE_VERB, NOT_COMPLETED_RETURNCODE, "attributes file is not a plain file"
+        ) from exc
+    except OSError as exc:
+        raise GitRunError(
+            "failed", ARCHIVE_VERB, NOT_COMPLETED_RETURNCODE, "attributes file was not written"
+        ) from exc
 
 
 # --- the port and its production adapter -------------------------------------------------------
@@ -403,11 +596,22 @@ class ProcGit:
         return read_fetch_head(git_dir)
 
     def archive(self, git_dir: Path, sha: str, *, max_bytes: int) -> bytes:
-        _refuse_link(git_dir, "archive")
+        """The tar of the commit `sha`, proved equal to its tree: the attributes of the tree are
+        switched off first (`pin_archive_attributes`), and a tar that differs from
+        `git ls-tree` of the same commit is a `failed` error, never returned."""
+        _refuse_link(git_dir, ARCHIVE_VERB)
+        pin_archive_attributes(git_dir)
         result = self._call(
-            "archive",
+            ARCHIVE_VERB,
             archive_argv(git_dir, sha),
             cwd=git_dir.parent,
             max_output_bytes=max_bytes,
         )
+        tree = self._call(
+            LS_TREE_VERB,
+            ls_tree_argv(git_dir, sha),
+            cwd=git_dir.parent,
+            max_output_bytes=LS_TREE_OUTPUT_LIMIT,
+        )
+        verify_archive_matches_tree(result.stdout, parse_ls_tree(tree.stdout))
         return result.stdout
