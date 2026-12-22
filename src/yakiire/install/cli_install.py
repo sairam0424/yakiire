@@ -27,8 +27,15 @@ SKILL REQUESTS take only `--agent`, `--scope`, `--dry-run`, `--no-scan` and `--y
 never dropped without a word. `--prune` and `--frozen` are the whole-config run's: with a REF they
 are refused too, and `--prune` with `--agent` is refused (a prune removes rows of every agent).
 `--scope` is the scope of the REFs: a run without a REF reconciles the whole effective
-configuration (user and project rows alike, `ReconcileOptions` has no scope), so a `--scope` other
-than the default is refused there instead of being dropped without a word.
+configuration (user and project rows alike, `ReconcileOptions` has no scope and `prune_items`
+has no scope filter), so ANY explicit `--scope` there, `--scope user` too, is refused with a
+fixed usage error before anything is planned (the parameter source of the command line tells an
+explicit use from the default, so the frozen help keeps `[default: user]`; PROPOSAL, the spec
+text does not say that `--scope` narrows a whole-config run). It is never dropped without a word.
+
+A `plugin:NAME==VERSION` pin names the version of the row, so it must equal the version the
+catalog carries: a different pin is `E_VERSION_CONFLICT` (exit 2). Every pin of the run is
+compared before the first REF is planned, so a wrong pin in a later REF writes nothing.
 
 `--strict` is passed in `PlanOptions`; the planner of this build is given no skill traits by
 `run_items`, so the library's E_UNENFORCED_CONTROL (exit 3) has nothing to refuse on yet.
@@ -95,6 +102,7 @@ SCOPE_NEEDS_REF: Final = (
     "--scope applies only to a run with references; the whole configuration names its own scopes"
 )
 DEFAULT_SCOPE: Final = "user"
+DEFAULT_SOURCE: Final = "DEFAULT"
 DEFAULT_MODE: Final = "auto"
 MS_PER_SECOND: Final = 1000
 
@@ -160,16 +168,23 @@ class _Flags:
     as_json: bool
     fmt: OutputFormat | None
     quiet: bool
+    scope_explicit: bool
 
 
-def _refuse_conflicts(flags: _Flags, refs: tuple[ParsedRef, ...], scope: Scope) -> None:
+def _was_given(ctx: typer.Context, name: str) -> bool:
+    """True when the option `name` was set by anything but its default value."""
+    source = ctx.get_parameter_source(name)
+    return source is not None and source.name != DEFAULT_SOURCE
+
+
+def _refuse_conflicts(flags: _Flags, refs: tuple[ParsedRef, ...]) -> None:
     """Refuse the combinations that would plan or apply more than was asked, before any planning.
 
-    Also refuses an option that would be dropped: `--scope` other than the default without a REF.
+    Also refuses an option that would be dropped: an explicit `--scope` without a REF.
     """
     if refs and (flags.prune or flags.frozen):
         usage_error(WHOLE_CONFIG_OPTIONS_REFUSED)
-    if not refs and scope != DEFAULT_SCOPE:
+    if not refs and flags.scope_explicit:
         usage_error(SCOPE_NEEDS_REF)
     if flags.prune and flags.agents:
         usage_error(PRUNE_AGENT_REFUSED)
@@ -185,6 +200,25 @@ def _targets(refs: tuple[ParsedRef, ...], parts: EngineParts) -> tuple[_Target, 
         else:
             found.append(_Target(ref.kind, ref.name, ref.marketplace, ref.version))
     return tuple(found)
+
+
+def _refuse_wrong_pins(targets: tuple[_Target, ...], parts: EngineParts) -> None:
+    """Compare every plugin pin with the catalog before any REF is planned or applied."""
+    from yakiire.install.run_items import require_pin_matches
+
+    deps = parts.install_deps
+    pinned = [
+        target
+        for target in targets
+        if target.kind == "plugin"
+        and target.version is not None
+        and target.marketplace in (None, deps.configured_marketplace)
+    ]
+    if not pinned:
+        return
+    catalog = deps.catalog_for(None)
+    for target in pinned:
+        require_pin_matches(target.name, target.version, catalog)
 
 
 def _refuse_skill_options(work: _Work) -> None:
@@ -308,7 +342,7 @@ def _run(deps: InstallCliDeps, flags: _Flags) -> None:
     scope = parse_scope(flags.scope)
     mode = parse_mode(flags.mode)
     refs = tuple(parse_ref(text) for text in flags.refs)
-    _refuse_conflicts(flags, refs, scope)
+    _refuse_conflicts(flags, refs)
     roots = deps.roots_for(flags.home, flags.cwd)
     require_project_root(scope, roots)
     choice = gate_choice(yes=flags.yes, no_scan=flags.no_scan, prompt=deps.prompt)
@@ -325,6 +359,7 @@ def _run(deps: InstallCliDeps, flags: _Flags) -> None:
         flags.dry_run,
     )
     _refuse_skill_options(work)
+    _refuse_wrong_pins(work.targets, parts)
     results: list[InstallResult] = []
     try:
         _execute(work, parts, roots, choice, results)
@@ -342,6 +377,7 @@ def bind_install_command(deps: InstallCliDeps) -> Callable[..., None]:
     """The command function of `yakiire install`, bound to `deps`."""
 
     def install_command(
+        ctx: typer.Context,
         refs: RefsArgument = None,
         agent: AgentOption = None,
         scope: ScopeOption = DEFAULT_SCOPE,
@@ -378,6 +414,7 @@ def bind_install_command(deps: InstallCliDeps) -> Callable[..., None]:
             as_json,
             fmt,
             quiet,
+            _was_given(ctx, "scope"),
         )
         guarded(lambda: _run(deps, flags))
 

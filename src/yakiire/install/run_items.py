@@ -14,8 +14,11 @@ typed and raised before the planner runs (`E_UNKNOWN_PLUGIN`, details `reason`):
 2. a `marketplace` that is set and is not the configured one (the catalog loader is not called);
 3. the catalog holds the plugin;
 4. a `==VERSION` pin has the shape of a layer pin (`layer_schema.VERSION_RE`, reason
-   `bad_version`). A well-formed pin is passed on as the planner does for a layer: it names the
-   version of the row and is not compared with the catalog.
+   `bad_version`);
+5. a well-formed pin equals the version the catalog carries for the plugin (`E_VERSION_CONFLICT`,
+   reason `pin_differs`, `require_pin_matches`). The planner records the requested version in
+   the row, so a pin that differs would record a version the content does not carry; it is
+   refused before the planner runs, for a dry run too.
 
 Then the request is planned ALONE (a config of this one request: no other item of the base config
 is planned, hashed, gated or applied) and the plan is reduced to the requested scope and agent.
@@ -67,7 +70,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from yakiire.install.apply import ApplyContext
-    from yakiire.install.catalog_model import Catalog
+    from yakiire.install.catalog_model import Catalog, CatalogPlugin
     from yakiire.install.cli_ask import GateChoice
     from yakiire.install.cli_deps import EngineParts
     from yakiire.install.gate_plan import GateKey
@@ -78,6 +81,7 @@ USER_REF: Final = f"{MANUAL}:user"
 PROJECT_REF: Final = f"{MANUAL}:project"
 REASON_BAD_NAME: Final = "bad_name"
 REASON_BAD_VERSION: Final = "bad_version"
+REASON_PIN_DIFFERS: Final = "pin_differs"
 REASON_PRUNE_MODE: Final = "prune_mode"
 MAX_SHOWN_CHARS: Final = 40
 PRUNE_MODE_MESSAGE: Final = (
@@ -121,9 +125,11 @@ def install_plugin(
     _require_name(name)
     _require_configured(marketplace, deps.configured_marketplace, name)
     catalog = deps.catalog_for(None)
-    if catalog.plugin(name) is None:
+    found = catalog.plugin(name)
+    if found is None:
         raise _unknown(name)
     _require_version(version, name)
+    _require_pinned(found, version)
     options = PlanOptions(
         mode=mode, strict=strict, force=force, dry_run=dry_run, no_scan=choice.no_scan
     )
@@ -177,6 +183,35 @@ def _require_configured(marketplace: str | None, configured: str, name: str) -> 
 def _require_version(version: str | None, name: str) -> None:
     if version is not None and VERSION_RE.fullmatch(version) is None:
         raise _unknown(name, reason=REASON_BAD_VERSION)
+
+
+def require_pin_matches(name: str, version: str | None, catalog: Catalog) -> None:
+    """Refuse a `==VERSION` pin that differs from the version the catalog carries for `name`.
+
+    A request without a pin passes, and so does a plugin the catalog lacks (`install_plugin`
+    raises the unknown-plugin error for it). Nothing is planned or written before this check.
+    """
+    found = catalog.plugin(name)
+    if found is not None:
+        _require_pinned(found, version)
+
+
+def _require_pinned(plugin: CatalogPlugin, version: str | None) -> None:
+    if version is None or version == plugin.version:
+        return
+    shown = scrub_text(plugin.name[:MAX_SHOWN_CHARS])
+    pinned = scrub_text(version[:MAX_SHOWN_CHARS])
+    carried = scrub_text(plugin.version[:MAX_SHOWN_CHARS])
+    raise install_error(
+        "E_VERSION_CONFLICT",
+        f"plugin {shown!r} is pinned to {pinned} but the catalog carries {carried}",
+        {
+            "kind": "plugin",
+            "name": shown,
+            "reason": REASON_PIN_DIFFERS,
+            "versions": (pinned, carried),
+        },
+    )
 
 
 def _ref_of(scope: Scope) -> str:
