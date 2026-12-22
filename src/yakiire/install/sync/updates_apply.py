@@ -14,9 +14,13 @@ row of THIS marketplace (`updates.scopes_of`), in this order:
    candidate tree and keeps its `experiment:<exp_id>:candidate` note;
 2. `updates.update_ops_only`: only `update` ops of this marketplace in this scope root go on;
    an install, a repair, a remove, a noop, another marketplace and any other scope root never do;
-   then `_without_pinned`: an item whose request pins a version other than the one the release
-   carries is NOT updated (the pin is the owner's say, an unattended sync never overrides it):
-   its ops are dropped and reported with `E_VERSION_CONFLICT`, the other items go on;
+   then `_without_pinned`: an op that writes an item (a plugin, a skill, a skill folder) which
+   the EFFECTIVE config of the scope root pins to a version other than the one the release carries
+   is NOT applied (the pin is the owner's say, an unattended sync never overrides it). The pins
+   are read from the config, not from the ops: the plugin op that provides a pinned skill carries
+   the release's version, the pin sits on the skill request. The op is dropped and reported with
+   `E_VERSION_CONFLICT`; the other ops go on (a pin on one skill of a plugin holds back the op of
+   that skill, a native install of the plugin carries every skill and is held back whole);
 3. the gate, one `gate_plan` call per gate key (one skill folder, whatever the agents): a key the
    gate refuses (a deny, an `ask` that a run which cannot ask has no answer for, a planned hash that
    is not the hash the gate scanned) drops ITS ops only and is reported; the other keys go on. The
@@ -69,6 +73,7 @@ from yakiire.install.seam import (
     AgentDetection,
     AgentId,
     InstalledState,
+    ItemKind,
     PlannedOp,
     PlanOptions,
     ReloadHint,
@@ -179,31 +184,89 @@ def _release_version_of(op: PlannedOp, catalog: Catalog) -> str | None:
     return None if plugin is None else plugin.version
 
 
-def _pin_refusal(op: PlannedOp, release_version: str | None) -> InstallError:
+# One plugin or skill: (kind, name).
+_ItemKey = tuple[ItemKind, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Pin:
+    """A version the owner pinned one item to."""
+
+    item: _ItemKey
+    version: str
+
+
+def _pins_of(cfg: EffectiveConfig) -> Mapping[_ItemKey, tuple[str, ...]]:
+    """Every version a request of the EFFECTIVE config of one scope root pins, by item. The pins
+    come from the config and never from the ops: a plugin op that provides a pinned skill carries
+    the release's version, the pin sits on the skill request."""
+    found: dict[_ItemKey, list[str]] = {}
+    for request in (*cfg.plugins, *cfg.skills):
+        if request.version is not None:
+            found.setdefault((request.kind, request.name), []).append(request.version)
+    return {item: tuple(dict.fromkeys(versions)) for item, versions in found.items()}
+
+
+def _items_written_by(op: PlannedOp, catalog: Catalog) -> tuple[_ItemKey, ...]:
+    """The items whose content `op` writes: its plugin and its skill, every skill of a native
+    plugin install (it carries the whole plugin) and the skill folders it targets."""
+    items: list[_ItemKey] = []
+    if op.kind == "plugin":
+        plugin_name = op.plugin or op.name
+        items.append(("plugin", plugin_name))
+        if op.skill is None:
+            plugin = catalog.plugin(plugin_name)
+            items.extend(
+                ("skill", skill.name) for skill in (() if plugin is None else plugin.skills)
+            )
+    if op.skill is not None:
+        items.append(("skill", op.skill))
+    elif op.kind == "skill":
+        items.append(("skill", op.name))
+    items.extend(("skill", target.name) for target in op.targets)
+    return tuple(dict.fromkeys(items))
+
+
+def _covering_pin(
+    op: PlannedOp, catalog: Catalog, pins: Mapping[_ItemKey, tuple[str, ...]]
+) -> tuple[_Pin, str | None] | None:
+    """The first pin that differs from the release among the items `op` writes (with the version
+    the release carries), or the version `op` itself claims when that differs; None for no pin."""
+    release_version = _release_version_of(op, catalog)
+    for item in _items_written_by(op, catalog):
+        for version in pins.get(item, ()):
+            if version != release_version:
+                return _Pin(item, version), release_version
+    if op.version is not None and op.version != release_version:
+        return _Pin((op.kind, op.name), op.version), release_version
+    return None
+
+
+def _pin_refusal(op: PlannedOp, pin: _Pin, release_version: str | None) -> InstallError:
+    kind, name = pin.item
     shown = "no version" if release_version is None else printable(release_version)
     return install_error(
         CODE_PIN,
-        f"{op.kind} {printable(op.name)!r} is pinned to {printable(op.version or '')} "
-        f"and the release carries {shown}",
+        f"{kind} {printable(name)!r} is pinned to {printable(pin.version)} and the release "
+        f"carries {shown}; updating {op.kind} {printable(op.name)!r} would change it",
         {"reason": "pin_differs_from_release"},
     )
 
 
 def _without_pinned(
-    updates: InstallPlan, catalog: Catalog
+    updates: InstallPlan, catalog: Catalog, pins: Mapping[_ItemKey, tuple[str, ...]]
 ) -> tuple[InstallPlan, tuple[OpOutcome, ...]]:
-    """`updates` without the ops of an item pinned to a version the release does not carry, and a
-    failed outcome for each dropped op. The planner puts the request's pin in `op.version` (and
-    the release's version when there is none), so a version that differs from the release's IS a
-    pin, and the op would put the newer release's content under the pinned version."""
+    """`updates` without the ops that write an item pinned to a version the release does not
+    carry, and a failed outcome for each dropped op: such an op would put the newer release's
+    content under the pinned version (or, for a plugin op, under an unpinned one)."""
     kept: list[PlannedOp] = []
     refused: list[OpOutcome] = []
     for op in updates.ops:
-        release_version = _release_version_of(op, catalog)
-        if op.version is None or op.version == release_version:
+        found = _covering_pin(op, catalog, pins)
+        if found is None:
             kept.append(op)
         else:
-            refused.extend(_failed((op,), _pin_refusal(op, release_version)))
+            refused.extend(_failed((op,), _pin_refusal(op, *found)))
     return replace(updates, ops=tuple(kept)), tuple(refused)
 
 
@@ -270,8 +333,9 @@ class ReconcileUpdates:
     ) -> _Part:
         try:
             scope = _Scope(scope_root, _roots_for(self._roots, scope_root))
+            cfg = self._load_config(scope_root)
             plan = self._plan(
-                self._load_config(scope_root),
+                cfg,
                 catalog,
                 hosts,
                 state,
@@ -282,7 +346,7 @@ class ReconcileUpdates:
         except (InstallError, ConfigError) as error:  # a roots, config or plan refusal of THIS root
             return _Part(errors=(_typed(error).code,))
         updates, pinned = _without_pinned(
-            update_ops_only(plan, catalog.name, (scope_root,)), catalog
+            update_ops_only(plan, catalog.name, (scope_root,)), catalog, _pins_of(cfg)
         )
         tokens, refused = self._gated(updates, catalog)
         passed = tuple(op for op in updates.ops if key_of(op) in tokens)
