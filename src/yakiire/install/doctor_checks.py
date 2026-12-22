@@ -10,8 +10,11 @@ Six checks, with the short ids of `CHECK_IDS` (`core.doctor` stamps the module n
                        the first 64 non-native rows, links refused); a link or special file is a
                        fail. A link row is judged against the layout, never against the link: it
                        must be the managed relative link of its scope root, and the shared folder
-                       behind it is hashed. A row past the cap is never a pass: the check warns
-                       and counts the rows it did not verify
+                       behind it is hashed. Neither `.claude` nor `.claude/skills` may be a link
+                       (one exception: `.claude/skills` as the link to the shared folder root of
+                       the same scope), and the link and the shared folder must both resolve to
+                       `<real scope root>/.agents/skills/<name>`. A row past the cap is never a
+                       pass: the check warns and counts the rows it did not verify
     lock-consistent    PROPOSAL: every key of `installed-skills.json` has a row in
                        `install-state.json` and the other way round
     duplicates         the disagreement notes `install_state_document` wrote, with the scope roots
@@ -79,6 +82,14 @@ BUDGET_MESSAGE: Final = "not computable from the state files"
 
 type _Seen = Literal["intact", "drifted", "missing", "unreadable", "hostile"]
 _PROBLEMS: Final[tuple[_Seen, ...]] = ("hostile", "drifted", "missing", "unreadable")
+
+
+@dataclass(frozen=True, slots=True)
+class _ClaudeDir:
+    """How `<scope>/.claude/skills` stands: a problem to report, else a real folder or the alias."""
+
+    problem: _Seen | None
+    aliased: bool = False
 
 
 class _Manifester(Protocol):
@@ -266,12 +277,72 @@ def _observe_folder(folder: str, recorded: object, hasher: _Manifester) -> _Seen
     return "intact" if manifest.folder_hash == recorded else "drifted"
 
 
+def _lstat_kind(path: str) -> os.stat_result | _Seen:
+    """`lstat` of one path, or the verdict when it cannot be had (never follows the last part)."""
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError):
+        return "unreadable"
+
+
+def _is_store_alias(scope_root: str, skills: str) -> bool:
+    """True for the one link the engine makes there: it names the shared folder root of this scope
+    (the rule of `fsjail.root_alias`) and really resolves to it, links on the way included."""
+    try:
+        text = os.readlink(skills)
+    except (OSError, ValueError):
+        return False
+    named = os.path.normpath(os.path.join(os.path.dirname(skills), text))
+    store = os.path.join(scope_root, STORE_DIR)
+    return named == os.path.normpath(store) and _real(skills) == os.path.join(
+        _real(scope_root), STORE_DIR
+    )
+
+
+def _claude_dir(scope_root: str) -> _ClaudeDir:
+    """`.claude` must be a real folder; `.claude/skills` a real folder or the alias of the store.
+
+    Each part is looked at with `lstat`, so a linked parent is seen as a link and never followed:
+    a per-skill link that is worded right inside a folder reached through a link is not ours.
+    """
+    parent = os.path.join(scope_root, os.path.dirname(CLAUDE_LINK_DIR))
+    skills = os.path.join(scope_root, CLAUDE_LINK_DIR)
+    for path in (parent, skills):
+        info = _lstat_kind(path)
+        if isinstance(info, str):
+            return _ClaudeDir(info)
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if path == skills and stat.S_ISLNK(info.st_mode) and _is_store_alias(scope_root, path):
+            return _ClaudeDir(None, aliased=True)
+        return _ClaudeDir("hostile")
+    return _ClaudeDir(None)
+
+
+def _link_problem(link: str, name: str) -> _Seen | None:
+    """What is wrong with the per-skill link inside a real `.claude/skills`, else None."""
+    info = _lstat_kind(link)
+    if isinstance(info, str):
+        return info
+    if not stat.S_ISLNK(info.st_mode):
+        return "hostile"
+    try:
+        destination = os.readlink(link)
+    except (OSError, ValueError):
+        return "unreadable"
+    return None if destination == _link_text(name) else "hostile"
+
+
 def _observe_link(record: Mapping[str, object], link: str, hasher: _Manifester) -> _Seen:
     """A `symlink` row: the recorded link must be the managed link of the layout, then the shared
     folder it stands for must match the recorded hash.
 
     The expected link path, its text and the shared folder are derived from the scope root and the
-    skill name only; the link on disk is compared with them and never used to find them.
+    skill name only; the link on disk is compared with them and never used to find them. The two
+    parents of the link are vetted first, and the link and the shared folder must resolve to the
+    same real folder inside the scope, so no linked parent can make a foreign folder look intact.
     """
     scope_root = record.get("scope_root")
     key = record.get("skill_key")
@@ -280,21 +351,16 @@ def _observe_link(record: Mapping[str, object], link: str, hasher: _Manifester) 
     name = key.rpartition(":")[2]
     if not _plain_name(name) or link != os.path.join(scope_root, CLAUDE_LINK_DIR, name):
         return "hostile"
-    try:
-        info = os.lstat(link)
-    except FileNotFoundError:
-        return "missing"
-    except (OSError, ValueError):
-        return "unreadable"
-    if not stat.S_ISLNK(info.st_mode):
-        return "hostile"
-    try:
-        destination = os.readlink(link)
-    except (OSError, ValueError):
-        return "unreadable"
-    if destination != _link_text(name):
-        return "hostile"
+    parents = _claude_dir(scope_root)
+    if parents.problem is not None:
+        return parents.problem
+    # behind the alias there is no per-skill link: the name already is the shared folder
+    if not parents.aliased and (problem := _link_problem(link, name)) is not None:
+        return problem
     shared = os.path.join(scope_root, STORE_DIR, name)
+    canonical = os.path.join(_real(scope_root), STORE_DIR, name)
+    if _real(link) != canonical or _real(shared) != canonical:
+        return "hostile"
     return _observe_folder(shared, record.get("installed_sha256"), hasher)
 
 
