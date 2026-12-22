@@ -26,6 +26,7 @@ from tests.install.support.sync_gate_double import FixedGate, S12MatrixGate
 from yakiire.core.arms import FeedExperiment
 from yakiire.install.gate import CandidateLike, Decision, GateCandidate, GateOutcome
 from yakiire.install.sync.feed import FEED_PROVENANCE_LEVEL, FeedCandidate, tree_of
+from yakiire.install.sync.release import sidecar_rel
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
 world = fixtures.world
@@ -368,6 +369,11 @@ def test_a_tree_that_is_a_link_out_of_trees_is_neither_hashed_nor_gated(tmp_path
     (folder / "trees").mkdir()
     # the tree behind the link has the right hash: only the containment check can refuse it
     os.symlink(linked.kit.base / "candidate", folder / "trees" / EXP)
+    # a planted folder is reused only with the sidecar of its commit (a folder without one is
+    # rebuilt from the archive), so the sidecar is recorded the way an earlier sync leaves it
+    linked.kit.jail.write_file(
+        sidecar_rel(linked.kit.name, SHA, folder="experiments"), SHA.encode(), 0o600
+    )
     gate = FixedGate()
 
     outcome = call_feed(linked, feed_bytes(linked), gate=gate)

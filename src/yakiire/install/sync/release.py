@@ -7,6 +7,15 @@ Layout, per marketplace NAME below `<home>/marketplaces` (the scope root of the 
     NAME/current                  a relative link `releases/<sha12>`, flipped atomically
     NAME/experiments/<sha12>      the experiment feed tree of one commit (only the newest is kept)
     .yakiire/tmp/<r|x>-<sha12>    the stage area every extraction starts in (any depth)
+    .yakiire/<r|x>-<sha12>.NAME.sha   the FULL 40-digit commit of the folder of that name
+
+A folder is named by the first 12 digits of its commit, and two commits can share them (a prefix a
+hostile repository can grind for). The sidecar beside the lock and the log holds the full commit,
+outside the extracted tree that the repository controls, and a folder is reused only when the
+sidecar equals the requested commit EXACTLY (bytes, no newline, no case folding). A missing, wrong,
+oversized or non-regular sidecar rebuilds the folder. The sidecar is dropped before the old folder
+is removed and written after the new one is in place, so a crash leaves a folder with no sidecar,
+which the next run rebuilds, never a folder with the sidecar of another commit.
 
 Every write goes through ONE jail per scope root (`sync_jail`): the stage is extracted by
 `tarsafe`, judged by `validate` while it is still a stage, and only then moved into place with
@@ -38,9 +47,10 @@ from pathlib import Path
 from typing import Final
 
 from yakiire.core.ids import new_ulid
+from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes
 from yakiire.install.catalog import validate_release
 from yakiire.install.errors import InstallError, install_error
-from yakiire.install.fsjail import STAGE_AREA, AuditSink, FsJail
+from yakiire.install.fsjail import STAGE_AREA, YAKIIRE_DIR, AuditSink, FsJail
 from yakiire.install.roots import real
 from yakiire.install.state_file import ensure_private_directory
 from yakiire.install.sync.tarsafe import TarCaps, TarRefused, extract_tar
@@ -56,6 +66,7 @@ __all__ = [
     "install_archive",
     "prune",
     "release_name",
+    "sidecar_rel",
     "sweep_stages",
     "sync_jail",
 ]
@@ -63,6 +74,9 @@ __all__ = [
 KEEP_RELEASES: Final = 3
 KEEP_EXPERIMENTS: Final = 1
 SHA12_LENGTH: Final = 12
+SIDECAR_SUFFIX: Final = ".sha"
+SIDECAR_MODE: Final = 0o600
+SIDECAR_MAX_BYTES: Final = 128
 MARKETPLACES_DIR: Final = "marketplaces"
 STATE_DIR: Final = "state"
 EXPERIMENTS_STATE_FILE: Final = "experiments.json"
@@ -134,6 +148,12 @@ def release_name(sha: str) -> str:
     return check_sha(sha)[:SHA12_LENGTH]
 
 
+def sidecar_rel(name: str, sha: str, *, folder: str = RELEASES_DIR) -> str:
+    """The jail path of the sidecar of the folder `<folder>/<sha12>` of marketplace `name`: the
+    file `.yakiire/<r|x>-<sha12>.<name>.sha` holding the full commit the folder was built from."""
+    return _sidecar_of(name, folder, release_name(sha))
+
+
 def install_archive(
     layout: SyncLayout,
     jail: FsJail,
@@ -148,25 +168,31 @@ def install_archive(
 ) -> Path:
     """Extract `data` (a `git archive` tar) into `NAME/<folder>/<sha12>` and return that folder.
 
-    An existing folder of that name that is a real folder and validates is reused; anything else
-    is removed and rebuilt. `validate` judges the finished stage BEFORE it is moved into place.
-    Any failure removes the stage and leaves every other folder, and `current`, as it was."""
+    An existing folder of that name is reused only when it is a real folder, its sidecar holds
+    exactly the requested 40-digit commit (the name has only 12 digits, so another commit can
+    share it) and it validates; anything else is removed and rebuilt, and only after the new
+    archive was extracted and judged. `validate` judges the finished stage BEFORE it is moved into
+    place. Any failure removes the stage and leaves every other folder, and `current`, as it was."""
     sha12 = release_name(sha)
     kind = _stage_kind(folder)
     _require_jail(layout, jail, name)
     parent_rel = f"{name}/{folder}"
     dest_rel = f"{parent_rel}/{sha12}"
     stage_rel = f"{STAGE_PARENT}/{kind}-{sha12}"
+    sidecar = sidecar_rel(name, sha, folder=folder)
     sweep_stages(jail)
-    if _is_reusable(jail, dest_rel, validate):
+    if _is_reusable(jail, dest_rel, sidecar, sha, validate):
         _touch(jail, dest_rel, clock)
         return jail.path(dest_rel)
-    if jail.lstat(dest_rel) is not None:
-        jail.rmtree(dest_rel)
     try:
+        # The new archive is judged BEFORE anything of the old folder is touched: a refused
+        # archive of a commit that shares the 12 digits of the served one must not remove it.
         _extract_and_judge(jail, stage_rel, data, caps, validate)
         jail.mkdirs(parent_rel)
+        _forget(jail, sidecar)
+        _forget(jail, dest_rel)
         jail.replace(stage_rel, dest_rel)
+        jail.write_file(sidecar, sha.encode("ascii"), SIDECAR_MODE)
     except BaseException:
         _remove_stage(jail, stage_rel)
         raise
@@ -225,6 +251,7 @@ def prune(
     kept = set(wanted[: keep - (1 if protected in dict(found) else 0)])
     removed = tuple(item[0] for item in ranked if item[0] != protected and item[0] not in kept)
     for sha12 in removed:
+        _forget(jail, _sidecar_of(name, folder, sha12))
         jail.rmtree(f"{name}/{folder}/{sha12}")
     return removed
 
@@ -274,9 +301,33 @@ def _invalid(what: str, reason: str) -> InstallError:
     )
 
 
-def _is_reusable(jail: FsJail, dest_rel: str, validate: Validate | None) -> bool:
+def _sidecar_of(name: str, folder: str, sha12: str) -> str:
+    kind = _stage_kind(folder)
+    return f"{YAKIIRE_DIR}/{kind}-{sha12}.{check_name(name)}{SIDECAR_SUFFIX}"
+
+
+def _forget(jail: FsJail, rel: str) -> None:
+    """Remove whatever sits at `rel` (a file, a link or a folder, none of it followed)."""
+    if jail.lstat(rel) is not None:
+        jail.rmtree(rel)
+
+
+def _recorded_commit_is(jail: FsJail, sidecar: str, sha: str) -> bool:
+    """True only when the sidecar is a plain file whose bytes are exactly the requested commit."""
+    try:
+        recorded = read_untrusted_bytes(jail.path(sidecar), max_bytes=SIDECAR_MAX_BYTES)
+    except (UnsafeFile, OSError):
+        return False
+    return recorded == sha.encode("ascii")
+
+
+def _is_reusable(
+    jail: FsJail, dest_rel: str, sidecar: str, sha: str, validate: Validate | None
+) -> bool:
     info = jail.lstat(dest_rel)
     if info is None or not stat.S_ISDIR(info.st_mode):
+        return False
+    if not _recorded_commit_is(jail, sidecar, sha):
         return False
     if validate is None:
         return True
