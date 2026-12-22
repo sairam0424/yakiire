@@ -15,7 +15,12 @@ URL or ref is 2); failed without a code 1; partial (the updater reported failure
 several marketplaces the highest status wins (PROPOSAL, the spec has one marketplace per run).
 
 `--background` makes the log private, starts `python -I -m yakiire sync --trigger T -q` detached,
-prints the pid and returns; it never builds the engine and never waits for the child.
+prints the pid and returns; it never builds the engine and never waits for the child. That
+command line has no room for `--no-apply` or `--force`, so they are refused together with
+`--background` (usage error, 2) instead of being lost; the home folder travels to the child as
+`YAKIIRE_HOME`, so the child syncs the folder whose log was prepared.
+An option written before the subcommand (`sync --json status`) is a usage error too: the
+subcommand reads only its own options, so the group's copy would be silently dropped.
 
 Import-light: heavy modules (the engine, the store, sqlite3, the catalog) load inside the command
 that needs them. PROPOSALS (also in the notes of the unit): the real factory leaves the updater
@@ -59,6 +64,11 @@ BACKGROUND_JAIL_NAME: Final = "background"
 SHORT_SHA: Final = 12
 EXIT_OK: Final = 0
 TRANSPORT_NOT_ALLOWED_NOTE: Final = "git:transport_not_allowed"
+BACKGROUND_REFUSAL: Final = (
+    "--background cannot carry --no-apply or --force: "
+    "the detached command line has no room for them"
+)
+DEFAULT_SOURCE_NAME: Final = "DEFAULT"
 LOCAL_UNSUPPORTED_LINE: Final = (
     "local marketplaces cannot be fetched on this build: git is limited to https and ssh here"
 )
@@ -138,12 +148,22 @@ def exit_status_of(outcome: "SyncOutcome") -> int:
     return EXIT_PARTIAL if outcome.partial else EXIT_OK
 
 
-def render_json(results: Sequence[tuple[str, "SyncOutcome"]]) -> str:
-    """The outcomes as one JSON document; free text is scrubbed again, no raw user_ref in it."""
+def render_json(
+    results: Sequence[tuple[str, "SyncOutcome"]],
+    refused: Sequence[tuple[str, int, str]] = (),
+) -> str:
+    """The outcomes as one JSON document; free text is scrubbed again, no raw user_ref in it.
+
+    `refused` lists the marketplaces the engine turned away by raising (a bad name or ref), as
+    (name, exit status, E_ code); without it a JSON consumer would see no entry for them."""
     from yakiire.install.sync.urls import scrub_detail
 
     runs = [_json_of(name, outcome, scrub_detail) for name, outcome in results]
-    return json.dumps({"syncs": runs}, sort_keys=True)
+    turned_away = [
+        {"marketplace": name, "error_code": code, "exit_status": status}
+        for name, status, code in refused
+    ]
+    return json.dumps({"syncs": runs, "refused": turned_away}, sort_keys=True)
 
 
 def _json_of(name: str, outcome: "SyncOutcome", scrub: Callable[[str], str]) -> dict[str, object]:
@@ -310,7 +330,7 @@ def _print_results(
     refused: Sequence[tuple[str, int, str]],
 ) -> None:
     if options.json:
-        typer.echo(render_json(results))
+        typer.echo(render_json(results, refused))
     elif not options.quiet and not results and not refused:
         typer.echo("no marketplaces recorded")
     for name, outcome in results:
@@ -337,7 +357,7 @@ def _background(
             spawn.background_sync_argv(options.trigger),
             jail=jail,
             log_name=BACKGROUND_LOG,
-            env=spawn.background_env(env),
+            env={**spawn.background_env(env), HOME_VARIABLE: str(options.home)},
             cwd=layout.root,
             spawner=spawner,
         )
@@ -351,9 +371,11 @@ def _background(
 def _read_status(home: Path) -> list[dict[str, Any]]:
     """The last run of each marketplace, from a read-only handle; no database means no rows.
 
-    A database with no `-wal` file beside it is read as `immutable`: SQLite then takes no lock and
-    makes no `-shm` or `-wal` file, so the folder stays byte for byte as it was. While a `-wal` file
-    exists (a run is writing) the normal read-only open is used, which reads the log as well."""
+    The database is in WAL mode (`core/store_schema.sql` sets it), so a plain `mode=ro` open
+    would create `-shm` and `-wal` files beside it; the snapshot test pins that. With no `-wal`
+    file beside it the database is read as `immutable`: SQLite then takes no lock and makes no
+    file, so the folder stays byte for byte as it was. While a `-wal` file exists (a run is
+    writing) the normal read-only open is used, which reads the log as well."""
     import sqlite3
 
     path = db_path(home)
@@ -365,6 +387,26 @@ def _read_status(home: Path) -> list[dict[str, Any]]:
         return [dict(zip(STATUS_FIELDS, row, strict=True)) for row in conn.execute(STATUS_SQL)]
     finally:
         conn.close()
+
+
+def _was_given(ctx: typer.Context, name: str) -> bool:
+    source = ctx.get_parameter_source(name)
+    return source is not None and source.name != DEFAULT_SOURCE_NAME
+
+
+def _refuse_options_before_subcommand(ctx: typer.Context) -> None:
+    """The group callback sees an option written before the subcommand, but the subcommand does
+    not: refuse it (usage error) instead of running `status` on another home or format."""
+    given = [
+        param.opts[0]
+        for param in ctx.command.params
+        if param.name is not None and param.opts and _was_given(ctx, param.name)
+    ]
+    if given:
+        raise typer.BadParameter(
+            f"{', '.join(given)} written before the subcommand would be ignored: "
+            "write the option after it, as in `sync status --json`"
+        )
 
 
 def _status(options: SyncOptions) -> int:
@@ -419,7 +461,10 @@ def build_sync_app(
     ) -> None:
         """Sync every marketplace of the store, or start that detached with --background."""
         if ctx.invoked_subcommand is not None:
+            _refuse_options_before_subcommand(ctx)
             return
+        if background and (no_apply or force):
+            raise typer.BadParameter(BACKGROUND_REFUSAL)
         options = SyncOptions(
             _resolve_home(home, env),
             as_json,

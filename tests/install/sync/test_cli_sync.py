@@ -182,20 +182,26 @@ def test_a_failure_without_a_code_exits_one_and_hides_the_token(world: TempWorld
 
 
 @pytest.mark.parametrize(
-    ("url", "ref", "code"),
+    ("url", "ref", "code", "is_refused"),
     [
-        ("http://example.invalid/acme.git", "release", "E_URL_SCHEME"),
-        (URL, "a..b", "E_MARKETPLACE_INVALID"),
+        ("http://example.invalid/acme.git", "release", "E_URL_SCHEME", False),
+        (URL, "a..b", "E_MARKETPLACE_INVALID", True),
     ],
 )
 def test_a_bad_url_or_ref_is_a_usage_failure(
-    world: TempWorld, url: str, ref: str, code: str
+    world: TempWorld, url: str, ref: str, code: str, is_refused: bool
 ) -> None:
     rig = build_rig(world)
     record(rig, url, ref)
     result = run_cli(rig)
     assert result.exit_code == 2
     assert code in result.stderr
+    as_json = run_cli(rig, "--json")
+    assert as_json.exit_code == 2
+    document = json.loads(as_json.stdout)
+    entry = {"marketplace": NAME, "error_code": code, "exit_status": 2}
+    assert document["refused"] == ([entry] if is_refused else [])
+    assert [run["error_code"] for run in document["syncs"]] == ([] if is_refused else [code])
 
 
 def test_the_updater_failures_make_the_run_partial_and_no_apply_skips_the_updater(
@@ -306,7 +312,13 @@ def test_background_starts_detached_prints_the_pid_and_builds_no_engine(
 ) -> None:
     spawner = RecordingSpawner()
     home = world.yakiire_home
-    env = {"PATH": "/usr/bin:/bin", "HOME": "/nowhere", "GITHUB_TOKEN": "t", "EXTRA": "x"}
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/nowhere",
+        "YAKIIRE_HOME": "/other/home",
+        "GITHUB_TOKEN": "t",
+        "EXTRA": "x",
+    }
     app = build_sync_app(never_built, spawner, env=env)
     began = time.monotonic()
     result = invoke(app, "--home", str(home), "--background", "--trigger", "schedule")
@@ -316,7 +328,8 @@ def test_background_starts_detached_prints_the_pid_and_builds_no_engine(
     ((argv, cwd, child_env, log_path),) = spawner.calls
     assert argv[1:] == ["-I", "-m", "yakiire", "sync", "--trigger", "schedule", "-q"]
     assert cwd == SyncLayout(home).root
-    assert set(child_env) == {"PATH", "HOME"}
+    assert set(child_env) == {"PATH", "HOME", "YAKIIRE_HOME"}
+    assert child_env["YAKIIRE_HOME"] == str(home)
     info = log_path.lstat()
     assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
     assert (
@@ -348,6 +361,18 @@ def test_a_fifo_at_the_log_path_gives_exit_one_and_starts_nothing(world: TempWor
     assert spawner.calls == []
 
 
+@pytest.mark.parametrize("flag", ["--no-apply", "--force"])
+def test_background_refuses_the_flags_its_command_line_cannot_carry(
+    world: TempWorld, flag: str
+) -> None:
+    spawner = RecordingSpawner()
+    app = build_sync_app(never_built, spawner, env={"PATH": "/usr/bin:/bin"})
+    result = invoke(app, "--home", str(world.yakiire_home), "--background", flag)
+    assert result.exit_code == 2
+    assert flag in result.output and spawner.calls == []
+    assert not (SyncLayout(world.yakiire_home).root / ".yakiire").exists()
+
+
 # --- status ---------------------------------------------------------------------------------------
 
 
@@ -375,6 +400,30 @@ def test_status_without_a_database_creates_nothing(world: TempWorld) -> None:
     before = snapshot(world.yakiire_home)
     result = invoke(build_sync_app(never_built), "status", "--home", str(world.yakiire_home))
     assert result.exit_code == 0 and "no marketplaces recorded" in result.stdout
+    assert snapshot(world.yakiire_home) == before
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ("--home", "{home}"),
+        ("--json",),
+        ("-q",),
+        ("--trigger", "manual"),
+        ("--no-apply",),
+        ("--force",),
+        ("--background",),
+    ],
+)
+def test_an_option_written_before_status_is_refused_not_dropped(
+    world: TempWorld, given: tuple[str, ...]
+) -> None:
+    before = snapshot(world.yakiire_home)
+    argv = [word.format(home=world.yakiire_home) for word in given]
+    app = build_sync_app(never_built, env=world.env)
+    result = invoke(app, *argv, "status")
+    assert result.exit_code == 2
+    assert given[0] in result.output and "after it" in result.output
     assert snapshot(world.yakiire_home) == before
 
 
