@@ -302,8 +302,9 @@ def test_the_four_grammar_patterns_are_compiled_regular_expressions() -> None:
         assert pattern.fullmatch("") is None
 
 
-def test_strip_userinfo_is_the_one_of_the_runner() -> None:
-    assert urls.strip_userinfo is runner.strip_userinfo
+def test_strip_userinfo_is_not_the_quadratic_regex_of_the_runner() -> None:
+    # runner.USERINFO_RE is quadratic on a long run of letters; test_urls_redos pins the timing
+    assert urls.strip_userinfo is not runner.strip_userinfo
 
 
 @pytest.mark.parametrize(
@@ -417,46 +418,3 @@ def test_scrub_detail_returns_quickly_on_a_long_line_without_whitespace(text: st
     shown = urls.scrub_detail(text)
     assert time.perf_counter() - started < MAX_SCRUB_SECONDS
     assert len(shown) <= 500
-
-
-def test_scrub_detail_only_reads_the_first_part_of_a_long_text() -> None:
-    window = urls.SCRUB_INPUT_CHARS
-    text = "ab " * (window // 3 + 100) + "tail-marker"
-    shown = urls.scrub_detail(text, limit=window * 2)
-    assert len(text) > window
-    assert 0 < len(shown) <= window
-    assert "tail-marker" not in shown
-
-
-def test_a_text_that_fits_the_window_is_cleaned_whole() -> None:
-    text = "x " * (urls.SCRUB_INPUT_CHARS // 2 - 10) + "end-marker"
-    assert urls.scrub_detail(text, limit=urls.SCRUB_INPUT_CHARS) == text
-
-
-def test_a_login_split_by_the_input_window_is_dropped_whole_not_shown_in_part() -> None:
-    window = urls.SCRUB_INPUT_CHARS
-    text = "x" * (window - 20) + " https://" + CREDENTIAL + "@github.com/o/r"
-    assert text[window].isalnum()
-    assert text[:window].endswith("s3cr3t")
-    shown = urls.scrub_detail(text, limit=window * 2)
-    assert "s3cr3t" not in shown
-    assert "user" not in shown
-    assert "https" not in shown
-
-
-def test_a_cut_at_the_end_of_a_token_keeps_the_tokens_before_it() -> None:
-    window = urls.SCRUB_INPUT_CHARS
-    text = "x" * (window - 10) + " tail-end" + " " + "y" * 20
-    assert text[window - 1] == " "
-    assert text[window] == "y"
-    shown = urls.scrub_detail(text, limit=window * 2)
-    assert shown == "x" * (window - 10) + " tail-end"
-
-
-def test_a_cut_just_before_whitespace_keeps_the_whole_window() -> None:
-    window = urls.SCRUB_INPUT_CHARS
-    text = "x" * (window - 9) + " tail-end" + " " + "y" * 20
-    assert text[window - 1] == "d"
-    assert text[window] == " "
-    shown = urls.scrub_detail(text, limit=window * 2)
-    assert shown == "x" * (window - 9) + " tail-end"

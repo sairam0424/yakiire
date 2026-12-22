@@ -8,17 +8,16 @@ cannot reach a message, a log or a stored row.
 
 import ipaddress
 import re
+import string
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from yakiire.core.redact import redact_text
+from yakiire.core.redact import MAX_INPUT_CHARS, OVERSIZE, redact_text
 from yakiire.core.terminal import printable
 from yakiire.install.errors import InstallError, install_error
-from yakiire.install.runner import strip_userinfo
 
 __all__ = [
     "SCHEMES_ALLOWED",
-    "SCRUB_INPUT_CHARS",
     "SYNC_HOST_PATTERN",
     "SYNC_NAME_PATTERN",
     "SYNC_REF_PATTERN",
@@ -42,10 +41,11 @@ MIN_PORT: Final = 1
 MAX_PORT: Final = 65535
 SHOWN_CHARS: Final = 40
 DEFAULT_DETAIL_LIMIT: Final = 500
-# The most text scrub_detail cleans. runner.USERINFO_RE retries its scheme scan at every offset of a
-# long alphanumeric run, so its time grows with the square of the length (about 0.02 s at this
-# size, about 22 minutes at 1 MiB). Remote stderr is hostile and can be that long.
-SCRUB_INPUT_CHARS: Final = 4096
+SCHEME_MARK: Final = "://"
+SCHEME_CHARS: Final = frozenset(string.ascii_letters + string.digits + "+.-")
+SCHEME_LETTERS: Final = frozenset(string.ascii_letters)
+# the longest scheme the redactor's own URL rule takes (its first letter plus 31 more characters)
+SCHEME_LOOKBACK: Final = 32
 
 _LABEL: Final = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 SYNC_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}")
@@ -55,6 +55,7 @@ SYNC_HOST_PATTERN: Final[re.Pattern[str]] = re.compile(rf"{_LABEL}(?:\.{_LABEL})
 SYNC_PORT_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9]{1,5}")
 SYNC_LOGIN_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,31}")
 SYNC_IPV6_PATTERN: Final[re.Pattern[str]] = re.compile(r"\[([0-9A-Fa-f:.]{2,45})\]")
+SYNC_AUTHORITY_PATTERN: Final[re.Pattern[str]] = re.compile(r"[^/\s]*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,21 +215,60 @@ def check_name(name: str) -> str:
     return name
 
 
-def _bounded(text: str) -> str:
-    """`text` cut to SCRUB_INPUT_CHARS. A cut inside a token drops that whole token, so half a
-    login, half a password or half a key is never left to be shown."""
-    if len(text) <= SCRUB_INPUT_CHARS:
+def _has_scheme(text: str, mark: int, floor: int) -> bool:
+    """True when the `://` at `mark` follows a URL scheme: ASCII letters, digits, `+`, `.` and `-`
+    with at least one letter, seen at most SCHEME_LOOKBACK characters back and never before
+    `floor` (the end of the last login that was cut out)."""
+    start = mark
+    stop = max(floor, mark - SCHEME_LOOKBACK)
+    has_letter = False
+    while start > stop and text[start - 1] in SCHEME_CHARS:
+        start -= 1
+        has_letter = has_letter or text[start] in SCHEME_LETTERS
+    return has_letter
+
+
+def strip_userinfo(text: str) -> str:
+    """`scheme://user:secret@host` becomes `scheme://host`; an address without a scheme stays.
+
+    One left-to-right pass: find `://`, take the authority up to the next `/` or whitespace, drop
+    everything up to its last `@`. Each position is read a bounded number of times, so the time is
+    linear in the text. The regular expression of `runner.strip_userinfo` retries its scheme scan at
+    every offset of a long run of letters, which is quadratic (about 1 s at 30 KB, about 50 s at 200
+    KB), and a remote chooses the text this function is given.
+    """
+    kept: list[str] = []
+    copied = 0
+    search = 0
+    while True:
+        mark = text.find(SCHEME_MARK, search)
+        if mark < 0:
+            break
+        search = mark + 1
+        authority_start = mark + len(SCHEME_MARK)
+        authority = SYNC_AUTHORITY_PATTERN.match(text, authority_start)
+        end = authority.end() if authority is not None else authority_start
+        login_end = text.rfind("@", authority_start, end)
+        if login_end < 0 or not _has_scheme(text, mark, copied):
+            continue
+        kept.append(text[copied:authority_start])
+        copied = login_end + 1
+        search = copied
+    if copied == 0:
         return text
-    if text[SCRUB_INPUT_CHARS].isspace():
-        return text[:SCRUB_INPUT_CHARS]
-    for index in range(SCRUB_INPUT_CHARS - 1, -1, -1):
-        if text[index].isspace():
-            return text[:index]
-    return ""
+    kept.append(text[copied:])
+    return "".join(kept)
 
 
 def scrub_detail(text: str, limit: int = DEFAULT_DETAIL_LIMIT) -> str:
-    """Text that may be shown or kept: bounded first (time), login and password of a URL removed,
-    secrets redacted, terminal controls made visible, then cut. The cut comes last, so no secret
-    is split by it."""
-    return printable(redact_text(strip_userinfo(_bounded(text))))[: max(limit, 0)]
+    """Text that may be shown or kept: login and password of a URL removed, secrets redacted,
+    terminal controls made visible, then cut.
+
+    A text above the redactor's input limit is replaced by its oversize marker before any pass, so
+    the time stays bounded and nothing is sliced before it is redacted (a cut can split a secret).
+    The cut comes last. `printable` maps each character on its own to one or more characters, so
+    escaping only the first `limit` characters gives the first `limit` characters of escaping all.
+    """
+    cap = max(limit, 0)
+    cleaned = OVERSIZE if len(text) > MAX_INPUT_CHARS else redact_text(strip_userinfo(text))
+    return printable(cleaned[:cap])[:cap]
