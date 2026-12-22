@@ -32,7 +32,8 @@ import typer.core
 import typer.main
 from typer.testing import CliRunner
 
-from tests.contracts.test_docs_support import read_doc, section, squash
+from tests.contracts.test_docs_support import command_at, option_names, read_doc, section, squash
+from tests.supplychain.lock_support import GOLDEN_BYTES
 from tests.support.adversarial import cli_environment
 from yakiire.cli import app
 from yakiire.supplychain import lock_help
@@ -415,3 +416,71 @@ def test_the_ledger_scale_numbers_are_the_limits_of_the_slow_test() -> None:
     ]
     # A measurement above its own limit would make the sentence contradict itself.
     assert all(float(each) < limit for each, limit in zip(seen, stated, strict=True))
+
+
+CHANGELOG: Final = "CHANGELOG.md"
+ADDED_SECTION: Final = "Added"
+DIFFERENCES_SECTION: Final = "Differences from the design document"
+BASELINE_ADD: Final = ("scan", "baseline", "add")
+NO_APPROVAL_YET: Final = "No command records an approval yet"
+SPEC_GOLDEN_BYTES: Final = "842"
+CHOICE_OPTIONS: Final = ("--tier",)
+CHOICE_REASONS: Final = ("lock_write_failed",)
+
+
+def _changelog_bullets(title: str) -> list[str]:
+    """The bullets of one section of the changelog, each as one line of squashed text."""
+    return [
+        squash(line)
+        for line in section(read_doc(CHANGELOG), title).splitlines()
+        if line.startswith("- ")
+    ]
+
+
+def _the_bullet_holding(bullets: list[str], phrase: str) -> str:
+    found = [each for each in bullets if phrase in each]
+    assert len(found) == 1, f"{phrase!r}: {len(found)} bullets"
+    return found[0]
+
+
+def test_the_changelog_names_the_choices_and_the_golden_difference() -> None:
+    """The two bullets of the differences name only what the code has, and the sizes of the lock."""
+    differences = _changelog_bullets(DIFFERENCES_SECTION)
+    choices = _the_bullet_holding(differences, "`scan baseline add`")
+    options = option_names(*BASELINE_ADD)
+    for name in CHOICE_OPTIONS:
+        assert f"`{name}`" in choices, name
+        assert name in options, name
+    tier = [
+        param
+        for param in command_at(*BASELINE_ADD).params
+        if isinstance(param, typer.core.TyperOption) and "--tier" in param.opts
+    ]
+    assert len(tier) == 1
+    assert (tier[0].help or "").startswith("Required.")
+    known_reasons = squash(lock_help.EXIT_CODE_PARAGRAPH)
+    for reason in CHOICE_REASONS:
+        assert f"`{reason}`" in choices, reason
+        assert reason in known_reasons, reason
+    golden = _the_bullet_holding(differences, "lock file")
+    assert golden.count(str(GOLDEN_BYTES)) == 3
+    assert golden.count(SPEC_GOLDEN_BYTES) == 1
+
+
+def test_the_changelog_no_longer_says_that_no_command_records_an_approval() -> None:
+    """The baseline bullet ends on the sentence for the command that now records one."""
+    assert NO_APPROVAL_YET not in squash(read_doc(CHANGELOG))
+    added = _changelog_bullets(ADDED_SECTION)
+    baseline = _the_bullet_holding(added, "A baseline (`--baseline`)")
+    assert baseline.endswith("The command that records an approval asks for your own terminal.")
+    commands = _the_bullet_holding(added, "`yakiire scan baseline add`")
+    assert "no command withdraws one" in commands
+
+
+def test_the_changelog_names_every_command_it_adds() -> None:
+    """Each command of the two groups appears in the bullet that says the two groups are new."""
+    bullet = _the_bullet_holding(_changelog_bullets(ADDED_SECTION), "`yakiire lock`")
+    assert "`yakiire scan baseline add`" in bullet
+    for word in LOCK_COMMANDS | LEDGER_COMMANDS | POLICY_COMMANDS:
+        assert re.search(rf"\b{word}\b", bullet), word
+    assert set(_group_at("scan", "baseline").commands) == {"add"}
