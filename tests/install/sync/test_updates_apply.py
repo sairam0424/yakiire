@@ -9,7 +9,9 @@ Mutants this module is written against (each turns a named test red): every op o
 applied; `prune=True` or `force=True`; the planner is called with `arms=None`; an update of
 another marketplace or of an unrecorded scope root is applied; a reload hint is dropped or run
 (the returned hints are the only trace of it); a gate refusal or a preflight refusal is raised
-instead of returned; a refused key stops the keys that passed; a failed candidate is not named.
+instead of returned; a refused key stops the keys that passed; a failed candidate is not named;
+a plan, config or context refusal of one scope root is raised and stops the roots after it; the
+hint of an op that landed and then failed is dropped; the planner state is built with removed rows.
 """
 
 from collections.abc import Callable, Mapping
@@ -82,6 +84,7 @@ class Calls:
     plans: list[tuple[EffectiveConfig, PlanOptions, Mapping[str, ArmDecision] | None]] = field(
         default_factory=list
     )
+    states: list[InstalledState] = field(default_factory=list)
     configs: list[Path] = field(default_factory=list)
     contexts_for: list[Path] = field(default_factory=list)
     applied: list[tuple[InstallPlan, ApplyContext]] = field(default_factory=list)
@@ -89,17 +92,23 @@ class Calls:
 
 
 class NamedGate:
-    """An InstallGate that allows every candidate except the skills named in `deny`."""
+    """An InstallGate that allows every candidate except the skills named in `deny` (a deny) and
+    `ask` (an ask: a question the bridge, which has no asker, cannot answer)."""
 
-    def __init__(self, calls: Calls, deny: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self, calls: Calls, deny: frozenset[str] = frozenset(), ask: frozenset[str] = frozenset()
+    ) -> None:
         self._calls = calls
         self._deny = deny
+        self._ask = ask
         self._allow = aw.AllowGate()
 
     def decide(self, candidate: CandidateLike) -> GateOutcome:
         self._calls.gated.append(candidate.name)
         if candidate.name in self._deny:
             return GateOutcome("deny", "the scanner said no")
+        if candidate.name in self._ask:
+            return GateOutcome("ask", "a person must answer")
         return self._allow.decide(candidate)
 
 
@@ -209,8 +218,12 @@ def build_kit(
     plan: Callable[..., InstallPlan],
     failing: Failing = never_fails,
     deny: frozenset[str] = frozenset(),
+    ask: frozenset[str] = frozenset(),
     preflight: InstallError | None = None,
     context_options: ApplyOptions | None = None,
+    config_error: tuple[int, InstallError] | None = None,
+    context_error: tuple[int, InstallError] | None = None,
+    failed_reload: bool = False,
 ) -> Kit:
     calls = Calls()
     db: Db = apply_world.db
@@ -226,15 +239,20 @@ def build_kit(
         *,
         roots: Roots,
     ) -> InstallPlan:
+        calls.states.append(state)
         calls.plans.append((cfg, opts, arms))
         return plan(cfg, found, hosts, state, opts, arms, roots=roots)
 
     def load_config(scope_root: Path) -> EffectiveConfig:
         calls.configs.append(scope_root)
+        if config_error is not None and config_error[0] == len(calls.configs) - 1:
+            raise config_error[1]
         return build_config(agents=("codex",), skills=[want("skill", "slugify")])
 
     def context(scope_root: Path) -> ApplyContext:
         calls.contexts_for.append(scope_root)
+        if context_error is not None and context_error[0] == len(calls.contexts_for) - 1:
+            raise context_error[1]
         return ApplyContext(
             roots=apply_world.roots,
             tokens={},
@@ -263,7 +281,8 @@ def build_kit(
             if error is None:
                 outcomes.append(OpOutcome(op, "applied", reload=hint_of(op)))
             else:
-                outcomes.append(OpOutcome(op, "failed", error=error))
+                reload = hint_of(op) if failed_reload else None
+                outcomes.append(OpOutcome(op, "failed", error=error, reload=reload))
         return ApplyReport(tuple(outcomes))
 
     bridge = ReconcileUpdates(
@@ -272,7 +291,7 @@ def build_kit(
         hosts=lambda: hosts_for("codex"),
         load_config=load_config,
         apply_context=context,
-        gate=NamedGate(calls, deny),
+        gate=NamedGate(calls, deny, ask),
         adapters_for=lambda applier: {},
         db=db.conn,
         plan=planner,
@@ -285,6 +304,19 @@ def scripted(*ops: PlannedOp) -> Callable[..., InstallPlan]:
     """A plan double: the same plan for every scope root, whatever it is asked."""
 
     def plan(*args: object, **kwargs: object) -> InstallPlan:
+        return InstallPlan(ops)
+
+    return plan
+
+
+def failing_on_second_call(error: InstallError, *ops: PlannedOp) -> Callable[..., InstallPlan]:
+    """A plan double: the plan of `ops` on the first call, `error` on the second."""
+    calls: list[None] = []
+
+    def plan(*args: object, **kwargs: object) -> InstallPlan:
+        calls.append(None)
+        if len(calls) == 2:
+            raise error
         return InstallPlan(ops)
 
     return plan
@@ -673,3 +705,127 @@ def test_a_real_plan_with_a_candidate_arm_plans_from_the_candidate_tree(
     # refusal is a report: the release stays installed and nothing was applied
     assert kit.calls.applied == []
     assert dict(outcome.failures) == {EXP_ID: "E_SECURITY_GATE"}
+
+
+# --- the refusal of one scope root does not undo the others ------------------------------------
+
+
+def two_scopes(apply_world: aw.ApplyWorld, market: Catalog) -> tuple[PlannedOp, PlannedOp]:
+    record_row(apply_world, "user")
+    record_row(apply_world, "project")
+    return (
+        make_op(market, apply_world, scope="user"),
+        make_op(market, apply_world, scope="project"),
+    )
+
+
+def test_a_plan_refusal_of_one_scope_root_keeps_what_the_other_root_applied(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    ops = two_scopes(apply_world, market)
+    refusal = install_error("E_UNKNOWN_SKILL", "the release dropped a wanted skill")
+    kit = build_kit(apply_world, market, plan=failing_on_second_call(refusal, *ops))
+
+    outcome = kit.run()
+
+    (landed,) = applied_ops(kit)
+    assert len(kit.calls.plans) == 2
+    assert (outcome.items_updated, outcome.hints, outcome.errors) == (
+        1,
+        (hint_of(landed),),
+        ("E_UNKNOWN_SKILL",),
+    )
+
+
+def test_a_config_refusal_of_one_scope_root_keeps_what_the_other_root_applied(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    ops = two_scopes(apply_world, market)
+    refusal = install_error("E_CONFIG_PARSE", "a broken project config")
+    kit = build_kit(apply_world, market, plan=scripted(*ops), config_error=(1, refusal))
+
+    outcome = kit.run()
+
+    (landed,) = applied_ops(kit)
+    assert (len(kit.calls.configs), len(kit.calls.plans)) == (2, 1)
+    assert (outcome.items_updated, outcome.hints, outcome.errors) == (
+        1,
+        (hint_of(landed),),
+        ("E_CONFIG_PARSE",),
+    )
+
+
+def test_a_context_refusal_of_one_scope_root_keeps_what_the_other_root_applied(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    ops = two_scopes(apply_world, market)
+    refusal = install_error("E_SECURITY_GATE", "a poisoned scope root")
+    kit = build_kit(apply_world, market, plan=scripted(*ops), context_error=(1, refusal))
+
+    outcome = kit.run()
+
+    (landed,) = applied_ops(kit)
+    assert (len(kit.calls.contexts_for), len(kit.calls.applied)) == (2, 1)
+    assert (outcome.items_updated, outcome.hints, outcome.errors) == (
+        1,
+        (hint_of(landed),),
+        ("E_SECURITY_GATE",),
+    )
+
+
+# --- what counts as a hint, an ask and the state the planner sees ------------------------------
+
+
+def test_the_hint_of_an_op_that_landed_and_then_failed_is_still_returned(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    record_row(apply_world, "user")
+    landed = make_op(market, apply_world)
+    plain = make_op(market, apply_world, skill="trace")
+
+    def failing(op: PlannedOp) -> InstallError | None:
+        return install_error("E_SECURITY_GATE", "event not written") if op is landed else None
+
+    kit = build_kit(
+        apply_world, market, plan=scripted(landed, plain), failing=failing, failed_reload=True
+    )
+
+    outcome = kit.run()
+
+    assert outcome.hints == (hint_of(landed), hint_of(plain))
+    assert (outcome.items_updated, outcome.errors) == (1, ("E_SECURITY_GATE",))
+
+
+def test_a_gate_ask_with_nobody_to_answer_it_is_a_refusal(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    record_row(apply_world, "user")
+    kit = build_kit(
+        apply_world,
+        market,
+        plan=scripted(make_op(market, apply_world)),
+        ask=frozenset({"slugify"}),
+    )
+
+    outcome = kit.run()
+
+    assert kit.calls.gated == ["slugify"]
+    assert kit.calls.applied == []
+    assert (outcome.errors, dict(outcome.failures), outcome.items_updated) == (
+        ("E_SECURITY_GATE",),
+        {},
+        0,
+    )
+
+
+def test_the_state_the_planner_sees_holds_no_removed_row(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    record_row(apply_world, "user", status="removed")
+    record_row(apply_world, "project")
+    kit = build_kit(apply_world, market, plan=scripted())
+
+    kit.run()
+
+    (state,) = kit.calls.states
+    assert [row.scope for row in state.rows] == ["project"]

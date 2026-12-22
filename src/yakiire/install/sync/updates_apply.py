@@ -18,11 +18,15 @@ row of THIS marketplace (`updates.scopes_of`), in this order:
    `apply_context(scope_root)`; the bridge replaces its `tokens` and forces `options.force` off.
 
 Nothing here prunes, forces, installs, repairs or removes, and nothing runs a reload hint: the
-hints of the applied ops are returned for the caller to show. A refusal or a failed op is never an
-exception: it is a code in `ApplyOutcome`. The failed op of a candidate arm that the feed decided
-goes to `failures[exp_id]` (through `updates.failure_map`), any other failure to `errors`; a
-failure that has a reason and no code (`record_failed`) is reported with `CODE_NO_CODE`. An error
-that is not an `InstallError` is not caught.
+hints of the ops that landed are returned for the caller to show (an op that landed and then failed,
+for example on its skipped-gate event, still needs its reload, so a failed outcome that carries a
+hint keeps it). A refusal or a failed op is never an exception: it is a code in `ApplyOutcome`. That
+holds for each step of one scope root (its config, its plan, its gate, its context, its apply): the
+code goes to `errors`, the roots before and after it still run, and what the earlier roots applied
+is kept. The failed op of a candidate arm that the feed decided goes to `failures[exp_id]` (through
+`updates.failure_map`), any other failure to `errors`; a failure that has a reason and no code
+(`record_failed`) is reported with `CODE_NO_CODE`. An error that is not an `InstallError` is not
+caught.
 
 Known limit of this wave (documented in `gate_plan`): a candidate op carries the candidate hash and
 the gate scans the release tree of the catalog, so `gate_plan` refuses it with `plan_gate_mismatch`
@@ -115,11 +119,9 @@ def _sorted_failures(
 
 
 def _hints_of(report: ApplyReport) -> tuple[ReloadHint, ...]:
-    return tuple(
-        outcome.reload
-        for outcome in report.outcomes
-        if outcome.status == APPLIED and outcome.reload is not None
-    )
+    """The reload hints of the ops that were written: `apply_plan` sets `reload` only on an op that
+    landed, and keeps it when that op then fails (its skipped-gate event could not be written)."""
+    return tuple(outcome.reload for outcome in report.outcomes if outcome.reload is not None)
 
 
 def _failed(ops: Sequence[PlannedOp], error: InstallError) -> tuple[OpOutcome, ...]:
@@ -182,15 +184,18 @@ class ReconcileUpdates:
         state: InstalledState,
         hosts: Mapping[AgentId, AgentDetection],
     ) -> _Part:
-        plan = self._plan(
-            self._load_config(scope_root),
-            catalog,
-            hosts,
-            state,
-            UPDATE_PLAN_OPTIONS,
-            decisions,
-            roots=self._roots,
-        )
+        try:
+            plan = self._plan(
+                self._load_config(scope_root),
+                catalog,
+                hosts,
+                state,
+                UPDATE_PLAN_OPTIONS,
+                decisions,
+                roots=self._roots,
+            )
+        except InstallError as error:  # a config or plan refusal of THIS root only
+            return _Part(errors=(error.code,))
         updates = update_ops_only(plan, catalog.name, (scope_root,))
         tokens, refused = self._gated(updates, catalog)
         passed = tuple(op for op in updates.ops if key_of(op) in tokens)
@@ -230,14 +235,15 @@ class ReconcileUpdates:
         tokens: Mapping[GateKey, GateToken],
         refused: tuple[OpOutcome, ...],
     ) -> tuple[ApplyReport, tuple[OpOutcome, ...]]:
-        """One `apply_plan` call for the passed ops; a preflight refusal fails those ops."""
-        base = self._apply_context(scope_root)
-        ctx = replace(
-            base,
-            tokens=MappingProxyType(dict(tokens)),
-            options=replace(base.options, force=False),
-        )
+        """One `apply_plan` call for the passed ops; a refusal of the context or of the apply
+        preflight fails those ops."""
         try:
+            base = self._apply_context(scope_root)
+            ctx = replace(
+                base,
+                tokens=MappingProxyType(dict(tokens)),
+                options=replace(base.options, force=False),
+            )
             report = self._apply(
                 replace(updates, ops=passed), self._adapters_for, self._db, ctx=ctx
             )
