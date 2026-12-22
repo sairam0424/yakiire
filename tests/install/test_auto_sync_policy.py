@@ -44,6 +44,8 @@ write_audit = fixtures.write_audit
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 INTERVAL: Final = 60
+# What a hostile clone's merged configuration says: the policy must never read it.
+DECOY_INTERVAL: Final = 100_000
 STAMP: Final = "2026-12-22T10:00:00Z"
 STAMP_S: Final = parse_utc(STAMP) / 1000
 FRESH_NOW: Final = STAMP_S + INTERVAL * 60 - 1
@@ -115,6 +117,11 @@ def layer(kind: LayerKind, value: object = True, *, set_flag: bool = True) -> La
     return LayerDoc(kind=kind, ref=f"{kind}-layer", sync=sync)
 
 
+def interval_layer(minutes: int) -> LayerDoc:
+    """The company layer that carries the interval (trusted layers only, review of 22 Dec)."""
+    return LayerDoc(kind="company", ref="company-interval", sync={"interval_minutes": minutes})
+
+
 def config(interval: int = INTERVAL, marketplace: str | None = "main") -> EffectiveConfig:
     return EffectiveConfig(
         group=None,
@@ -151,8 +158,8 @@ def attempt(
     spawn = RecordingSpawn()
     started = maybe_spawn_sync(
         command,
-        docs=docs,
-        cfg=config(interval),
+        docs=[*docs, interval_layer(interval)],
+        cfg=config(DECOY_INTERVAL),
         roots=roots_in(base, with_state=with_state),
         no_sync=no_sync,
         last_ok_at=last_ok_at,
@@ -260,7 +267,7 @@ def test_a_marketplace_at_or_past_its_interval_is_stale(tmp_path: Path, seconds_
     assert len(spawn.requests) == 1
 
 
-def test_the_interval_is_the_one_of_the_configuration(tmp_path: Path) -> None:
+def test_the_interval_is_the_one_of_the_company_layer(tmp_path: Path) -> None:
     assert (
         attempt(
             tmp_path,

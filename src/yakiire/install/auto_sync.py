@@ -16,12 +16,29 @@ THE RULE. `maybe_spawn_sync` starts a sync iff ALL of these hold:
   copy) opts a machine in, and the layers are read as `LayerDoc`s, which hold only the fields a
   layer set;
 * the marketplace is stale: it never synced, its recorded time is unreadable, it lies in the
-  future, or `interval_minutes` have passed since it (`>=`).
+  future, or `trusted_interval_minutes` have passed since it (`>=`).
+
+TRUSTED LAYERS ONLY (security review of 22 Dec, MEDIUM). The merged `EffectiveConfig.sync` and
+`.marketplace` are never read for the staleness test: a layer that lives in the clone (`local`,
+`repo`, `dir`, a persona or group file, the environment) could set a huge `sync.interval_minutes`
+and keep a machine from ever syncing its revocations, or name another marketplace whose record is
+fresh. The rule reads the `LayerDoc`s themselves:
+
+* interval: the last `company` layer that sets `sync.interval_minutes` (a whole number, anything
+  else is skipped), else `layers.DEFAULT_SYNC_MINUTES`. The `user` layer (the user's own file under
+  the yakiire home, outside every repository; the spec lets it set `sync`) may only SHORTEN it: the
+  smaller value wins. The result is clamped into `MIN_SYNC_MINUTES` (the schema floor) and
+  `MAX_SYNC_MINUTES` (24 h), so no layer, the company one included, holds a sync off for more than
+  a day;
+* marketplace: the last `company` layer that sets `marketplace.name`. The spec lets `local` name a
+  marketplace too (the bootstrap), but that file lives in the clone, so it is not trusted here. No
+  company name means the marketplace counts as never synced: the sync starts, and `yakiire sync`
+  itself skips a marketplace that is fresh (the safe side, at the price of one cheap start).
 
 WHICH MARKETPLACE. `state/sync-status.json` holds one record per marketplace (`{"marketplaces":
-{name: {last_ok_at, interval, ...}}}`). `read_last_ok_at` reads the record of the CONFIGURED
-marketplace (`cfg.marketplace.name`); a missing file, record or value, a link, a corrupt or oversize
-file, and a document of another schema all mean "never synced". The file is read through
+{name: {last_ok_at, interval, ...}}}`). `read_trusted_last_ok_at` reads the record of the TRUSTED
+marketplace (`trusted_marketplace_name`); a missing file, record or value, a link, a corrupt or
+oversize file, and a document of another schema all mean "never synced". The file is read through
 `core.safeio`, and no database is opened.
 
 FAILURE. A spawn that raises is swallowed into one scrubbed notice (the exception's type name, never
@@ -40,7 +57,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -59,15 +76,20 @@ if TYPE_CHECKING:
     from yakiire.install.roots import Roots
 
 __all__ = [
+    "MAX_SYNC_MINUTES",
+    "MIN_SYNC_MINUTES",
     "SYNC_CALLERS",
     "company_auto_update",
     "is_stale",
     "maybe_spawn_sync",
     "proc_spawn",
     "read_last_ok_at",
+    "read_trusted_last_ok_at",
     "state_dir_of",
     "sync_argv",
     "sync_env",
+    "trusted_interval_minutes",
+    "trusted_marketplace_name",
 ]
 
 # The commands that may start a sync on the side (OD-W2-35 B); matched exactly, never by prefix.
@@ -79,6 +101,9 @@ SYNC_LOG_NAME: Final = "sync.log"
 MAX_STATUS_BYTES: Final = 1 << 20
 SECONDS_PER_MINUTE: Final = 60
 MS_PER_SECOND: Final = 1000
+# No layer may hold the sync off longer than a day; the floor is the schema's own minimum.
+MAX_SYNC_MINUTES: Final = 24 * 60
+MIN_SYNC_MINUTES: Final = 15
 # What the child may inherit besides `HOME` and `YAKIIRE_HOME`, which come from `roots`.
 ENV_PASS_THROUGH: Final = ("PATH", "LANG", "LC_ALL", "TMPDIR", *AGENT_DIR_VARIABLES)
 HOME_VARIABLE: Final = "YAKIIRE_HOME"
@@ -91,6 +116,42 @@ type SpawnDetached = Callable[..., int]
 def company_auto_update(docs: Sequence[LayerDoc]) -> bool:
     """True when some company layer set `sync.auto_update` to the boolean true (not "true" or 1)."""
     return any(doc.kind == "company" and doc.sync.get("auto_update") is True for doc in docs)
+
+
+def trusted_interval_minutes(docs: Sequence[LayerDoc]) -> int:
+    """The minutes after which the marketplace counts as stale, from the trusted layers only.
+
+    The last `company` layer that sets `sync.interval_minutes` as a whole number, else the default;
+    the `user` layer may shorten it and never lengthen it; the result lies in
+    `MIN_SYNC_MINUTES`..`MAX_SYNC_MINUTES`. Every other layer is ignored, whatever it sets.
+    """
+    from yakiire.install.layers import DEFAULT_SYNC_MINUTES
+
+    company = _last_interval(doc for doc in docs if doc.kind == "company")
+    user = _last_interval(doc for doc in docs if doc.kind == "user")
+    base = DEFAULT_SYNC_MINUTES if company is None else company
+    wanted = base if user is None else min(base, user)
+    return max(MIN_SYNC_MINUTES, min(wanted, MAX_SYNC_MINUTES))
+
+
+def trusted_marketplace_name(docs: Sequence[LayerDoc]) -> str | None:
+    """The marketplace named by the last `company` layer that names one; None when none does."""
+    name: str | None = None
+    for doc in docs:
+        named = doc.marketplace.get("name") if doc.kind == "company" else None
+        if isinstance(named, str):
+            name = named
+    return name
+
+
+def _last_interval(docs: Iterable[LayerDoc]) -> int | None:
+    """The last `sync.interval_minutes` among `docs` that is a whole number (never a bool)."""
+    found: int | None = None
+    for doc in docs:
+        value = doc.sync.get("interval_minutes")
+        if type(value) is int:
+            found = value
+    return found
 
 
 def is_stale(last_ok_at: str | None, interval_minutes: int, now: float) -> bool:
@@ -132,6 +193,15 @@ def read_last_ok_at(state_dir: Path, marketplace: str | None) -> str | None:
     return stamp if isinstance(stamp, str) else None
 
 
+def read_trusted_last_ok_at(state_dir: Path, docs: Sequence[LayerDoc]) -> str | None:
+    """The `last_ok_at` of the marketplace the trusted layers name; None means never synced.
+
+    This is what a caller hands to `maybe_spawn_sync`. The name never comes from the merged
+    configuration, where a clone's `local` layer could pick a marketplace whose record is fresh.
+    """
+    return read_last_ok_at(state_dir, trusted_marketplace_name(docs))
+
+
 def sync_argv(python: str = sys.executable) -> tuple[str, ...]:
     """The command line of the background sync; `-I` comes first (`core.proc` PROC-4 refuses a
     running Python without it, a deliberate deviation from the spec text)."""
@@ -163,13 +233,14 @@ def maybe_spawn_sync(
 ) -> bool:
     """Start one background sync when the rule of this module's docstring holds; True if started.
 
-    `last_ok_at` comes from `read_last_ok_at` (the caller reads the file); `now` is epoch seconds.
-    A failing `spawn` is swallowed into one scrubbed notice through `notice` (stderr when None)
-    and gives False.
+    `last_ok_at` comes from `read_trusted_last_ok_at` (the caller reads the file); `now` is epoch
+    seconds. `cfg` is accepted so every caller keeps one signature and is NOT read: the interval and
+    the marketplace come from the trusted layers of `docs`. A failing `spawn` is swallowed into one
+    scrubbed notice through `notice` (stderr when None) and gives False.
     """
     if command not in SYNC_CALLERS or no_sync or not company_auto_update(docs):
         return False
-    if not is_stale(last_ok_at, cfg.sync.interval_minutes, now):
+    if not is_stale(last_ok_at, trusted_interval_minutes(docs), now):
         return False
     state_dir = state_dir_of(roots)
     if state_dir is None:

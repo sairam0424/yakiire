@@ -290,9 +290,7 @@ def _maybe_sync(
 
     state_dir = auto_sync.state_dir_of(roots)
     last_ok_at = (
-        None
-        if state_dir is None
-        else auto_sync.read_last_ok_at(state_dir, bundle.cfg.marketplace.name)
+        None if state_dir is None else auto_sync.read_trusted_last_ok_at(state_dir, bundle.docs)
     )
     auto_sync.maybe_spawn_sync(
         AGENT_RUN_COMMAND,

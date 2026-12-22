@@ -58,7 +58,14 @@ def configured() -> EffectiveConfig:
 
 def synced(chain: flow.Chain, spawn: cw.RecordingSpawn, **extra: Any) -> InstallCliDeps:
     """Dependencies with a company sync opt-in and a state folder inside the temp world."""
-    docs = (LayerDoc(kind="company", ref="company-layer", sync={"auto_update": True}),)
+    docs = (
+        LayerDoc(
+            kind="company",
+            ref="company-layer",
+            sync={"auto_update": True},
+            marketplace={"name": MARKETPLACE},
+        ),
+    )
     roots = replace(chain.apply_world.roots, state_home=chain.apply_world.world.root / "yakiire")
     return deps_for(
         chain,
