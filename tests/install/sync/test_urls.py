@@ -4,6 +4,7 @@ Each refusal is checked for its code, its exit status and its reason slug, and n
 carry the text it refused (a token typed into a URL must never reach a message or a detail).
 """
 
+import time
 from typing import Final
 
 import pytest
@@ -24,8 +25,14 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 SECRET: Final = "s3cr3t" + "value"
 CREDENTIAL: Final = "user" + ":" + SECRET
 SHA: Final = "0123456789abcdef" * 2 + "01234567"
+# valid labels of 63, 63, 63 and 61 or 62 characters: only the host length cap tells them apart
+HOST_253: Final = ".".join(["a" * 63] * 3 + ["a" * 61])
+HOST_254: Final = ".".join(["a" * 63] * 3 + ["a" * 62])
+# characters a token or login is made of, assembled at runtime: no key is spelled out in this file
+BODY: Final = "abcdEFGH1234" + "ijklMNOP5678"
 
 ACCEPTED: Final = (
+    ("https://" + HOST_253 + "/owner/repo", "https", HOST_253),
     ("https://github.com/owner/repo", "https", "github.com"),
     ("https://github.com:8443/owner/repo.git", "https", "github.com"),
     ("https://git.example.org/a/b/c.git", "https", "git.example.org"),
@@ -78,6 +85,12 @@ REFUSED: Final = (
     ("https://[::1/o/r", "bad_host"),
     ("https://[zzzz]/o/r", "bad_host"),
     ("https://[::1]x/o/r", "bad_host"),
+    ("https://[abcd]/o/r", "bad_host"),
+    ("https://[:::]/o/r", "bad_host"),
+    ("https://[1.2.3.4]/o/r", "bad_host"),
+    ("https://[1:2:3:4:5:6:7:8:9]/o/r", "bad_host"),
+    ("ssh://git@[abcd]/o/r", "bad_host"),
+    ("https://" + HOST_254 + "/o/r", "bad_host"),
     ("https://github.com:99999/o/r", "bad_port"),
     ("https://github.com:65536/o/r", "bad_port"),
     ("https://github.com:0/o/r", "bad_port"),
@@ -194,6 +207,8 @@ def test_a_plain_branch_name_is_accepted(ref: str) -> None:
         "ma//in",
         "main.lock",
         "feat/x.lock",
+        "feat.lock/x",
+        "a/b.lock/c",
         "feat/.hidden",
         ".hidden",
         "ma in",
@@ -361,3 +376,87 @@ def test_a_login_at_the_cut_is_removed_before_the_cut_not_split_by_it() -> None:
     assert len(shown) <= 500
     assert SECRET not in shown
     assert "user" not in shown
+
+
+# text that strip_userinfo leaves alone and only redact_text changes (assembled at runtime)
+REDACT_ONLY: Final = (
+    "Author" + "ization: " + "Bear" + "er " + BODY,
+    "x-api-" + "key=" + BODY,
+    "remote said gh" + "p_" + "A1" * 18 + " and stopped",
+    "sent bear" + "er " + BODY + " to the remote",
+)
+
+
+@pytest.mark.parametrize("text", REDACT_ONLY)
+def test_scrub_detail_redacts_secrets_that_are_not_part_of_a_url(text: str) -> None:
+    assert urls.strip_userinfo(text) == text
+    shown = urls.scrub_detail(text)
+    assert BODY not in shown
+    assert "A1A1A1A1" not in shown
+    assert shown != text
+    assert shown == printable(redact_text(runner.strip_userinfo(text)))
+
+
+# a hostile remote can send a long line: 128 KiB takes minutes in an unbounded scrub
+HOSTILE_CHARS: Final = 131_072
+MAX_SCRUB_SECONDS: Final = 2.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * HOSTILE_CHARS,
+        "a" * HOSTILE_CHARS + "://",
+        ("a" * 64 + "://") * (HOSTILE_CHARS // 67),
+        "a" * HOSTILE_CHARS + "://" + "b" * HOSTILE_CHARS,
+    ],
+    ids=["alnum-run", "scheme-after-run", "many-schemes", "scheme-between-runs"],
+)
+def test_scrub_detail_returns_quickly_on_a_long_line_without_whitespace(text: str) -> None:
+    started = time.perf_counter()
+    shown = urls.scrub_detail(text)
+    assert time.perf_counter() - started < MAX_SCRUB_SECONDS
+    assert len(shown) <= 500
+
+
+def test_scrub_detail_only_reads_the_first_part_of_a_long_text() -> None:
+    window = urls.SCRUB_INPUT_CHARS
+    text = "ab " * (window // 3 + 100) + "tail-marker"
+    shown = urls.scrub_detail(text, limit=window * 2)
+    assert len(text) > window
+    assert 0 < len(shown) <= window
+    assert "tail-marker" not in shown
+
+
+def test_a_text_that_fits_the_window_is_cleaned_whole() -> None:
+    text = "x " * (urls.SCRUB_INPUT_CHARS // 2 - 10) + "end-marker"
+    assert urls.scrub_detail(text, limit=urls.SCRUB_INPUT_CHARS) == text
+
+
+def test_a_login_split_by_the_input_window_is_dropped_whole_not_shown_in_part() -> None:
+    window = urls.SCRUB_INPUT_CHARS
+    text = "x" * (window - 20) + " https://" + CREDENTIAL + "@github.com/o/r"
+    assert text[window].isalnum()
+    assert text[:window].endswith("s3cr3t")
+    shown = urls.scrub_detail(text, limit=window * 2)
+    assert "s3cr3t" not in shown
+    assert "user" not in shown
+    assert "https" not in shown
+
+
+def test_a_cut_at_the_end_of_a_token_keeps_the_tokens_before_it() -> None:
+    window = urls.SCRUB_INPUT_CHARS
+    text = "x" * (window - 10) + " tail-end" + " " + "y" * 20
+    assert text[window - 1] == " "
+    assert text[window] == "y"
+    shown = urls.scrub_detail(text, limit=window * 2)
+    assert shown == "x" * (window - 10) + " tail-end"
+
+
+def test_a_cut_just_before_whitespace_keeps_the_whole_window() -> None:
+    window = urls.SCRUB_INPUT_CHARS
+    text = "x" * (window - 9) + " tail-end" + " " + "y" * 20
+    assert text[window - 1] == "d"
+    assert text[window] == " "
+    shown = urls.scrub_detail(text, limit=window * 2)
+    assert shown == "x" * (window - 9) + " tail-end"

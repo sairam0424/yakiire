@@ -84,6 +84,12 @@ ASYNC_PROCESS_ATTRS: Final = frozenset(
     }
 )
 DYNAMIC_NAMES: Final = frozenset({"__import__", "import_module"})
+# FsJail has a public `unlink` verb: a receiver named like a jail may call it
+JAIL_RECEIVERS: Final = frozenset({"jail", "_jail"})
+JAIL_PATH_VERBS: Final = frozenset({"unlink"})
+READ_ONLY_OS_FLAGS: Final = frozenset(
+    {"O_RDONLY", "O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_DIRECTORY"}
+)
 WRITE_MODE_CHARS: Final = "wax+"
 HOME_VARIABLE: Final = "HOME"
 PATTERN_SUFFIX: Final = "_PATTERN"
@@ -117,6 +123,8 @@ def _module_rule(dotted: str, module: str) -> str | None:
         return "process"
     if top == "shutil":
         return "shutil"
+    if top == "tempfile":
+        return "jail-bypass"
     is_proc = dotted == PROC_MODULE or dotted.startswith(PROC_MODULE + ".")
     return "proc-import" if is_proc and module not in PROC_IMPORTERS else None
 
@@ -131,6 +139,13 @@ def _os_attr_rule(attr: str) -> str | None:
 
 def _is_home_key(node: ast.expr | None) -> bool:
     return isinstance(node, ast.Constant) and node.value == HOME_VARIABLE
+
+
+def _is_jail_receiver(node: ast.expr) -> bool:
+    """`jail` or `_jail`, bare or as an attribute (`self.jail`, `self._jail`)."""
+    if isinstance(node, ast.Name):
+        return node.id in JAIL_RECEIVERS
+    return isinstance(node, ast.Attribute) and node.attr in JAIL_RECEIVERS
 
 
 def _writes_by_mode(value: ast.expr, *, strict: bool) -> bool:
@@ -178,6 +193,8 @@ class _Scanner(ast.NodeVisitor):
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
+        if any(alias.name == "*" for alias in node.names):
+            self._add("star-import", node)
         if node.level > 0:
             names_proc = "proc" in module.split(".") or any(a.name == "proc" for a in node.names)
             if names_proc and self._module not in PROC_IMPORTERS:
@@ -188,6 +205,9 @@ class _Scanner(ast.NodeVisitor):
             rules.add(_module_rule(f"{module}.{alias.name}", self._module))
             if module == "os":
                 rules.add(_os_attr_rule(alias.name))
+                rules.add("jail-bypass" if alias.name == "open" else None)
+            if module == "asyncio" and alias.name in ASYNC_PROCESS_ATTRS:
+                rules.add("process")
         for rule in sorted(rule for rule in rules if rule is not None):
             self._add(rule, node)
 
@@ -197,7 +217,8 @@ class _Scanner(ast.NodeVisitor):
             rule = _os_attr_rule(node.attr)
             if rule is not None:
                 self._add(rule, node)
-        if node.attr in PATH_WRITE_ATTRS:
+        is_jail_verb = node.attr in JAIL_PATH_VERBS and _is_jail_receiver(base)
+        if node.attr in PATH_WRITE_ATTRS and not is_jail_verb:
             self._add("jail-bypass", node)
         if node.attr in TAR_ATTRS:
             self._add("tar-extract", node)
@@ -211,12 +232,50 @@ class _Scanner(ast.NodeVisitor):
         func = node.func
         if isinstance(func, ast.Name) and func.id in DYNAMIC_NAMES:
             self._add("dynamic-import", node)
-        if _is_write_open(node):
+        if isinstance(func, ast.Name) and func.id in ASYNC_PROCESS_ATTRS:
+            self._add("process", node)
+        if self._is_one_argument_replace(node):
+            self._add("jail-bypass", node)
+        if self._is_os_open(func):
+            if not self._opens_read_only(node):
+                self._add("jail-bypass", node)
+        elif _is_write_open(node):
             self._add("open-write", node)
         is_get = isinstance(func, ast.Attribute) and func.attr == "get"
         if is_get and node.args and _is_home_key(node.args[0]):
             self._add("home-key", node)
         self.generic_visit(node)
+
+    @staticmethod
+    def _is_one_argument_replace(node: ast.Call) -> bool:
+        """`x.replace(target)`: str.replace takes two arguments and FsJail.replace takes two, so a
+        one-argument call is Path.replace, a move that skips the jail."""
+        func = node.func
+        if not isinstance(func, ast.Attribute) or func.attr != "replace" or node.keywords:
+            return False
+        return len(node.args) == 1 and not isinstance(node.args[0], ast.Starred)
+
+    def _is_os_name(self, node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id in self._os
+
+    def _is_os_open(self, func: ast.expr) -> bool:
+        return (
+            isinstance(func, ast.Attribute) and func.attr == "open" and self._is_os_name(func.value)
+        )
+
+    def _is_read_only_flag(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return self._is_read_only_flag(node.left) and self._is_read_only_flag(node.right)
+        return (
+            isinstance(node, ast.Attribute)
+            and node.attr in READ_ONLY_OS_FLAGS
+            and self._is_os_name(node.value)
+        )
+
+    def _opens_read_only(self, node: ast.Call) -> bool:
+        """`os.open(path, flags)` whose flags are only O_RDONLY and its safe companions."""
+        flags = node.args[1:2] + [k.value for k in node.keywords if k.arg == "flags"]
+        return len(flags) == 1 and self._is_read_only_flag(flags[0])
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if _is_home_key(node.slice):
@@ -311,6 +370,37 @@ PLANTED: Final = {
     "path-write-bytes": ("from pathlib import Path\nPath('x').write_bytes(b'y')\n", "jail-bypass"),
     "path-mkdir": ("from pathlib import Path\nPath('x').mkdir()\n", "jail-bypass"),
     "path-unlink": ("from pathlib import Path\nPath('x').unlink()\n", "jail-bypass"),
+    "path-replace": ("from pathlib import Path\nPath('a').replace('b')\n", "jail-bypass"),
+    "path-variable-replace": ("target = make()\ntarget.replace(other)\n", "jail-bypass"),
+    "unlink-on-other-receiver": ("def f(path):\n    path.unlink()\n", "jail-bypass"),
+    "tempfile-mkdtemp": ("import tempfile\ntempfile.mkdtemp()\n", "jail-bypass"),
+    "from-tempfile": ("from tempfile import mkstemp\n", "jail-bypass"),
+    "os-open-write-flags": (
+        "import os\nos.open('data.bin', os.O_WRONLY | os.O_CREAT)\n",
+        "jail-bypass",
+    ),
+    "os-open-dynamic-flags": ("import os\nos.open('data.bin', flags)\n", "jail-bypass"),
+    "os-open-no-flags": ("import os\nos.open('data.bin')\n", "jail-bypass"),
+    "os-open-mixed-flags": (
+        "import os\nos.open('data.bin', os.O_RDONLY | os.O_TRUNC)\n",
+        "jail-bypass",
+    ),
+    "os-alias-open-write": (
+        "import os as _os\n_os.open('data.bin', _os.O_RDWR)\n",
+        "jail-bypass",
+    ),
+    "from-os-open": ("from os import open\n", "jail-bypass"),
+    "star-import-os": ("from os import *\nreplace('a', 'b')\n", "star-import"),
+    "star-import-relative": ("from . import *\n", "star-import"),
+    "from-asyncio-subprocess-helper": (
+        "from asyncio import create_subprocess_exec\n",
+        "process",
+    ),
+    "bare-asyncio-subprocess-call": ("create_subprocess_shell('x')\n", "process"),
+    "from-asyncio-subprocess-alias": (
+        "from asyncio import create_subprocess_exec as go\ngo('x')\n",
+        "process",
+    ),
     "shutil": ("import shutil\nshutil.rmtree('x')\n", "shutil"),
     "from-shutil": ("from shutil import copy\n", "shutil"),
     "open-write": ("open('x', 'w')\n", "open-write"),
@@ -349,6 +439,16 @@ CLEAN: Final = {
         "    jail.rmtree(a)\n    jail.write_file(a, b)\n"
     ),
     "str-replace": "text = 'a'.replace('b', 'c')\n",
+    "str-variable-replace": "name = make()\nname.replace('-', '_')\nname.replace('a', 'b', 1)\n",
+    "jail-unlink": (
+        "def work(jail, self):\n    jail.unlink('a')\n    self.jail.unlink('a')\n"
+        "    self._jail.unlink('b')\n"
+    ),
+    "os-open-read-only": (
+        "import os\nos.open('x', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)\n"
+        "os.open('feed.json', flags=os.O_RDONLY)\n"
+    ),
+    "from-asyncio-other": "from asyncio import sleep, gather\n",
     "dataclass-replace": "from dataclasses import replace\nchanged = replace(item, a=1)\n",
     "read-open": "open('x')\nopen('x', 'rb')\nopen('x', mode='r')\n",
     "tarfile-read": (

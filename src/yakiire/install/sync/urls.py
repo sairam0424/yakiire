@@ -18,6 +18,7 @@ from yakiire.install.runner import strip_userinfo
 
 __all__ = [
     "SCHEMES_ALLOWED",
+    "SCRUB_INPUT_CHARS",
     "SYNC_HOST_PATTERN",
     "SYNC_NAME_PATTERN",
     "SYNC_REF_PATTERN",
@@ -41,6 +42,10 @@ MIN_PORT: Final = 1
 MAX_PORT: Final = 65535
 SHOWN_CHARS: Final = 40
 DEFAULT_DETAIL_LIMIT: Final = 500
+# The most text scrub_detail cleans. runner.USERINFO_RE retries its scheme scan at every offset of a
+# long alphanumeric run, so its time grows with the square of the length (about 0.02 s at this
+# size, about 22 minutes at 1 MiB). Remote stderr is hostile and can be that long.
+SCRUB_INPUT_CHARS: Final = 4096
 
 _LABEL: Final = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 SYNC_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{40}")
@@ -209,7 +214,21 @@ def check_name(name: str) -> str:
     return name
 
 
+def _bounded(text: str) -> str:
+    """`text` cut to SCRUB_INPUT_CHARS. A cut inside a token drops that whole token, so half a
+    login, half a password or half a key is never left to be shown."""
+    if len(text) <= SCRUB_INPUT_CHARS:
+        return text
+    if text[SCRUB_INPUT_CHARS].isspace():
+        return text[:SCRUB_INPUT_CHARS]
+    for index in range(SCRUB_INPUT_CHARS - 1, -1, -1):
+        if text[index].isspace():
+            return text[:index]
+    return ""
+
+
 def scrub_detail(text: str, limit: int = DEFAULT_DETAIL_LIMIT) -> str:
-    """Text that may be shown or kept: login and password of a URL removed, secrets redacted,
-    terminal controls made visible, then cut. The cut comes last, so no secret is split by it."""
-    return printable(redact_text(strip_userinfo(text)))[: max(limit, 0)]
+    """Text that may be shown or kept: bounded first (time), login and password of a URL removed,
+    secrets redacted, terminal controls made visible, then cut. The cut comes last, so no secret
+    is split by it."""
+    return printable(redact_text(strip_userinfo(_bounded(text))))[: max(limit, 0)]
