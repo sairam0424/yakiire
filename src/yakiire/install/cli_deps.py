@@ -112,9 +112,20 @@ class SyncSpawn(Protocol):
     def __call__(self, request: SyncSpawnRequest) -> int | None: ...
 
 
+def _no_marketplace(roots: Roots) -> Path | None:
+    """No marketplace copy is known: only the shipped personas exist."""
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class InstallCliDeps:
-    """The collaborators of the six apps; `home` and `cwd` are the `--home` and `--cwd` values."""
+    """The collaborators of the six apps; `home` and `cwd` are the `--home` and `--cwd` values.
+
+    `marketplace_dir_for` is the one cheap lookup of the marketplace copy (`<mk>`, where the persona
+    files live): it reads no layer and loads no configuration, so `persona set` and `persona unset`
+    still work while another layer is broken. PROPOSAL: the later wave that builds the real
+    dependencies fills it; the default answers None (the shipped personas only).
+    """
 
     environ: Callable[[], Mapping[str, str]]
     roots_for: Callable[[Path | None, Path | None], Roots]
@@ -125,6 +136,7 @@ class InstallCliDeps:
     spawn: SyncSpawn
     exec_fn: ExecFunction
     clock: Clock
+    marketplace_dir_for: Callable[[Roots], Path | None] = _no_marketplace
 
 
 def _not_wired(what: str) -> NoReturn:
