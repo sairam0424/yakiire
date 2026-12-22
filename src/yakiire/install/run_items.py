@@ -18,7 +18,12 @@ typed and raised before the planner runs (`E_UNKNOWN_PLUGIN`, details `reason`):
 5. a well-formed pin equals the version the catalog carries for the plugin (`E_VERSION_CONFLICT`,
    reason `pin_differs`, `require_pin_matches`). The planner records the requested version in
    the row, so a pin that differs would record a version the content does not carry; it is
-   refused before the planner runs, for a dry run too.
+   refused before the planner runs, for a dry run too. PROPOSAL: the spec text (`version = pin
+   or entry.version`) does not compare a pin with the catalog; refusing is the smaller choice.
+6. the same comparison for a pin that a LAYER declares for this plugin and agent
+   (`require_layer_pins`): the layers' own row of the plugin is the one that is applied, and it
+   records the layer's pin. A layer pin of another plugin or of another agent is not this
+   request's and is not looked at.
 
 Then the request is planned ALONE (a config of this one request: no other item of the base config
 is planned, hashed, gated or applied) and the plan is reduced to the requested scope and agent.
@@ -33,8 +38,11 @@ them before the plugin; leaving them out would install a plugin without what it 
 gated and applied with it.
 
 `reconcile_config` is the request that IS the whole effective config (`yakiire install` with no
-REF). `dry_run` plans only. `frozen` verifies the plan against `lock.json` and `skills.lock`
-before the gate, so a mismatch is `E_FROZEN_MISMATCH` (exit 5) with nothing written. `only_agent`
+REF). Before anything is planned, every plugin pin of the layers that concerns the run (all of
+them, or those that name `only_agent`) is compared with the catalog as a REF pin is
+(`require_layer_pins`, `E_VERSION_CONFLICT`). `dry_run` plans only. `frozen` verifies the plan
+against `lock.json` and `skills.lock` before the gate, so a mismatch is `E_FROZEN_MISMATCH`
+(exit 5) with nothing written. `only_agent`
 drops the ops and warnings of every other agent before the gate and before the apply. `prune`
 applies the additions, then `prune_items`, which plans its own removals and withdraws each approval
 first; it is skipped when an addition failed. The gate ALWAYS runs: `gate_plan` is called with the
@@ -75,6 +83,7 @@ if TYPE_CHECKING:
     from yakiire.install.cli_deps import EngineParts
     from yakiire.install.gate_plan import GateKey
     from yakiire.install.gate_token import GateToken
+    from yakiire.install.layers import EffectiveConfig
     from yakiire.install.seam import InstalledState
 
 USER_REF: Final = f"{MANUAL}:user"
@@ -130,6 +139,7 @@ def install_plugin(
         raise _unknown(name)
     _require_version(version, name)
     _require_pinned(found, version)
+    require_layer_pins(deps.base_cfg, catalog, agent=agent, name=name)
     options = PlanOptions(
         mode=mode, strict=strict, force=force, dry_run=dry_run, no_scan=choice.no_scan
     )
@@ -194,6 +204,25 @@ def require_pin_matches(name: str, version: str | None, catalog: Catalog) -> Non
     found = catalog.plugin(name)
     if found is not None:
         _require_pinned(found, version)
+
+
+def require_layer_pins(
+    cfg: EffectiveConfig, catalog: Catalog, *, agent: AgentId | None, name: str | None = None
+) -> None:
+    """Refuse a plugin pin declared by a layer that differs from the version the catalog carries.
+
+    The planner records the layer's pin in the row, as it does a REF pin. `name` narrows the check
+    to one plugin (a REF install), `agent` to the entries that name that agent or every agent (a
+    run for one agent); an entry of another marketplace is the planner's error, not this one's.
+    """
+    for request in cfg.plugins:
+        if request.version is None or (name is not None and request.name != name):
+            continue
+        if request.marketplace not in (None, catalog.name):
+            continue
+        if agent is not None and request.agents is not None and agent not in request.agents:
+            continue
+        require_pin_matches(request.name, request.version, catalog)
 
 
 def _require_pinned(plugin: CatalogPlugin, version: str | None) -> None:
@@ -278,6 +307,7 @@ def reconcile_config(
     _require_compatible(options)
     catalog = deps.catalog_for(None)
     resolved = deps.ctx_for({}).roots if roots is None else roots
+    require_layer_pins(deps.base_cfg, catalog, agent=options.only_agent)
     full = plan_reconcile(
         deps.base_cfg,
         catalog,

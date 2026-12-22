@@ -172,6 +172,11 @@ def test_scope_without_a_ref_is_refused_and_the_default_scope_is_not(
     assert "applies only to a run with references" in refused.output
     assert "internal error" not in refused.output
     assert live(chain) == []
-    default = run_install(deps, "--scope", "user", "--dry-run")
+    explicit = run_install(deps, "--scope", "user", "--dry-run")
+    assert explicit.exit_code == 2
+    assert "applies only to a run with references" in explicit.output
+    assert "internal error" not in explicit.output
+    assert live(chain) == []
+    default = run_install(deps, "--dry-run")
     assert default.exit_code == 0, default.output
     assert live(chain) == []

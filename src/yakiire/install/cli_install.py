@@ -35,7 +35,10 @@ text does not say that `--scope` narrows a whole-config run). It is never droppe
 
 A `plugin:NAME==VERSION` pin names the version of the row, so it must equal the version the
 catalog carries: a different pin is `E_VERSION_CONFLICT` (exit 2). Every pin of the run is
-compared before the first REF is planned, so a wrong pin in a later REF writes nothing.
+compared before the first REF is planned, so a wrong pin in a later REF writes nothing. A pin
+that a LAYER declares is compared the same way inside `run_items` (the whole-config run, and a
+REF install of that plugin): the planner records a layer pin in the row too. PROPOSAL: the spec
+text (`version = pin or entry.version`) does not compare a pin with the catalog.
 
 `--strict` is passed in `PlanOptions`; the planner of this build is given no skill traits by
 `run_items`, so the library's E_UNENFORCED_CONTROL (exit 3) has nothing to refuse on yet.
