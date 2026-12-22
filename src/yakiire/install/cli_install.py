@@ -26,6 +26,9 @@ SKILL REQUESTS take only `--agent`, `--scope`, `--dry-run`, `--no-scan` and `--y
 `--mode` with a skill request are REFUSED (usage error, exit 2, before anything is planned) and
 never dropped without a word. `--prune` and `--frozen` are the whole-config run's: with a REF they
 are refused too, and `--prune` with `--agent` is refused (a prune removes rows of every agent).
+`--scope` is the scope of the REFs: a run without a REF reconciles the whole effective
+configuration (user and project rows alike, `ReconcileOptions` has no scope), so a `--scope` other
+than the default is refused there instead of being dropped without a word.
 
 `--strict` is passed in `PlanOptions`; the planner of this build is given no skill traits by
 `run_items`, so the library's E_UNENFORCED_CONTROL (exit 3) has nothing to refuse on yet.
@@ -87,6 +90,9 @@ SKILL_OPTIONS_REFUSED: Final = "--strict, --force and --mode do not apply to a s
 WHOLE_CONFIG_OPTIONS_REFUSED: Final = "--prune and --frozen apply only to a run without references"
 PRUNE_AGENT_REFUSED: Final = (
     "--prune removes the rows of every agent, so it cannot be combined with --agent"
+)
+SCOPE_NEEDS_REF: Final = (
+    "--scope applies only to a run with references; the whole configuration names its own scopes"
 )
 DEFAULT_SCOPE: Final = "user"
 DEFAULT_MODE: Final = "auto"
@@ -156,10 +162,15 @@ class _Flags:
     quiet: bool
 
 
-def _refuse_conflicts(flags: _Flags, refs: tuple[ParsedRef, ...]) -> None:
-    """Refuse the combinations that would plan or apply more than was asked, before any planning."""
+def _refuse_conflicts(flags: _Flags, refs: tuple[ParsedRef, ...], scope: Scope) -> None:
+    """Refuse the combinations that would plan or apply more than was asked, before any planning.
+
+    Also refuses an option that would be dropped: `--scope` other than the default without a REF.
+    """
     if refs and (flags.prune or flags.frozen):
         usage_error(WHOLE_CONFIG_OPTIONS_REFUSED)
+    if not refs and scope != DEFAULT_SCOPE:
+        usage_error(SCOPE_NEEDS_REF)
     if flags.prune and flags.agents:
         usage_error(PRUNE_AGENT_REFUSED)
 
@@ -299,7 +310,7 @@ def _run(deps: InstallCliDeps, flags: _Flags) -> None:
     scope = parse_scope(flags.scope)
     mode = parse_mode(flags.mode)
     refs = tuple(parse_ref(text) for text in flags.refs)
-    _refuse_conflicts(flags, refs)
+    _refuse_conflicts(flags, refs, scope)
     roots = deps.roots_for(flags.home, flags.cwd)
     require_project_root(scope, roots)
     choice = gate_choice(yes=flags.yes, no_scan=flags.no_scan, prompt=deps.prompt)
