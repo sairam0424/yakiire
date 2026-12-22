@@ -1,0 +1,339 @@
+"""The file-only checks of the module `install` for `yakiire doctor` (S03 plan step 17, OD-W2-10 A).
+
+Six checks, with the short ids of `CHECK_IDS` (`core.doctor` stamps the module name in front):
+
+    agents-detected    the distinct agents that have a recorded install (PROPOSAL: the state files
+                       hold no detection snapshot, so "detected" means "has a recorded row")
+    marketplace-fresh  warn when a marketplace last synced more than 2 x its interval ago, by the
+                       injected clock; skip when nothing was ever synced
+    drift              each recorded target against its recorded hash (a read-only folder hash,
+                       the first 64 rows, links refused); a link or special file is a fail
+    lock-consistent    PROPOSAL: every key of `installed-skills.json` has a row in
+                       `install-state.json` and the other way round
+    duplicates         the disagreement notes `install_state_document` wrote, with the scope roots
+                       counted by their real path
+    listing-budget     always a skip: the state files hold no skill name or description to cost
+
+They read only the three state files under `<home>/state` (names from `state_file.StateFiles`)
+through `core.safeio.read_untrusted_text` (links, pipes and oversize files are refused) and the
+recorded targets through `lstat` and the folder hasher. Nothing is opened for writing, no cache file
+is made, and no exception text is shown: a missing file is a skip, a damaged one a warn, both with
+the hint to run `yakiire install`. Every name that came from a file is shown through
+`core.terminal.printable` and cut to a fixed length first.
+
+The state folder is `ctx.home`, else the constant variable `YAKIIRE_HOME` of `ctx.environ` when it
+is absolute; with neither, every check is a skip. This module never reads the real process: the
+ambient readers belong to the `cli*` modules, which pass the folder in `ctx.home`.
+"""
+
+import json
+import os
+import stat
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal, Protocol
+
+from yakiire.core.clock import Clock, SystemClock, parse_utc
+from yakiire.core.doctor import DoctorContext, Outcome, Status
+from yakiire.core.folderhash import FolderHasher, HashRefused, TreeManifest
+from yakiire.core.safeio import UnsafeFile, read_untrusted_text
+from yakiire.core.terminal import printable
+from yakiire.install.state_file import SCHEMA, StateFiles
+
+CHECK_IDS: Final = (
+    "agents-detected",
+    "marketplace-fresh",
+    "drift",
+    "lock-consistent",
+    "duplicates",
+    "listing-budget",
+)
+AGENTS_CHECK, FRESH_CHECK, DRIFT_CHECK, LOCK_CHECK, DUPLICATES_CHECK, BUDGET_CHECK = CHECK_IDS
+
+HOME_VARIABLE: Final = "YAKIIRE_HOME"
+MAX_STATE_BYTES: Final = 4 << 20
+MAX_DRIFT_ROWS: Final = 64
+MAX_SHOWN: Final = 3
+SHOWN_CHARS: Final = 80
+NOTE_CHARS: Final = 160
+FRESH_FACTOR: Final = 2
+MS_PER_MINUTE: Final = 60_000
+
+RUN_INSTALL_HINT: Final = "run yakiire install"
+RUN_SYNC_HINT: Final = "run yakiire sync"
+RESTORE_HINT: Final = "run yakiire install to restore them"
+LOOK_FIRST_HINT: Final = "look at them before running yakiire install"
+NO_HOME_MESSAGE: Final = "no state folder to look in"
+NO_HOME_HINT: Final = "give an absolute path in --home or $YAKIIRE_HOME"
+NO_INSTALL_MESSAGE: Final = "no install is recorded"
+BUDGET_MESSAGE: Final = "not computable from the state files"
+
+type _Seen = Literal["intact", "drifted", "missing", "unreadable", "hostile", "native"]
+_PROBLEMS: Final[tuple[_Seen, ...]] = ("hostile", "drifted", "missing", "unreadable")
+
+
+class _Manifester(Protocol):
+    """`core.folderhash.FolderHasher` and the test spies."""
+
+    def manifest(self, path: Path | str) -> TreeManifest: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Doc:
+    name: str
+    state: Literal["ok", "absent", "corrupt"]
+    body: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class _Files:
+    install_state: _Doc
+    sync_status: _Doc
+    installed_skills: _Doc
+
+
+def run_checks(
+    ctx: DoctorContext, *, clock: Clock | None = None, hasher: _Manifester | None = None
+) -> tuple[Outcome, ...]:
+    """The six outcomes, in the order of `CHECK_IDS`; `core.doctor` calls this with `ctx` only."""
+    home = _state_home(ctx)
+    if home is None:
+        return tuple(
+            Outcome(item, Status.SKIP, NO_HOME_MESSAGE, NO_HOME_HINT) for item in CHECK_IDS
+        )
+    states = StateFiles(home)
+    files = _Files(
+        _load(states.install_state_path, "rows", list),
+        _load(states.sync_status_path, "marketplaces", dict),
+        _load(states.installed_skills_path, "skills", dict),
+    )
+    now_ms = (clock or SystemClock()).now_ms()
+    return (
+        _check_agents(files),
+        _check_fresh(files, now_ms),
+        _check_drift(files, hasher or FolderHasher()),
+        _check_lock(files),
+        _check_duplicates(files),
+        Outcome(BUDGET_CHECK, Status.SKIP, BUDGET_MESSAGE),
+    )
+
+
+def _state_home(ctx: DoctorContext) -> Path | None:
+    if ctx.home is not None:
+        return ctx.home if ctx.home.is_absolute() else None
+    raw = (ctx.environ or {}).get(HOME_VARIABLE)
+    return Path(raw) if raw and os.path.isabs(raw) else None
+
+
+def _load(path: Path, key: str, kind: type) -> _Doc:
+    """One state file as a document: absent, corrupt (any refusal), or its checked top level."""
+    name = path.name
+    if os.path.islink(path.parent):
+        return _Doc(name, "corrupt", {})
+    try:
+        text = read_untrusted_text(path, max_bytes=MAX_STATE_BYTES)
+    except UnsafeFile as refused:
+        gone = isinstance(refused.__cause__, FileNotFoundError | NotADirectoryError)
+        return _Doc(name, "absent" if gone else "corrupt", {})
+    try:
+        body = json.loads(text)
+    except (ValueError, RecursionError):
+        return _Doc(name, "corrupt", {})
+    if not isinstance(body, dict) or body.get("schema") != SCHEMA:
+        return _Doc(name, "corrupt", {})
+    if not isinstance(body.get(key), kind):
+        return _Doc(name, "corrupt", {})
+    return _Doc(name, "ok", body)
+
+
+def _unavailable(check: str, *docs: _Doc) -> Outcome | None:
+    """The skip or warn for the first file that cannot be used; None when all can."""
+    for doc in docs:
+        if doc.state == "absent":
+            return Outcome(check, Status.SKIP, f"{doc.name} is not there yet", RUN_INSTALL_HINT)
+        if doc.state == "corrupt":
+            message = f"{doc.name} is not a plain, readable, valid state file"
+            return Outcome(check, Status.WARN, message, RUN_INSTALL_HINT)
+    return None
+
+
+def _section(doc: _Doc, key: str) -> Mapping[object, object]:
+    value = doc.body.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _records(doc: _Doc) -> tuple[Mapping[str, object], ...]:
+    rows = doc.body.get("rows")
+    return tuple(item for item in rows if isinstance(item, dict)) if isinstance(rows, list) else ()
+
+
+def _strings(records: Sequence[Mapping[str, object]], key: str) -> list[str]:
+    return [value for item in records if isinstance(value := item.get(key), str)]
+
+
+def _shown(text: str, limit: int = SHOWN_CHARS) -> str:
+    cut = printable(text[:limit])
+    return f"{cut}..." if len(text) > limit else cut
+
+
+def _listed(items: Sequence[str], limit: int = SHOWN_CHARS, separator: str = ", ") -> str:
+    head = separator.join(_shown(item, limit) for item in items[:MAX_SHOWN])
+    extra = len(items) - MAX_SHOWN
+    return head if extra <= 0 else f"{head} and {extra} more"
+
+
+def _check_agents(files: _Files) -> Outcome:
+    if (gone := _unavailable(AGENTS_CHECK, files.install_state)) is not None:
+        return gone
+    agents = sorted({name for name in _strings(_records(files.install_state), "agent") if name})
+    if not agents:
+        return Outcome(AGENTS_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
+    message = f"{len(agents)} agent(s) with a recorded install: {_listed(agents)}"
+    return Outcome(AGENTS_CHECK, Status.PASS, message)
+
+
+def _staleness(entry: object, now_ms: int) -> Literal["fresh", "stale", "never", "unknown"]:
+    if not isinstance(entry, dict):
+        return "unknown"
+    stamp = entry.get("last_ok_at")
+    interval = entry.get("interval")
+    if stamp is None:
+        return "never"
+    if not isinstance(stamp, str) or isinstance(interval, bool) or not isinstance(interval, int):
+        return "unknown"
+    try:
+        last_ms = parse_utc(stamp)
+    except ValueError:
+        return "unknown"
+    if interval <= 0:
+        return "unknown"
+    return "stale" if now_ms - last_ms > FRESH_FACTOR * interval * MS_PER_MINUTE else "fresh"
+
+
+def _check_fresh(files: _Files, now_ms: int) -> Outcome:
+    if (gone := _unavailable(FRESH_CHECK, files.sync_status)) is not None:
+        return gone
+    marketplaces = _section(files.sync_status, "marketplaces")
+    verdicts = {str(name): _staleness(entry, now_ms) for name, entry in marketplaces.items()}
+    stale = sorted(name for name, verdict in verdicts.items() if verdict == "stale")
+    fresh = sum(1 for verdict in verdicts.values() if verdict == "fresh")
+    if stale:
+        message = f"{len(stale)} marketplace(s) not synced within {FRESH_FACTOR} x their interval"
+        return Outcome(FRESH_CHECK, Status.WARN, f"{message}: {_listed(stale)}", RUN_SYNC_HINT)
+    if fresh:
+        message = f"{fresh} marketplace(s) synced within {FRESH_FACTOR} x their interval"
+        return Outcome(FRESH_CHECK, Status.PASS, message)
+    message = "never synced, or no sync interval is recorded"
+    return Outcome(FRESH_CHECK, Status.SKIP, message, RUN_SYNC_HINT)
+
+
+def _observe(record: Mapping[str, object], hasher: _Manifester) -> _Seen:
+    """What one recorded install looks like now; nothing but `lstat` and the folder hash is used."""
+    mode = record.get("mode")
+    target = record.get("target_path")
+    recorded = record.get("installed_sha256")
+    if mode == "native":
+        return "native"
+    if not (isinstance(target, str) and os.path.isabs(target)):
+        return "unreadable"
+    try:
+        info = os.lstat(target)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError):
+        return "unreadable"
+    if mode == "symlink":
+        return "intact" if stat.S_ISLNK(info.st_mode) else "hostile"
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        return "hostile"
+    if not isinstance(recorded, str):
+        return "unreadable"
+    try:
+        manifest = hasher.manifest(target)
+    except (HashRefused, OSError):
+        return "unreadable"
+    if manifest.symlinks or manifest.special:
+        return "hostile"
+    return "intact" if manifest.folder_hash == recorded else "drifted"
+
+
+def _check_drift(files: _Files, hasher: _Manifester) -> Outcome:
+    if (gone := _unavailable(DRIFT_CHECK, files.install_state)) is not None:
+        return gone
+    records = _records(files.install_state)
+    seen: dict[_Seen, list[str]] = {}
+    for record in records[:MAX_DRIFT_ROWS]:
+        target = record.get("target_path")
+        shown = target if isinstance(target, str) else "(no path)"
+        seen.setdefault(_observe(record, hasher), []).append(shown)
+    hashed = sum(len(paths) for state, paths in seen.items() if state != "native")
+    if not records:
+        return Outcome(DRIFT_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
+    if hashed == 0:
+        message = "only native installs are recorded; the agent verifies those"
+        return Outcome(DRIFT_CHECK, Status.SKIP, message)
+    capped = (
+        f" (first {MAX_DRIFT_ROWS} of {len(records)} rows)" if len(records) > MAX_DRIFT_ROWS else ""
+    )
+    detail = ", ".join(f"{len(seen[state])} {state}" for state in _PROBLEMS if seen.get(state))
+    if not detail:
+        return Outcome(DRIFT_CHECK, Status.PASS, f"{hashed} recorded install(s) match{capped}")
+    paths = [path for state in _PROBLEMS for path in seen.get(state, [])]
+    message = f"{detail} of {hashed} recorded install(s): {_listed(paths)}{capped}"
+    if seen.get("hostile"):
+        return Outcome(DRIFT_CHECK, Status.FAIL, message, LOOK_FIRST_HINT)
+    return Outcome(DRIFT_CHECK, Status.WARN, message, RESTORE_HINT)
+
+
+def _check_lock(files: _Files) -> Outcome:
+    gone = _unavailable(LOCK_CHECK, files.install_state, files.installed_skills)
+    if gone is not None:
+        return gone
+    records = _records(files.install_state)
+    recorded = set(_strings(records, "skill_key"))
+    listed = {str(key) for key in _section(files.installed_skills, "skills")}
+    if not records and not listed:
+        return Outcome(LOCK_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
+    # a native plugin row carries no plugin name, so its `plugin:skill` keys cannot be matched
+    has_native = any(item.get("mode") == "native" for item in records)
+    unrecorded = sorted(key for key in listed - recorded if not (has_native and ":" in key))
+    unlisted = sorted(recorded - listed)
+    if not unrecorded and not unlisted:
+        return Outcome(
+            LOCK_CHECK, Status.PASS, f"{len(listed)} skill(s) match the recorded installs"
+        )
+    parts = []
+    if unrecorded:
+        parts.append(
+            f"{len(unrecorded)} registry key(s) without a recorded install: {_listed(unrecorded)}"
+        )
+    if unlisted:
+        parts.append(
+            f"{len(unlisted)} recorded skill(s) missing from the registry: {_listed(unlisted)}"
+        )
+    return Outcome(LOCK_CHECK, Status.WARN, "; ".join(parts), RUN_INSTALL_HINT)
+
+
+def _real(text: str) -> str:
+    try:
+        return os.path.realpath(text)
+    except (OSError, ValueError):
+        return text
+
+
+def _check_duplicates(files: _Files) -> Outcome:
+    if (gone := _unavailable(DUPLICATES_CHECK, files.install_state)) is not None:
+        return gone
+    records = _records(files.install_state)
+    if not records:
+        return Outcome(DUPLICATES_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
+    notes = files.install_state.body.get("notes")
+    shown = [note for note in notes if isinstance(note, str)] if isinstance(notes, list) else []
+    if shown:
+        message = f"{len(shown)} disagreement(s) between agents or scopes: "
+        listing = _listed(shown, NOTE_CHARS, "; ")
+        return Outcome(DUPLICATES_CHECK, Status.WARN, message + listing, RUN_INSTALL_HINT)
+    scopes = {_real(root) for root in _strings(records, "scope_root")}
+    message = f"no skill differs between agents or scopes ({len(scopes)} scope root(s))"
+    return Outcome(DUPLICATES_CHECK, Status.PASS, message)
