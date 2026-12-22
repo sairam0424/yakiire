@@ -38,6 +38,9 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 FLIPS = 200
 JOIN_SECONDS = 2.0
+TRANSIENT_RETRIES = (
+    3  # a stat that races the symlink replacement may fail once with EINVAL on macOS
+)
 TMP_PREFIX = "current.tmp-"
 
 
@@ -123,12 +126,28 @@ def test_a_reader_never_sees_a_gap_during_200_flips(kit: Kit) -> None:
     failures: list[BaseException] = []
     reads: list[int] = []
 
-    def read_loop() -> None:
-        while not stop.is_set():
+    def stat_once() -> BaseException | None:
+        """The error of the stat, or None. A stat that races the replacement of the symlink can
+        return EINVAL once on macOS (the old link is gone while the path is being read); it is
+        tried again, and every other error, and a repeated EINVAL, counts: a gap is ENOENT."""
+        error: BaseException | None = None
+        for _ in range(TRANSIENT_RETRIES):
             try:
                 os.stat(marker)
+                return None
+            except OSError as exc:
+                error = exc
+                if exc.errno != errno.EINVAL:
+                    return exc
             except BaseException as exc:
-                failures.append(exc)
+                return exc
+        return error
+
+    def read_loop() -> None:
+        while not stop.is_set():
+            error = stat_once()
+            if error is not None:
+                failures.append(error)
                 return
             reads.append(1)
             started.set()
