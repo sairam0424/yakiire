@@ -90,19 +90,26 @@ class EngineParts:
 
 @dataclass(frozen=True, slots=True)
 class SyncSpawnRequest:
-    """One background sync to start: the argument vector and the environment it runs under.
+    """One background sync to start: the argument vector, the environment, the folder it starts
+    in and the log file its output goes to.
 
-    PROPOSAL: the spawner takes both from here and reads neither from the process.
+    PROPOSAL: the spawner takes all four from here and reads none of them from the process.
+    `cwd` and `log_path` are None for a request built by hand that never reaches `core.proc`;
+    `auto_sync.maybe_spawn_sync` always fills them, and `auto_sync.proc_spawn` refuses a request
+    that lacks either.
     """
 
     argv: tuple[str, ...]
     env: Mapping[str, str]
+    cwd: Path | None = None
+    log_path: Path | None = None
 
 
 class SyncSpawn(Protocol):
-    """Starts the background marketplace sync; it returns at once and never waits for it."""
+    """Starts the background marketplace sync; it returns at once (the pid, when there is one) and
+    never waits for it."""
 
-    def __call__(self, request: SyncSpawnRequest) -> None: ...
+    def __call__(self, request: SyncSpawnRequest) -> int | None: ...
 
 
 @dataclass(frozen=True, slots=True)
