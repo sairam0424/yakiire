@@ -30,18 +30,21 @@ NO SECRET IS EVER READ OR PRINTED. The mcp block shows `token_env` (the NAME of 
 `token_file` (a PATH) exactly as the layer wrote them; no command opens that file or reads that
 variable.
 
-A URL VALUE IS SHOWN WITHOUT ITS CREDENTIALS. A marketplace `url` or an mcp `gateway_url` (and any
-other value holding `://`) may carry userinfo (`https://user:token@host/...`) or a token in a query
-string, so `_clean_url` runs in BOTH views (the merged one and `--layer`), before the text and the
-JSON are made from the one view: the userinfo is dropped (everything up to the LAST `@` of the
-authority, so a raw `@` in a password cannot leave a part behind), the value of a query or fragment
-parameter whose name looks like a secret (`token`, `key`, `sig`, `auth`, ...) is replaced by the
-marker of `core.redact` (PROPOSAL: the names are a closed list; `redact_text` alone misses
-`?key=...`), and `core.redact.redact_text` runs over the result for the shapes it knows. The scan is
-linear (`str.find` and one pass), never `runner.USERINFO_RE`, whose scheme prefix is quadratic on a
-long run of letters. KNOWN LIMIT: a free-text field (`description`) and a URL that holds a secret
-in its path are not scanned beyond `redact_text`, and only a `url` or `*_url` field is cleaned when
-it holds no `://`.
+A URL VALUE IS SHOWN BY ALLOWLIST (W9-G9). A marketplace `url`, an mcp `gateway_url` or any other
+value holding `://` (and any `url` or `*_url` field) goes through `_clean_url` in BOTH views (the
+merged one and `--layer`), before the text and the JSON are made from the one view. `_clean_url`
+prints ONLY `scheme://host[:port]` and the path, and only when `urllib.parse.urlsplit` accepts the
+value, the scheme is https, ssh or file, the host is a plain host name or an IPv6 literal, the
+authority holds no `@` anywhere and the path holds only plain characters. The userinfo, the query
+and the fragment are NEVER printed (a documented loss: `config show` is not the place to read
+them). Every other value, and every one that `urlsplit` refuses, is shown as the marker `<redacted:
+not a plain URL>`, so `git@host:path`, `http://...`, `https://h/;x=y` and a value that holds two
+URLs are hidden whole (PROPOSAL: a blocklist that had to guess every URL parser was reviewed twice
+and missed a shape each time). `core.redact.redact_text` still runs over what is printed, for a
+token-shaped path. The scan is linear (`urlsplit`, one `isascii` and one `isprintable` pass, two
+single-class regular expressions). KNOWN LIMIT: a free-text field (`description`) and a URL that
+holds a secret in its path are not scanned beyond `redact_text`, and a value without `://` is only
+cleaned in a `url` or `*_url` field.
 
 The locations of the file layers repeat the reference scheme of `layers` (`user:user.yaml`,
 `repo:.yakiire/yakiire.yaml`, `dir:...`, `local:...`); a test pins that the two agree.
@@ -50,10 +53,13 @@ The locations of the file layers repeat the reference scheme of `layers` (`user:
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Final, get_args
+from urllib.parse import urlsplit
 
 import typer
 
@@ -99,10 +105,11 @@ SET_BY_KEY: Final = "set_by"
 SCHEME_SEPARATOR: Final = "://"
 URL_FIELD: Final = "url"
 URL_FIELD_SUFFIX: Final = "_url"
-AUTHORITY_END: Final = frozenset("/?#")
-PARAM_SEPARATORS: Final = frozenset("&;?#")
-PARAM_QUERY_START: Final = frozenset("?#")
-SECRET_PARAM_WORDS: Final = ("token", "secret", "pass", "pwd", "key", "sig", "auth", "cred", "sess")
+NOT_PLAIN_URL: Final = "<redacted: not a plain URL>"
+URL_SCHEMES: Final = frozenset({"https", "ssh", "file"})
+FILE_SCHEME: Final = "file"
+CLI_CONFIG_HOST_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9.-]*")
+CLI_CONFIG_PATH_PATTERN: Final = re.compile(r"[A-Za-z0-9._~%+@:/-]*")
 
 ExplainOption = Annotated[bool, typer.Option("--explain", help=OPTION_HELP["--explain"])]
 LayerOption = Annotated[str | None, typer.Option("--layer", help=OPTION_HELP["--layer"])]
@@ -144,68 +151,55 @@ def _plain(value: object) -> object:
 # --- a URL value without its credentials -------------------------------------------------------
 
 
-def _authority_end(text: str, start: int) -> int:
-    """Where the authority that begins at `start` ends: a `/`, `?`, `#`, white space or the end."""
-    for index in range(start, len(text)):
-        char = text[index]
-        if char in AUTHORITY_END or char.isspace():
-            return index
-    return len(text)
+def _shown_host(host: str | None) -> str | None:
+    """The host as it is printed (an IPv6 literal in brackets), or None when it is neither a plain
+    host name nor a plain IPv6 literal."""
+    if host is None:
+        return None
+    if ":" not in host:
+        return host if CLI_CONFIG_HOST_PATTERN.fullmatch(host) else None
+    if "%" in host:
+        return None
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return None
+    return f"[{host}]"
 
 
-def _drop_userinfo(text: str) -> str:
-    """`text` without the userinfo of every `scheme://userinfo@host` in it (one linear pass)."""
-    parts: list[str] = []
-    position = 0
-    while (found := text.find(SCHEME_SEPARATOR, position)) >= 0:
-        start = found + len(SCHEME_SEPARATOR)
-        end = _authority_end(text, start)
-        at = text.rfind("@", start, end)
-        parts.append(text[position:start])
-        parts.append(text[(at + 1 if at >= 0 else start) : end])
-        position = end
-    parts.append(text[position:])
-    return "".join(parts)
+def _plain_url(text: str) -> str | None:
+    """`scheme://host[:port]` and the path of `text`, or None when `text` is not a plain URL.
 
-
-def _drop_bare_userinfo(text: str) -> str:
-    """`user:password@host/...` without the userinfo; `git@host:path` (no password) is kept."""
-    at = text.rfind("@", 0, _authority_end(text, 0))
-    return text[at + 1 :] if at > 0 and ":" in text[:at] else text
-
-
-def _mask_param(piece: str, marker: str) -> str:
-    name, equals, value = piece.partition("=")
-    if equals and value and any(word in name.lower() for word in SECRET_PARAM_WORDS):
-        return f"{name}={marker}"
-    return piece
-
-
-def _mask_params(text: str, marker: str) -> str:
-    """`text` with the value of each secret-looking `name=value` of its query or fragment masked."""
-    start = next((index for index, char in enumerate(text) if char in PARAM_QUERY_START), None)
-    if start is None:
-        return text
-    parts: list[str] = [text[:start]]
-    piece: list[str] = []
-    for char in text[start:]:
-        if char in PARAM_SEPARATORS:
-            parts.extend((_mask_param("".join(piece), marker), char))
-            piece = []
-        else:
-            piece.append(char)
-    parts.append(_mask_param("".join(piece), marker))
-    return "".join(parts)
+    The userinfo, the query and the fragment are never part of the answer: the authority must hold
+    no `@` at all and only `urlsplit` decides where the parts begin (a ValueError gives None).
+    """
+    if not (text.isascii() and text.isprintable()) or " " in text:
+        return None
+    try:
+        parts = urlsplit(text)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme
+    if scheme not in URL_SCHEMES or not text.lower().startswith(f"{scheme}{SCHEME_SEPARATOR}"):
+        return None
+    if "@" in parts.netloc or CLI_CONFIG_PATH_PATTERN.fullmatch(parts.path) is None:
+        return None
+    if not parts.netloc:
+        return f"{scheme}{SCHEME_SEPARATOR}{parts.path}" if scheme == FILE_SCHEME else None
+    shown_host = _shown_host(host)
+    if shown_host is None:
+        return None
+    port_text = "" if port is None else f":{port}"
+    return f"{scheme}{SCHEME_SEPARATOR}{shown_host}{port_text}{parts.path}"
 
 
 def _clean_url(text: str) -> str:
-    """`text`, a URL value, without its userinfo and without the secrets of its parameters."""
-    from yakiire.core.redact import REDACTED, redact_text
+    """`text`, a URL value, as the views show it: `_plain_url` or the marker, nothing else."""
+    from yakiire.core.redact import redact_text
 
-    without_userinfo = (
-        _drop_userinfo(text) if SCHEME_SEPARATOR in text else _drop_bare_userinfo(text)
-    )
-    return redact_text(_mask_params(without_userinfo, REDACTED))
+    plain = _plain_url(text)
+    return NOT_PLAIN_URL if plain is None else redact_text(plain)
 
 
 def _is_url_value(field: str, value: str) -> bool:

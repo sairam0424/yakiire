@@ -1,15 +1,16 @@
-"""`config show` never prints the credentials of a URL value (W9-G5).
+"""`config show` never prints the credentials of a URL value (W9-G5, redone by allowlist in W9-G9).
 
 A marketplace `url` or an mcp `gateway_url` may carry userinfo (`https://user:token@host/...`) or a
-token in a query string. The merged view, `--explain` and `--layer` (table and JSON alike) show the
-URL without the userinfo and with the value of a secret-looking parameter replaced by the marker of
-`core.redact`.
+token in a query string. The merged view, `--explain` and `--layer` (table and JSON alike) show a
+URL that holds userinfo as the marker `<redacted: not a plain URL>` and any other URL without its
+query and its fragment; the shapes of the allowlist itself are pinned by
+test_cli_config_url_allowlist.py. The raw values below still carry the credentials and the query
+tokens: what these tests pin is that none of them is printed by any view.
 
 Mutation check: `_config_view` building its blocks from the raw `dataclasses.asdict` turns the
 merged-view tests red; `_layer_view` printing the raw `_plain(value)` turns the `--layer` tests red;
-a `_clean_url` that keeps the userinfo turns every credential case red; one that skips the
-parameter mask or `redact_text` turns the query-string and token-shape cases red; a quadratic scan
-turns the long-value test red.
+a `_clean_url` that returns its argument turns every credential case red; a quadratic scan turns the
+long-value test red.
 """
 
 import json
@@ -50,9 +51,10 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 RAW_MARKETPLACE_URL: Final = "https://deploy-bot:hunter2-p4ssw0rd@example.com/acme.git"
 RAW_GATEWAY_URL: Final = "https://gwuser:gwpass-Z9y8@gw.example.com/mcp?token=qs-7d31e0c4a8&mode=ro"
 RAW_LOCAL_URL: Final = "https://local-bot:local-p4ss@mirror.example.com/acme.git?ref=main"
-SAFE_MARKETPLACE_URL: Final = "https://example.com/acme.git"
-SAFE_GATEWAY_URL: Final = f"https://gw.example.com/mcp?token={REDACTED}&mode=ro"
-SAFE_LOCAL_URL: Final = "https://mirror.example.com/acme.git?ref=main"
+NOT_PLAIN_URL: Final = "<redacted: not a plain URL>"
+SAFE_MARKETPLACE_URL: Final = NOT_PLAIN_URL  # the raw value carries userinfo
+SAFE_GATEWAY_URL: Final = NOT_PLAIN_URL  # userinfo and a query token
+SAFE_LOCAL_URL: Final = NOT_PLAIN_URL  # userinfo
 LEAKS: Final = (
     "deploy-bot",
     "hunter2-p4ssw0rd",
@@ -80,46 +82,30 @@ TIME_LIMIT_SECONDS: Final = 10
 
 # (raw value, what is shown, the secrets that must not appear)
 URL_CASES: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
-    ("https://u1:p4ss1@host.example/x.git", "https://host.example/x.git", ("u1:", "p4ss1")),
-    ("https://tok3n1abc@host.example/x.git", "https://host.example/x.git", ("tok3n1abc",)),
-    ("https://u2:pa@ss2@host.example/x", "https://host.example/x", ("u2:pa", "ss2")),
-    (
-        "https://u3:p4ss3@host.example:8443/x?a=1#frag",
-        "https://host.example:8443/x?a=1#frag",
-        ("p4ss3",),
-    ),
+    ("https://u1:p4ss1@host.example/x.git", NOT_PLAIN_URL, ("u1:", "p4ss1")),
+    ("https://tok3n1abc@host.example/x.git", NOT_PLAIN_URL, ("tok3n1abc",)),
+    ("https://u2:pa@ss2@host.example/x", NOT_PLAIN_URL, ("u2:pa", "ss2")),
+    ("https://u3:p4ss3@host.example:8443/x?a=1#frag", NOT_PLAIN_URL, ("p4ss3",)),
     (
         "https://host.example/x?access_token=abcd1234efgh&b=2",
-        f"https://host.example/x?access_token={REDACTED}&b=2",
-        ("abcd1234efgh",),
+        "https://host.example/x",
+        ("abcd1234efgh", "access_token"),
     ),
-    (
-        "https://host.example/x?b=2&api_key=abcd1234",
-        f"https://host.example/x?b=2&api_key={REDACTED}",
-        ("abcd1234",),
-    ),
-    (
-        "https://host.example/x?key=abcd1234",
-        f"https://host.example/x?key={REDACTED}",
-        ("abcd1234",),
-    ),
-    (
-        "https://host.example/x#access_token=abcd1234",
-        f"https://host.example/x#access_token={REDACTED}",
-        ("abcd1234",),
-    ),
+    ("https://host.example/x?b=2&api_key=abcd1234", "https://host.example/x", ("abcd1234",)),
+    ("https://host.example/x?key=abcd1234", "https://host.example/x", ("abcd1234",)),
+    ("https://host.example/x#access_token=abcd1234", "https://host.example/x", ("abcd1234",)),
     (f"https://host.example/{SHAPED_TOKEN}", f"https://host.example/{REDACTED}", (SHAPED_TOKEN,)),
-    ("https://host.example/x?ref=main&path=a@b", "https://host.example/x?ref=main&path=a@b", ()),
+    ("https://host.example/x?ref=main&path=a@b", "https://host.example/x", ("path=a@b",)),
     (
         "https://host.example/people/a@example.org/x",
         "https://host.example/people/a@example.org/x",
         (),
     ),
-    ("user:p4ss4@host.example/x.git", "host.example/x.git", ("user:", "p4ss4")),
-    ("git@github.com:acme/x.git", "git@github.com:acme/x.git", ()),
+    ("user:p4ss4@host.example/x.git", NOT_PLAIN_URL, ("user:", "p4ss4")),
+    ("git@github.com:acme/x.git", NOT_PLAIN_URL, ("git@",)),
     (
         "https://u5:p4ss5@h1.example/x,https://u6:p4ss6@h2.example/y",
-        "https://h1.example/x,https://h2.example/y",
+        NOT_PLAIN_URL,
         ("p4ss5", "p4ss6"),
     ),
 )
@@ -350,7 +336,7 @@ def test_every_view_shows_a_hostile_url_value_cleaned(
 
 def test_a_url_in_the_marketplace_ref_is_cleaned_too(world: TempWorld) -> None:
     raw = "https://u8:p4ss8@host.example/x.git?token=abcd1234"
-    safe = f"https://host.example/x.git?token={REDACTED}"
+    safe = NOT_PLAIN_URL
     doc = LayerDoc(kind="company", ref=COMPANY_REF, marketplace={"ref": raw})
     cfg = EffectiveConfig(
         group=None,
@@ -380,26 +366,28 @@ def test_a_url_in_the_marketplace_of_a_plugin_is_cleaned_in_both_views(world: Te
     table = _run(world, "show", bundle=bundle)
     for _code, out, _err in (merged, layer, table):
         assert "p4ss7" not in out
-    assert json.loads(merged[1])["plugins"][0]["marketplace"] == "https://host.example/x"
-    assert (
-        json.loads(layer[1])["layers"][0]["plugins"][0]["marketplace"] == "https://host.example/x"
-    )
-    assert any("marketplace=https://host.example/x" in line for line in table[1].splitlines())
+    assert json.loads(merged[1])["plugins"][0]["marketplace"] == NOT_PLAIN_URL
+    assert json.loads(layer[1])["layers"][0]["plugins"][0]["marketplace"] == NOT_PLAIN_URL
+    assert any(f"marketplace={NOT_PLAIN_URL}" in line for line in table[1].splitlines())
 
 
 def test_a_very_long_value_is_cleaned_in_linear_time(world: TempWorld) -> None:
     cases = (
-        ("a" * LONG_RUN + "://u:pw@h.example/x", "a" * LONG_RUN + "://h.example/x"),
-        ("http://" + "@" * LONG_RUN, "http://"),
-        ("x://" * LONG_RUN, "x://" * LONG_RUN),
-        ("a" * QUADRATIC_RUN + "!", "a" * QUADRATIC_RUN + "!"),
+        "a" * LONG_RUN + "://u:pw@h.example/x",
+        "http://" + "@" * LONG_RUN,
+        "x://" * LONG_RUN,
+        "a" * QUADRATIC_RUN + "!",
+        "https://" + "a" * QUADRATIC_RUN + "/x",
+        "https://h.example/" + "a" * QUADRATIC_RUN + "?token=abcd1234",
     )
-    for raw, safe in cases:
+    for raw in cases:
         started = time.perf_counter()
         code, out, err = _run(world, "show", "--json", bundle=_url_bundle(raw))
         elapsed = time.perf_counter() - started
         assert (code, err) == (0, "")
-        assert json.loads(out)["marketplace"]["url"] == safe
+        shown = json.loads(out)["marketplace"]["url"]
+        assert shown.startswith(("<redacted: not a plain URL>", "https://"))
+        assert "abcd1234" not in out
         assert elapsed < TIME_LIMIT_SECONDS
 
 
