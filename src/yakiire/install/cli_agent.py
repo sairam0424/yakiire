@@ -19,8 +19,9 @@ in this order:
 1. the agent is parsed and the option pairs that make no sense are refused (usage error, exit 2):
    `--ephemeral` is for claude only and is a `--no-exec` feature only (no option of this build
    skips the native installs of a real claude run, so it promises nothing more);
-2. the roots are resolved and a project scope without a project root is the same E_PATH_ESCAPE
-   error as every other command (`cli_args.require_project_root`);
+2. the roots are resolved. `agent run` has no `--scope`: it covers the whole effective
+   configuration of ONE agent, so there is no scope to check up front, and a configured row of a
+   project scope without a project root is judged by the planner, as it is for `install`;
 3. the exec preflight, only when the agent is to be started, BEFORE anything is read or written:
    for claude the argument rules of `core.proc_rules.claude_violation` (today they refuse every
    interactive claude start, so `agent run claude` without `--no-exec` ends here with
@@ -79,7 +80,6 @@ from yakiire.install.cli_args import (
     InstallJsonOption,
     QuietOption,
     parse_agent,
-    require_project_root,
     resolve_format,
 )
 from yakiire.install.cli_ask import gate_choice
@@ -388,7 +388,6 @@ def run_agent(deps: InstallCliDeps, flags: RunFlags) -> None:
     agent = parse_agent(flags.agent)
     _refuse_option_pairs(flags, agent)
     roots = deps.roots_for(flags.home, flags.cwd)
-    require_project_root("user", roots)
     environ = deps.environ()
     binary = None if flags.no_exec else _preflight(deps, roots, agent, environ, flags.args)
     if not flags.no_exec:

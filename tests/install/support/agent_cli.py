@@ -8,11 +8,12 @@ run with a `BaseException` sentinel, so the test run is never replaced. A suppor
 conftest.py is needed; every `CliRunner` call goes through `cli_env`.
 """
 
+import errno
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 from tests.install.support import cli_env
 from tests.install.support import cli_world as cw
@@ -55,6 +56,23 @@ VERSION_LINES: Final[Mapping[AgentId, str]] = MappingProxyType(
 )
 PROCESS_MARKER: Final = "YK_AGENT_INJECTED"
 MARKER_VALUE: Final = "environment-marker-9f3a"
+
+
+class MissingProgramExec:
+    """An exec function that fails the way a vanished binary does."""
+
+    def __call__(self, program: str, argv: list[str], env: dict[str, str]) -> NoReturn:
+        raise OSError(errno.ENOENT, "the secret os error text")
+
+
+EXEC_DOUBLES: Final = (cw.RecordingExec, MissingProgramExec)
+
+
+def refuse_real_exec(exec_fn: Any) -> None:
+    """A rig takes an exec DOUBLE only: a real exec function would replace the test run itself
+    (the session would end silently with exit 0 and no pass count)."""
+    if exec_fn is not None and not isinstance(exec_fn, EXEC_DOUBLES):
+        raise TypeError("the agent rig takes an exec double only, never a real exec function")
 
 
 class RaisingRunner:
@@ -134,6 +152,7 @@ def make_rig(
     adapters_for: Callable[[Chain], AdaptersFor] | None = None,
 ) -> AgentRig:
     """The real chain for `agents`, a stub binary for each agent in `found` (default: all)."""
+    refuse_real_exec(exec_fn)
     chain = cw.make_chain(world, audit, *agents)
     folder = world.root / "agent-bin"
     names = tuple(agents) if found is None else tuple(found)

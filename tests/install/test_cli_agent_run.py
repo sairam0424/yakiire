@@ -7,14 +7,18 @@ claude ephemeral environment is shown, not set; the exec call (detected path, in
 ARGS verbatim, NUL refused without a process); only the named agent is planned, gated and applied;
 a failed run never starts the agent; claude without `--no-exec` is refused before any change; the
 sync policy; the static shape of `cli_agent.py`.
+
+No test of this module can replace the test run: an autouse fixture turns every `os.exec*` call and
+the default of `core.proc.exec_replace` into the sentinel, and `make_rig` refuses an exec function
+that is not a double (the rig, its refusal and the wiring are pinned below).
 """
 
 import ast
-import errno
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn
 
 import pytest
 
@@ -25,6 +29,7 @@ from tests.install.support.agent_cli import (
     MARKER_VALUE,
     PROCESS_MARKER,
     AgentRig,
+    MissingProgramExec,
     make_rig,
     run_agent_app,
 )
@@ -32,10 +37,12 @@ from tests.install.support.audit import WriteAudit
 from tests.install.support.cli_install_rig import failing_adapters, live
 from tests.install.support.cli_world import ExecSentinel
 from tests.install.support.env import TempWorld
-from tests.install.support.items_cli import tree_digest
-from yakiire.install import auto_sync, cli_agent
+from tests.install.support.items_cli import tree_digest, without_project
+from yakiire.core import proc
+from yakiire.install import auto_sync, cli_agent, run_items
 from yakiire.install.gate import GateOutcome
-from yakiire.install.seam import AGENT_IDS, AgentId
+from yakiire.install.reconcile import plan_reconcile
+from yakiire.install.seam import AGENT_IDS, AgentId, PlanOptions
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
 world = fixtures.world
@@ -45,13 +52,33 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 PLUGIN_DIRS: Final = "CLAUDE_CODE_PLUGIN_DIRS"
 SYNC_INSTALL: Final = "CLAUDE_CODE_SYNC_PLUGIN_INSTALL"
 PROCESS_ONLY: Final = "YK_AGENT_PROCESS_ONLY"
+REAL_EXEC_NAMES: Final = (
+    "execv",
+    "execve",
+    "execvp",
+    "execvpe",
+    "execl",
+    "execle",
+    "execlp",
+    "execlpe",
+)
+NO_SUCH_PROGRAM: Final = "yk-no-such-program-9f3a"
 
 
-class MissingProgramExec:
-    """An exec function that fails the way a vanished binary does."""
+def _refuse_real_exec(*args: Any, **kwargs: Any) -> NoReturn:
+    raise ExecSentinel("a real exec function was reached")
 
-    def __call__(self, program: str, argv: list[str], env: dict[str, str]) -> NoReturn:
-        raise OSError(errno.ENOENT, "the secret os error text")
+
+@pytest.fixture(autouse=True)
+def no_real_exec(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every real exec path of this process stops with the sentinel instead of replacing the run:
+    the `os.exec*` functions and the default exec function of `core.proc.exec_replace`."""
+    for name in REAL_EXEC_NAMES:
+        monkeypatch.setattr(os, name, _refuse_real_exec)
+    defaults = proc.exec_replace.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "execvpe", _refuse_real_exec)
+    yield
 
 
 def env_additions(stdout: str) -> dict[str, str]:
@@ -68,6 +95,29 @@ def start(rig: AgentRig, *argv: str) -> None:
     """Run `agent run ...` and expect the exec double to stop the run."""
     with pytest.raises(ExecSentinel):
         run_agent_app(rig.deps, "run", *argv)
+
+
+# --- the rig can not replace the test run ------------------------------------------------------
+
+
+def test_the_rig_wires_the_recording_double_as_the_exec_function(
+    world: TempWorld, write_audit: WriteAudit
+) -> None:
+    rig = make_rig(world, write_audit, ("codex",))
+    assert rig.deps.exec_fn is rig.exec_double
+
+
+def test_a_rig_refuses_a_real_exec_function(world: TempWorld, write_audit: WriteAudit) -> None:
+    with pytest.raises(TypeError):
+        make_rig(world, write_audit, ("codex",), exec_fn=os.execvpe)
+
+
+def test_a_real_exec_call_stops_with_the_sentinel_and_the_default_is_guarded() -> None:
+    with pytest.raises(ExecSentinel):
+        os.execvpe(NO_SUCH_PROGRAM, [NO_SUCH_PROGRAM], {})
+    defaults = proc.exec_replace.__kwdefaults__
+    assert defaults is not None
+    assert defaults["execvpe"] is _refuse_real_exec
 
 
 # --- --no-exec ---------------------------------------------------------------------------------
@@ -259,20 +309,65 @@ def test_a_gate_denial_blocks_the_exec_with_exit_3(
     assert live(rig.chain) == []
 
 
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("E_PATH_ESCAPE", 1), ("E_SECURITY_GATE", 3)],
+    ids=["path-escape-exits-1", "security-gate-exits-3"],
+)
 def test_a_failed_op_blocks_the_exec_and_exits_with_the_report_status(
-    world: TempWorld, write_audit: WriteAudit
+    world: TempWorld, write_audit: WriteAudit, code: str, status: int
 ) -> None:
     rig = make_rig(
         world,
         write_audit,
         ("codex",),
         plugins=("tracing",),
-        adapters_for=lambda chain: failing_adapters(chain, "codex", "E_PATH_ESCAPE"),
+        adapters_for=lambda chain: failing_adapters(chain, "codex", code),
     )
     result = run_agent_app(rig.deps, "run", "codex")
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == status, result.output
     assert rig.exec_double.calls == []
-    assert "E_PATH_ESCAPE" in result.stderr
+    assert code in result.stderr
+
+
+@pytest.mark.parametrize("flags", [("--no-exec",), ()], ids=["preview", "run"])
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "not-strict"])
+def test_strict_reaches_the_planner_and_only_with_the_flag(
+    world: TempWorld,
+    write_audit: WriteAudit,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+    strict: bool,
+) -> None:
+    """Today `run_items` gives the planner no skill traits, so the library has no unenforced control
+    to refuse yet (E_UNENFORCED_CONTROL cannot be provoked through a run); the flag is pinned where
+    it is observable, in the `PlanOptions` the planner receives."""
+    seen: list[PlanOptions] = []
+    real = plan_reconcile
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(args[4])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(run_items, "plan_reconcile", spy)
+    rig = make_rig(world, write_audit, ("codex",), plugins=("tracing",))
+    argv = (*flags, "--strict") if strict else flags
+    if flags:
+        assert run_agent_app(rig.deps, "run", "codex", *argv).exit_code == 0
+    else:
+        start(rig, "codex", *argv)
+    assert [options.strict for options in seen] == [strict]
+    assert [options.dry_run for options in seen] == [bool(flags)]
+
+
+def test_a_run_over_roots_without_a_project_root_is_not_refused_up_front(
+    world: TempWorld, write_audit: WriteAudit
+) -> None:
+    """`agent run` has no `--scope`: the user-scope configuration runs with no project root."""
+    rig = make_rig(world, write_audit, ("codex",), plugins=("tracing",))
+    with pytest.raises(ExecSentinel):
+        run_agent_app(without_project(rig.chain, rig.deps), "run", "codex")
+    assert len(rig.exec_double.calls) == 1
 
 
 # --- claude ------------------------------------------------------------------------------------
