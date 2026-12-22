@@ -30,6 +30,19 @@ NO SECRET IS EVER READ OR PRINTED. The mcp block shows `token_env` (the NAME of 
 `token_file` (a PATH) exactly as the layer wrote them; no command opens that file or reads that
 variable.
 
+A URL VALUE IS SHOWN WITHOUT ITS CREDENTIALS. A marketplace `url` or an mcp `gateway_url` (and any
+other value holding `://`) may carry userinfo (`https://user:token@host/...`) or a token in a query
+string, so `_clean_url` runs in BOTH views (the merged one and `--layer`), before the text and the
+JSON are made from the one view: the userinfo is dropped (everything up to the LAST `@` of the
+authority, so a raw `@` in a password cannot leave a part behind), the value of a query or fragment
+parameter whose name looks like a secret (`token`, `key`, `sig`, `auth`, ...) is replaced by the
+marker of `core.redact` (PROPOSAL: the names are a closed list; `redact_text` alone misses
+`?key=...`), and `core.redact.redact_text` runs over the result for the shapes it knows. The scan is
+linear (`str.find` and one pass), never `runner.USERINFO_RE`, whose scheme prefix is quadratic on a
+long run of letters. KNOWN LIMIT: a free-text field (`description`) and a URL that holds a secret
+in its path are not scanned beyond `redact_text`, and only a `url` or `*_url` field is cleaned when
+it holds no `://`.
+
 The locations of the file layers repeat the reference scheme of `layers` (`user:user.yaml`,
 `repo:.yakiire/yakiire.yaml`, `dir:...`, `local:...`); a test pins that the two agree.
 """
@@ -83,6 +96,13 @@ DEFAULTS_REF: Final = "company:defaults.yaml"
 COMPANY_REF: Final = "company:config/company.yaml"
 REPO_REF: Final = "repo:.yakiire/yakiire.yaml"
 SET_BY_KEY: Final = "set_by"
+SCHEME_SEPARATOR: Final = "://"
+URL_FIELD: Final = "url"
+URL_FIELD_SUFFIX: Final = "_url"
+AUTHORITY_END: Final = frozenset("/?#")
+PARAM_SEPARATORS: Final = frozenset("&;?#")
+PARAM_QUERY_START: Final = frozenset("?#")
+SECRET_PARAM_WORDS: Final = ("token", "secret", "pass", "pwd", "key", "sig", "auth", "cred", "sess")
 
 ExplainOption = Annotated[bool, typer.Option("--explain", help=OPTION_HELP["--explain"])]
 LayerOption = Annotated[str | None, typer.Option("--layer", help=OPTION_HELP["--layer"])]
@@ -121,11 +141,93 @@ def _plain(value: object) -> object:
     return value if value is None or isinstance(value, str | int | float | bool) else str(value)
 
 
+# --- a URL value without its credentials -------------------------------------------------------
+
+
+def _authority_end(text: str, start: int) -> int:
+    """Where the authority that begins at `start` ends: a `/`, `?`, `#`, white space or the end."""
+    for index in range(start, len(text)):
+        char = text[index]
+        if char in AUTHORITY_END or char.isspace():
+            return index
+    return len(text)
+
+
+def _drop_userinfo(text: str) -> str:
+    """`text` without the userinfo of every `scheme://userinfo@host` in it (one linear pass)."""
+    parts: list[str] = []
+    position = 0
+    while (found := text.find(SCHEME_SEPARATOR, position)) >= 0:
+        start = found + len(SCHEME_SEPARATOR)
+        end = _authority_end(text, start)
+        at = text.rfind("@", start, end)
+        parts.append(text[position:start])
+        parts.append(text[(at + 1 if at >= 0 else start) : end])
+        position = end
+    parts.append(text[position:])
+    return "".join(parts)
+
+
+def _drop_bare_userinfo(text: str) -> str:
+    """`user:password@host/...` without the userinfo; `git@host:path` (no password) is kept."""
+    at = text.rfind("@", 0, _authority_end(text, 0))
+    return text[at + 1 :] if at > 0 and ":" in text[:at] else text
+
+
+def _mask_param(piece: str, marker: str) -> str:
+    name, equals, value = piece.partition("=")
+    if equals and value and any(word in name.lower() for word in SECRET_PARAM_WORDS):
+        return f"{name}={marker}"
+    return piece
+
+
+def _mask_params(text: str, marker: str) -> str:
+    """`text` with the value of each secret-looking `name=value` of its query or fragment masked."""
+    start = next((index for index, char in enumerate(text) if char in PARAM_QUERY_START), None)
+    if start is None:
+        return text
+    parts: list[str] = [text[:start]]
+    piece: list[str] = []
+    for char in text[start:]:
+        if char in PARAM_SEPARATORS:
+            parts.extend((_mask_param("".join(piece), marker), char))
+            piece = []
+        else:
+            piece.append(char)
+    parts.append(_mask_param("".join(piece), marker))
+    return "".join(parts)
+
+
+def _clean_url(text: str) -> str:
+    """`text`, a URL value, without its userinfo and without the secrets of its parameters."""
+    from yakiire.core.redact import REDACTED, redact_text
+
+    without_userinfo = (
+        _drop_userinfo(text) if SCHEME_SEPARATOR in text else _drop_bare_userinfo(text)
+    )
+    return redact_text(_mask_params(without_userinfo, REDACTED))
+
+
+def _is_url_value(field: str, value: str) -> bool:
+    return SCHEME_SEPARATOR in value or field == URL_FIELD or field.endswith(URL_FIELD_SUFFIX)
+
+
+def _shown(field: str, value: object) -> object:
+    """`value` as the views show it: a URL value cleaned, anything else as it is."""
+    if isinstance(value, str) and _is_url_value(field, value):
+        return _clean_url(value)
+    return value
+
+
+def _block_view(block: Mapping[str, object]) -> dict[str, object]:
+    return {field: _shown(field, value) for field, value in block.items()}
+
+
 def _item_view(item: ItemRequest, explain: bool) -> dict[str, object]:
     view: dict[str, object] = {
-        "name": item.name,
-        "marketplace": item.marketplace,
-        "version": item.version,
+        "name": _shown("name", item.name),
+        "marketplace": _shown("marketplace", item.marketplace),
+        "version": _shown("version", item.version),
         "agents": None if item.agents is None else list(item.agents),
     }
     return {**view, "declared_by": list(item.declared_by)} if explain else view
@@ -141,7 +243,7 @@ def _set_by(docs: Sequence[LayerDoc], block: str) -> dict[str, str]:
 
 def _config_view(bundle: ConfigBundle, explain: bool) -> dict[str, object]:
     cfg = bundle.cfg
-    blocks = {name: dataclasses.asdict(getattr(cfg, name)) for name in BLOCKS}
+    blocks = {name: _block_view(dataclasses.asdict(getattr(cfg, name))) for name in BLOCKS}
     view: dict[str, object] = {
         "group": cfg.group,
         "personas": list(cfg.personas),
@@ -171,7 +273,9 @@ def _layer_view(doc: LayerDoc) -> dict[str, object]:
         "plugins": [_item_view(item, False) for item in doc.plugins],
         "skills": [_item_view(item, False) for item in doc.skills],
         **{
-            name: {str(key): _plain(value) for key, value in getattr(doc, name).items()}
+            name: _block_view(
+                {str(key): _plain(value) for key, value in getattr(doc, name).items()}
+            )
             for name in BLOCKS
         },
     }
