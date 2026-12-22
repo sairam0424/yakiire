@@ -4,8 +4,9 @@ The world is the real chain of the apply tests behind injected CLI dependencies,
 `yakiire install`. Every CliRunner call runs in a plain terminal (`cli_env`, through
 `items_cli.run_kind`). The sections: add touches only the named item; neither add command starts a
 sync (and the same world does start one for `install`); remove takes only the named item and
-`--purge` says the lock entry stays; list and info read attributes and write nothing; hostile
-catalog text is shown escaped; the static shape of `cli_items.py`.
+`--purge` says the lock entry stays; list and info read attributes, write nothing and show only
+the rows under the roots of the run; hostile catalog text is shown escaped; the static shape of
+`cli_items.py`.
 """
 
 import ast
@@ -24,10 +25,12 @@ from tests.install.support.env import TempWorld
 from tests.install.support.flow_world import Chain
 from tests.install.support.items_cli import (
     HOSTILE_OWNER,
+    HOSTILE_TIER,
     run_install_ref,
     run_kind,
     sync_deps,
     tree_digest,
+    with_foreign_root_rows,
     with_hostile_catalog,
     without_project,
 )
@@ -282,6 +285,60 @@ def test_hostile_catalog_text_is_shown_escaped_on_one_line_each(
     assert r"\x1b" in shown
     assert not any(line.startswith("error:") for line in shown.splitlines())
     assert HOSTILE_OWNER not in shown
+
+
+@pytest.mark.parametrize("kind", ["plugin", "skill"])
+def test_list_and_info_hide_the_rows_of_another_project_root(
+    world: TempWorld, write_audit: WriteAudit, kind: str
+) -> None:
+    chain = new_chain(world, write_audit, "codex")
+    deps = deps_for(chain)
+    name = dict(ITEMS)[kind][0]
+    assert run_kind(kind, deps, "add", name, *AGENT).exit_code == 0
+    fed: list[int] = []
+    mixed_deps = with_foreign_root_rows(deps, fed)
+    for argv in (("list",), ("list", "--json"), ("info", name), ("info", name, "--json")):
+        plain = run_kind(kind, deps, *argv)
+        mixed = run_kind(kind, mixed_deps, *argv)
+        assert plain.exit_code == mixed.exit_code == 0, mixed.output
+        assert mixed.stdout == plain.stdout, argv
+        assert "(project)" not in mixed.stdout
+    assert fed and all(count > 0 for count in fed)
+
+
+@pytest.mark.parametrize("kind", ["plugin", "skill"])
+def test_list_shows_the_project_rows_of_the_run_once_beside_a_foreign_project(
+    world: TempWorld, write_audit: WriteAudit, kind: str
+) -> None:
+    chain = new_chain(world, write_audit, "codex")
+    deps = deps_for(chain)
+    name = dict(ITEMS)[kind][0]
+    assert run_kind(kind, deps, "add", name, *AGENT, "--scope", "project").exit_code == 0
+    mixed = run_kind(kind, with_foreign_root_rows(deps, []), "list")
+    own = [line for line in mixed.stdout.splitlines() if name in line]
+    assert len(own) == 1 and "(project)" in own[0], mixed.stdout
+    assert mixed.stdout == run_kind(kind, deps, "list").stdout
+
+
+def test_info_text_keeps_a_blank_between_every_label_and_its_value(
+    world: TempWorld, write_audit: WriteAudit
+) -> None:
+    chain = new_chain(world, write_audit, "codex")
+    shown = run_kind("plugin", deps_for(chain), "info", PLUGINS[0]).stdout
+    line = next(line for line in shown.splitlines() if line.startswith("depends_on"))
+    assert line.split(None, 1)[0] == "depends_on", line
+
+
+def test_a_hostile_tier_in_the_available_list_is_shown_escaped(
+    world: TempWorld, write_audit: WriteAudit
+) -> None:
+    chain = new_chain(world, write_audit, "codex")
+    deps = with_hostile_catalog(chain, deps_for(chain), "data-analyst", "analyze")
+    shown = run_kind("plugin", deps, "list", "--available").stdout
+    assert "\x1b" not in shown and "\x07" not in shown
+    assert shown.isascii()
+    assert r"\x1b" in shown and r"\x07" in shown
+    assert HOSTILE_TIER not in shown
 
 
 # --- help, usage and the inert build -----------------------------------------------------------

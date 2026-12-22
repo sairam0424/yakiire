@@ -22,11 +22,12 @@ from yakiire.install.cli_install import build_install_app
 from yakiire.install.cli_items import build_plugin_app, build_skill_app
 from yakiire.install.layer_schema import LayerDoc
 from yakiire.install.roots import Roots
+from yakiire.install.seam import InstalledState
 
 ESCAPE: Final = "\x1b[31m"
 HOSTILE_AREA: Final = f"{ESCAPE}red\nerror: E_FAKE: forged line"
 HOSTILE_OWNER: Final = "evil\x1b]0;title\x07owner"
-HOSTILE_TIER: Final = "\x1b[2Jtier"
+HOSTILE_TIER: Final = "x\x1b]0;t\x07y"
 HOSTILE_PATH: Final = f"skills/{ESCAPE}red"
 
 
@@ -69,6 +70,33 @@ def without_project(chain: flow.Chain, deps: InstallCliDeps) -> InstallCliDeps:
     """The dependencies over roots that have no project root."""
     bare = replace(chain.apply_world.roots, project=None)
     return replace(deps, roots_for=lambda home, cwd: bare)
+
+
+FOREIGN_ROOT: Final = Path("/elsewhere/otherproj")
+
+
+def with_foreign_root_rows(deps: InstallCliDeps, fed: list[int]) -> InstallCliDeps:
+    """The dependencies whose install state also holds, for every live row, a project-scope copy
+    under another project root (the state of a machine with a second project). `fed` gets the
+    number of copies of each read, so a test can tell that the copies were really served."""
+    inner = deps.engine_for
+
+    def engine_for(roots: Roots, choice: GateChoice) -> EngineParts:
+        parts = inner(roots, choice)
+        real = parts.install_deps.state_for
+
+        def state_for() -> InstalledState:
+            rows = real().rows
+            copies = tuple(
+                replace(row, id=f"{row.id}-foreign", scope="project", scope_root=FOREIGN_ROOT)
+                for row in rows
+            )
+            fed.append(len(copies))
+            return InstalledState((*rows, *copies))
+
+        return replace(parts, install_deps=replace(parts.install_deps, state_for=state_for))
+
+    return replace(deps, engine_for=engine_for)
 
 
 def tree_digest(root: Path) -> Mapping[str, str]:

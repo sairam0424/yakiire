@@ -91,7 +91,7 @@ OPTION_HELP: Final[Mapping[str, str]] = MappingProxyType(
         "--frozen": "Install exactly what the lock file records, and fail if that differs.",
         "--dry-run": "Show what would run or change; write nothing.",
         "--no-sync": "Do not start the background marketplace sync.",
-        "--purge": "Also drop the lock entry of the item; refused in this build.",
+        "--purge": "Also drop the lock entry; this build removes the item only and says so.",
         "--available": "List what the catalog offers instead of what is installed.",
         "--explain": "Show which layer set each value.",
         "--layer": "Show only the layer with this name.",

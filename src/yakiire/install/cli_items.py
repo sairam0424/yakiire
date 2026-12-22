@@ -24,8 +24,9 @@ the lock-file writer is outside the apply lane), so `--purge` removes the item a
 prints one fixed notice on stderr that the lock entry is not touched. It is not refused, so a
 script that passes it still works.
 
-LIST shows the installed rows (the state of the install table, rows that are not removed), or with
-`--available` the capped catalog. A plugin appears once per agent and scope, whether it was
+LIST shows the installed rows (those under the home and the project root of this run, as the
+planner and `remove` read them: a row of another project is never shown; removed rows are not),
+or with `--available` the capped catalog. A plugin appears once per agent and scope, whether it was
 installed as one registration or as the skill folders of the agents without plugins; a skill
 appears once per row with the plugin it came from. INFO shows what the catalog says about the item
 and the installed rows of it. Both read ATTRIBUTES of the capped catalog and call none of
@@ -99,7 +100,8 @@ PURGE_NOTICE: Final = (
 )
 NOTHING_INSTALLED: Final = "nothing is installed"
 NOTHING_AVAILABLE: Final = "the catalog offers nothing"
-TEXT_COLUMN: Final = 10
+# The widest label (`depends_on`) has ten characters: one more column keeps a blank before a value.
+TEXT_COLUMN: Final = 11
 
 PluginNameArgument = Annotated[
     str, typer.Argument(metavar="PLUGIN", help=ARGUMENT_HELP["PLUGIN"], show_default=False)
@@ -243,6 +245,13 @@ def _add(deps: InstallCliDeps, kind: ItemKind, flags: _AddFlags) -> None:
 # --- remove ------------------------------------------------------------------------------------
 
 
+def _in_roots(state: InstalledState, roots: Roots) -> InstalledState:
+    """The rows under the roots of this run (home, and the project when there is one): the rows the
+    planner and `plan_remove` read. A row of another project is never shown or removed here."""
+    scopes = {roots.home} if roots.project is None else {roots.home, roots.project}
+    return InstalledState(tuple(row for row in state.rows if row.scope_root in scopes))
+
+
 def _scoped(state: InstalledState, scope: Scope, agents: tuple[AgentId, ...]) -> InstalledState:
     """The rows of `scope` (and of `agents`, when given): all that a removal may see."""
     rows = tuple(
@@ -264,7 +273,7 @@ def _remove(deps: InstallCliDeps, kind: ItemKind, flags: _RemoveFlags) -> None:
     report = remove_items(
         [ItemRequest(kind, name)],
         cfg=built.base_cfg,
-        state=_scoped(built.state_for(), scope, agents),
+        state=_scoped(_in_roots(built.state_for(), roots), scope, agents),
         adapters_for=built.adapters_for,
         db=built.db,
         ctx=built.ctx_for({}),
@@ -288,7 +297,7 @@ def _catalog(deps: InstallCliDeps, roots: Roots) -> Catalog:
 
 def _state(deps: InstallCliDeps, roots: Roots) -> InstalledState:
     parts = engine_of(deps, roots, gate_choice(yes=False, no_scan=False, prompt=deps.prompt))
-    return parts.install_deps.state_for()
+    return _in_roots(parts.install_deps.state_for(), roots)
 
 
 def _row_view(row: InstalledRow, name: str) -> dict[str, str | None]:
@@ -309,7 +318,14 @@ def _installed(kind: ItemKind, state: InstalledState) -> list[dict[str, str | No
     views: list[dict[str, str | None]] = []
     for row in sorted(state.rows, key=lambda r: (r.plugin or "", r.skill or "", r.agent, r.scope)):
         name = row.plugin if kind == "plugin" else row.skill
-        ident = (name or "", row.plugin or "", row.agent, row.scope, row.marketplace)
+        ident = (
+            name or "",
+            row.plugin or "",
+            row.agent,
+            row.scope,
+            str(row.scope_root),
+            row.marketplace,
+        )
         if row.status == "removed" or name is None or ident in seen:
             continue
         seen.add(ident)
