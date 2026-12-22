@@ -320,3 +320,98 @@ def test_the_callers_decide_on_a_forbidden_sanction_and_on_no_other(module: str)
         if isinstance(node, ast.Match) and _names_sanction(node.subject)
     ]
     assert matches == []
+
+
+FEED_LIMIT_TITLE: Final = "A revocation feed is not signed"
+LEDGER_LIMIT_TITLE: Final = "The ledger has no key"
+GIT_LIMIT_TITLE: Final = "Git reads the configuration of the folder it runs in"
+SCALE_LIMIT_TITLE: Final = "A long ledger is slow to check"
+PROC_MODULE: Final = "core/proc.py"
+SLOW_TEST: Final = SRC_ROOT.parents[1] / "tests" / "supplychain" / "test_w5_ledger_scale_slow.py"
+# The git keys the bullet on the folder's own configuration names: the first three are switched
+# off by the process helper, the rest are the ones its docstring says can still name a program.
+GIT_KEYS_SWITCHED_OFF: Final = ("core.fsmonitor", "core.hooksPath", "protocol.ext.allow")
+GIT_KEYS_STILL_OPEN: Final = (
+    "core.sshCommand",
+    "core.pager",
+    "diff.external",
+    "credential.helper",
+)
+MEASURED_SENTENCE: Final = re.compile(
+    r"chain of ([\d,]+) events was measured at under ([\d.]+) seconds to append to, "
+    r"under ([\d.]+) seconds to answer an approval query and under ([\d.]+) seconds to verify"
+)
+LIMITS_SENTENCE: Final = re.compile(r"fails above (\d+), (\d+) and (\d+) seconds")
+
+
+def _limit_bullet(title: str) -> str:
+    """The text of the one bullet of the known limits that opens with `**<title>.**`."""
+    opening = f"- **{title}.**"
+    found = [
+        squash(line)
+        for line in section(read_doc(SECURITY), LIMITS_SECTION).splitlines()
+        if line.startswith(opening)
+    ]
+    assert len(found) == 1, f"{title}: {len(found)} bullets"
+    return found[0]
+
+
+def _slow_test_constant(name: str) -> float:
+    """A constant of the slow ledger test, read as text so that no slow module is imported."""
+    found = re.findall(rf"^{name}: Final = ([0-9_.]+)$", SLOW_TEST.read_text("utf-8"), re.MULTILINE)
+    assert len(found) == 1, name
+    return float(found[0].replace("_", ""))
+
+
+def test_security_names_the_ledger_limit_with_things_the_help_knows() -> None:
+    """The two reasons and the option the bullet names exist in the code and in the command."""
+    bullet = _limit_bullet(LEDGER_LIMIT_TITLE)
+    for reason, home in (
+        ("ledger_tampered", "supplychain/gate.py"),
+        ("mirror_truncated", "supplychain/ledger.py"),
+    ):
+        assert f"`{reason}`" in bullet, reason
+        assert home in _files_containing(reason), reason
+    verify = _group_at("lock", "ledger").commands["verify"]
+    assert "--anchor" in {flag for param in verify.params for flag in param.opts}
+    assert "`lock ledger verify`" in bullet
+    assert "`--anchor`" in bullet
+
+
+def test_the_feed_limit_names_the_command_and_the_option_that_exist() -> None:
+    """`lock revoke` takes `--import`, and the bullet says who wrote the feed is not checked."""
+    bullet = _limit_bullet(FEED_LIMIT_TITLE)
+    revoke = _group_at("lock").commands["revoke"]
+    assert "--import" in {flag for param in revoke.params for flag in param.opts}
+    assert "`lock revoke`" in bullet
+    assert "`--import`" in bullet
+    assert "not who wrote it" in bullet
+
+
+def test_the_git_limit_names_only_keys_the_process_helper_knows() -> None:
+    """Each key the bullet names is switched off, or listed as still open, by core/proc.py."""
+    bullet = _limit_bullet(GIT_LIMIT_TITLE)
+    helper = _sources()[PROC_MODULE]
+    for key in (*GIT_KEYS_SWITCHED_OFF, *GIT_KEYS_STILL_OPEN):
+        assert key in helper, key
+    for key in ("core.fsmonitor", "core.hooksPath", *GIT_KEYS_STILL_OPEN):
+        assert key in bullet, key
+
+
+def test_the_ledger_scale_numbers_are_the_limits_of_the_slow_test() -> None:
+    """The event count and the three limits of the sentence are the constants of the slow test."""
+    bullet = _limit_bullet(SCALE_LIMIT_TITLE)
+    measured = MEASURED_SENTENCE.search(bullet)
+    limits = LIMITS_SENTENCE.search(bullet)
+    assert measured is not None, bullet
+    assert limits is not None, bullet
+    count, *seen = measured.groups()
+    assert int(count.replace(",", "")) == _slow_test_constant("EVENT_COUNT")
+    stated = [float(each) for each in limits.groups()]
+    assert stated == [
+        _slow_test_constant("APPEND_LIMIT_SECONDS"),
+        _slow_test_constant("APPROVALS_LIMIT_SECONDS"),
+        _slow_test_constant("VERIFY_LIMIT_SECONDS"),
+    ]
+    # A measurement above its own limit would make the sentence contradict itself.
+    assert all(float(each) < limit for each, limit in zip(seen, stated, strict=True))

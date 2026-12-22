@@ -31,6 +31,11 @@ from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
 from yakiire.security.rules.logical import JOIN_CAP
 
+R_SLOW_TEST: Final = (
+    "the limit or the measurement of tests/supplychain/test_w5_ledger_scale_slow.py: "
+    "the limits are tied to its constants by test_s12p2_registration"
+)
+
 SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
     prose("Ugge (GitHub: sairam[0424]) at uggesairam0000@gmail.com", R_NAME),
@@ -411,4 +416,12 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 108
     prose("approval needs [both] standard input", R_ORDINARY),
     prose("script) passes [both] checks. That", R_ORDINARY),
+    # line 114
+    prose("chain of [10,000] events was", R_SLOW_TEST),
+    prose("at under [0.1] seconds to", R_SLOW_TEST),
+    prose("to, under [0.2] seconds to", R_SLOW_TEST),
+    prose("and under [0.2] seconds to", R_SLOW_TEST),
+    prose("fails above [2], 5 and", R_SLOW_TEST),
+    prose("above 2, [5] and 5", R_SLOW_TEST),
+    prose("5 and [5] seconds.", R_SLOW_TEST),
 )
