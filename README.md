@@ -245,6 +245,26 @@ What `doctor` does not do: it does not judge what `config.yaml` says beyond its 
 
 The settings file is `config.yaml` directly inside the state folder, and nowhere else: not in the working folder, not in a skill or plugin folder you scan, not in a `.yakiire` folder of a project. It is read as hostile text: YAML 1.2, at most 256 KiB, UTF-8 without a NUL byte, never a link, a pipe or a folder, and no alias, merge key or custom tag. A switch must be a YAML 1.2 boolean: `true` or `false`, and also `True`, `TRUE`, `False` and `FALSE`, which YAML 1.2 reads the same way. Any other spelling is refused and not guessed at: `yes`, `on`, `"false"` and `tRUE` are errors. An unknown key is refused, in `scanner` and `discover` as well as at the top. The top-level keys are `discover`, `papercuts`, `signals`, `scanner` and `ablate` (`trace` and `route` are refused for now). Only `yakiire doctor` reads the file today, and for it a refused file is a `fail` that names the file and the place of the problem (a key and the kind of value expected there, or a line and a column) and never shows a value.
 
+### Lock the skills you reviewed
+
+`yakiire lock` keeps `skills.lock`, the record of the skills you reviewed and approved, and checks what is installed against it. Every approval and change is also written to an append-only ledger in the state folder. A lock entry records a review; it does not show that a skill is harmless, because the scan behind it is static. An approval needs your own terminal and a challenge typed back: that prevents accidents and is not a security boundary ([SECURITY.md](SECURITY.md) says what it does not stop). The help of `yakiire lock` lists the rules in full.
+
+| command | what it does |
+|---|---|
+| `lock status` | Show what skills.lock holds and whether anything in it is revoked. |
+| `lock ledger show` | Check the ledger chain, then list the newest events. |
+| `lock ledger verify` | Recompute the ledger chain and compare it with its copy. |
+| `lock policy show` | Show the policy in force: the user policy tightened by the project's. |
+| `lock policy check FILE` | Check that one policy file is valid. |
+| `lock check PATH` | Ask the install gate what it would do with a skill folder. |
+| `lock approve KEY` | Approve one lock entry by its exact folder hash, at your terminal. |
+| `lock remove KEY` | Remove one entry from skills.lock. |
+| `lock add PATH` | Scan a skill folder and lock it, when the install gate allows it. |
+| `lock verify` | Check that what is on disk still matches what skills.lock approved. |
+| `lock diff KEY` | List the files that differ between a locked entry and a folder or a hash. |
+| `lock revoke` | Revoke a hash, name, publisher or signer, or import a revocation feed. |
+| `scan baseline add` | Turn a scan report into a baseline file and approve it, at your terminal. |
+
 ## Related: Claude Code's own `/skill-doctor`
 
 Claude Code has a built-in `/skill-doctor` (its documentation says version 2.1.252 or later; the release notes announce it in 2.1.261). The documentation says it shows what each skill costs in context and how often it is used, flags skills that were never invoked, and lists plugins not used recently (it is not available when Claude Code skips feature-flag fetching, which the documentation says it does with `DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` set, on a third-party provider such as Amazon Bedrock, Claude Platform on AWS, Google Cloud's Agent Platform or Microsoft Foundry, and in a Claude apps gateway session; it leaves out bundled and enterprise skills). Its documentation does not state a time window, a split between model-chosen and typed calls, or machine-readable output, and it does not say how skills switched off in `skillOverrides` are treated. yakiire is a separate, offline, read-only command with a window you choose, that split, `--json` output and a count of skills you switched off, so the two can disagree; if `/skill-doctor` works for you, read both. yakiire reads the session files directly, so it works in the sessions where `/skill-doctor` is unavailable. It says nothing about context cost.

@@ -30,7 +30,7 @@ import typer.core
 import typer.main
 from typer.testing import CliRunner
 
-from tests.contracts.test_docs_support import read_doc, squash
+from tests.contracts.test_docs_support import read_doc, section, squash
 from tests.support.adversarial import cli_environment
 from yakiire.cli import app
 from yakiire.supplychain import lock_help
@@ -168,3 +168,57 @@ def test_building_the_command_tree_adds_no_database_or_yaml_module(tmp_path: Pat
         assert module in added, f"{module} was not loaded, so the check proves nothing"
     heavy = sorted(name for name in added if name.startswith(HEAVY_PREFIXES))
     assert heavy == []
+
+
+LOCK_SECTION: Final = "Lock the skills you reviewed"
+LOCK_ROW: Final = re.compile(r"^\| `((?:lock|scan baseline)[^`]*)` \| (.+) \|$", re.MULTILINE)
+YAKIIRE_ROW: Final = re.compile(r"^\| `yakiire", re.MULTILINE)
+DOCUMENTS: Final = ("README.md", "SECURITY.md", "CHANGELOG.md")
+# What the build plan calls its parts (a wave, a queue, a tranche, a finding or decision id): a
+# reader of the documents has no use for them. Words are matched in any case, ids as written.
+BUILD_PLAN_LABEL: Final = re.compile(
+    r"(?i:wave \d|docs? queue|tranche)"
+    r"|\bDQ\d|\bS12G-\d|\bPROC-\d|\bOD-W2|\bJ\d\b|\bD-(?:6|7a|9|10)\b"
+)
+
+
+def _registered_leaves() -> dict[tuple[str, ...], str]:
+    """Each leaf command of `lock` and `scan baseline`, with the summary its group page shows."""
+    found: dict[tuple[str, ...], str] = {}
+    pending = [
+        (("lock",), _group_at("lock")),
+        (("scan", "baseline"), _group_at("scan", "baseline")),
+    ]
+    while pending:
+        words, group = pending.pop()
+        for name, command in group.commands.items():
+            if isinstance(command, typer.core.TyperGroup):
+                pending.append(((*words, name), command))
+            else:
+                found[(*words, name)] = squash(command.short_help or "")
+    return found
+
+
+def test_the_lock_table_ties_to_the_registered_commands_both_ways() -> None:
+    """The table lists every leaf command of the two groups once, with the summary of its help."""
+    body = section(read_doc(README), LOCK_SECTION)
+    assert YAKIIRE_ROW.search(body) is None, "a row of this table must not start with yakiire"
+    shown: dict[tuple[str, ...], str] = {}
+    for first_cell, text in LOCK_ROW.findall(body):
+        words = tuple(word for word in first_cell.split() if not word.isupper())
+        assert words not in shown, f"{first_cell}: two rows"
+        shown[words] = squash(text)
+    registered = _registered_leaves()
+    assert len(registered) == 13
+    assert sorted(shown) == sorted(registered)
+    assert shown == registered
+
+
+def test_no_new_text_names_a_build_plan_label() -> None:
+    """No document names a part of the build plan (green on the base, so a mutant shows it)."""
+    hits = [
+        f"{name}: {found.group(0)!r}"
+        for name in DOCUMENTS
+        for found in BUILD_PLAN_LABEL.finditer(read_doc(name))
+    ]
+    assert hits == []

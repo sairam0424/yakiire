@@ -143,6 +143,62 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
+        "`yakiire lock` keeps `skills",
+        (cmd("", "yakiire lock"), code("skills.lock")),
+    ),
+    Entry(
+        "| `lock status` | Show what",
+        (cmd("", "lock status"),),
+    ),
+    Entry(
+        "| `lock ledger show` | Check",
+        (cmd("", "lock ledger show"),),
+    ),
+    Entry(
+        "| `lock ledger verify` | Rec",
+        (cmd("", "lock ledger verify"),),
+    ),
+    Entry(
+        "| `lock policy show` | Show",
+        (cmd("", "lock policy show"),),
+    ),
+    Entry(
+        "| `lock policy check FILE` |",
+        (cmd("", "lock policy check FILE"),),
+    ),
+    Entry(
+        "| `lock check PATH` | Ask th",
+        (cmd("", "lock check PATH"),),
+    ),
+    Entry(
+        "| `lock approve KEY` | Appro",
+        (cmd("", "lock approve KEY"),),
+    ),
+    Entry(
+        "| `lock remove KEY` | Remove",
+        (cmd("", "lock remove KEY"),),
+    ),
+    Entry(
+        "| `lock add PATH` | Scan a s",
+        (cmd("", "lock add PATH"),),
+    ),
+    Entry(
+        "| `lock verify` | Check that",
+        (cmd("", "lock verify"),),
+    ),
+    Entry(
+        "| `lock diff KEY` | List the",
+        (cmd("", "lock diff KEY"),),
+    ),
+    Entry(
+        "| `lock revoke` | Revoke a h",
+        (cmd("", "lock revoke"),),
+    ),
+    Entry(
+        "| `scan baseline add` | Turn",
+        (cmd("", "scan baseline add"),),
+    ),
+    Entry(
         "## Related: Claude Code's ow",
         (external("a name in Claude Code documentation, not in yakiire", "/skill-doctor"),),
     ),
