@@ -6,8 +6,12 @@ Six checks, with the short ids of `CHECK_IDS` (`core.doctor` stamps the module n
                        hold no detection snapshot, so "detected" means "has a recorded row")
     marketplace-fresh  warn when a marketplace last synced more than 2 x its interval ago, by the
                        injected clock; skip when nothing was ever synced
-    drift              each recorded target against its recorded hash (a read-only folder hash,
-                       the first 64 rows, links refused); a link or special file is a fail
+    drift              each recorded target against its recorded hash (a read-only folder hash of
+                       the first 64 non-native rows, links refused); a link or special file is a
+                       fail. A link row is judged against the layout, never against the link: it
+                       must be the managed relative link of its scope root, and the shared folder
+                       behind it is hashed. A row past the cap is never a pass: the check warns
+                       and counts the rows it did not verify
     lock-consistent    PROPOSAL: every key of `installed-skills.json` has a row in
                        `install-state.json` and the other way round
     duplicates         the disagreement notes `install_state_document` wrote, with the scope roots
@@ -28,6 +32,7 @@ ambient readers belong to the `cli*` modules, which pass the folder in `ctx.home
 
 import json
 import os
+import posixpath
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -59,6 +64,9 @@ SHOWN_CHARS: Final = 80
 NOTE_CHARS: Final = 160
 FRESH_FACTOR: Final = 2
 MS_PER_MINUTE: Final = 60_000
+# the layout of `adapters.base`, copied because this module imports no engine module
+CLAUDE_LINK_DIR: Final = ".claude/skills"
+STORE_DIR: Final = ".agents/skills"
 
 RUN_INSTALL_HINT: Final = "run yakiire install"
 RUN_SYNC_HINT: Final = "run yakiire sync"
@@ -69,7 +77,7 @@ NO_HOME_HINT: Final = "give an absolute path in --home or $YAKIIRE_HOME"
 NO_INSTALL_MESSAGE: Final = "no install is recorded"
 BUDGET_MESSAGE: Final = "not computable from the state files"
 
-type _Seen = Literal["intact", "drifted", "missing", "unreadable", "hostile", "native"]
+type _Seen = Literal["intact", "drifted", "missing", "unreadable", "hostile"]
 _PROBLEMS: Final[tuple[_Seen, ...]] = ("hostile", "drifted", "missing", "unreadable")
 
 
@@ -228,29 +236,29 @@ def _check_fresh(files: _Files, now_ms: int) -> Outcome:
     return Outcome(FRESH_CHECK, Status.SKIP, message, RUN_SYNC_HINT)
 
 
-def _observe(record: Mapping[str, object], hasher: _Manifester) -> _Seen:
-    """What one recorded install looks like now; nothing but `lstat` and the folder hash is used."""
-    mode = record.get("mode")
-    target = record.get("target_path")
-    recorded = record.get("installed_sha256")
-    if mode == "native":
-        return "native"
-    if not (isinstance(target, str) and os.path.isabs(target)):
-        return "unreadable"
+def _plain_name(name: str) -> bool:
+    return name not in {"", ".", ".."} and os.path.basename(name) == name
+
+
+def _link_text(name: str) -> str:
+    """The relative text of the managed Claude link (the rule of `skillstore.links.link_text`)."""
+    return posixpath.relpath(f"{STORE_DIR}/{name}", start=CLAUDE_LINK_DIR)
+
+
+def _observe_folder(folder: str, recorded: object, hasher: _Manifester) -> _Seen:
+    """One real folder against its recorded hash; a link, a special file or a file is hostile."""
     try:
-        info = os.lstat(target)
+        info = os.lstat(folder)
     except FileNotFoundError:
         return "missing"
     except (OSError, ValueError):
         return "unreadable"
-    if mode == "symlink":
-        return "intact" if stat.S_ISLNK(info.st_mode) else "hostile"
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         return "hostile"
     if not isinstance(recorded, str):
         return "unreadable"
     try:
-        manifest = hasher.manifest(target)
+        manifest = hasher.manifest(folder)
     except (HashRefused, OSError):
         return "unreadable"
     if manifest.symlinks or manifest.special:
@@ -258,29 +266,77 @@ def _observe(record: Mapping[str, object], hasher: _Manifester) -> _Seen:
     return "intact" if manifest.folder_hash == recorded else "drifted"
 
 
+def _observe_link(record: Mapping[str, object], link: str, hasher: _Manifester) -> _Seen:
+    """A `symlink` row: the recorded link must be the managed link of the layout, then the shared
+    folder it stands for must match the recorded hash.
+
+    The expected link path, its text and the shared folder are derived from the scope root and the
+    skill name only; the link on disk is compared with them and never used to find them.
+    """
+    scope_root = record.get("scope_root")
+    key = record.get("skill_key")
+    if not (isinstance(scope_root, str) and os.path.isabs(scope_root) and isinstance(key, str)):
+        return "unreadable"
+    name = key.rpartition(":")[2]
+    if not _plain_name(name) or link != os.path.join(scope_root, CLAUDE_LINK_DIR, name):
+        return "hostile"
+    try:
+        info = os.lstat(link)
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, ValueError):
+        return "unreadable"
+    if not stat.S_ISLNK(info.st_mode):
+        return "hostile"
+    try:
+        destination = os.readlink(link)
+    except (OSError, ValueError):
+        return "unreadable"
+    if destination != _link_text(name):
+        return "hostile"
+    shared = os.path.join(scope_root, STORE_DIR, name)
+    return _observe_folder(shared, record.get("installed_sha256"), hasher)
+
+
+def _observe(record: Mapping[str, object], hasher: _Manifester) -> _Seen:
+    """What one recorded install looks like now; nothing but `lstat`, `readlink` and the hash."""
+    target = record.get("target_path")
+    if not (isinstance(target, str) and os.path.isabs(target)):
+        return "unreadable"
+    if record.get("mode") == "symlink":
+        return _observe_link(record, target, hasher)
+    return _observe_folder(target, record.get("installed_sha256"), hasher)
+
+
 def _check_drift(files: _Files, hasher: _Manifester) -> Outcome:
     if (gone := _unavailable(DRIFT_CHECK, files.install_state)) is not None:
         return gone
     records = _records(files.install_state)
+    if not records:
+        return Outcome(DRIFT_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
+    # native rows are filtered out BEFORE the cap, so they never use up the rows that are checked
+    checkable = [item for item in records if item.get("mode") != "native"]
+    if not checkable:
+        message = "only native installs are recorded; the agent verifies those"
+        return Outcome(DRIFT_CHECK, Status.SKIP, message)
+    reached = checkable[:MAX_DRIFT_ROWS]
+    unverified = len(checkable) - len(reached)
     seen: dict[_Seen, list[str]] = {}
-    for record in records[:MAX_DRIFT_ROWS]:
+    for record in reached:
         target = record.get("target_path")
         shown = target if isinstance(target, str) else "(no path)"
         seen.setdefault(_observe(record, hasher), []).append(shown)
-    hashed = sum(len(paths) for state, paths in seen.items() if state != "native")
-    if not records:
-        return Outcome(DRIFT_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
-    if hashed == 0:
-        message = "only native installs are recorded; the agent verifies those"
-        return Outcome(DRIFT_CHECK, Status.SKIP, message)
-    capped = (
-        f" (first {MAX_DRIFT_ROWS} of {len(records)} rows)" if len(records) > MAX_DRIFT_ROWS else ""
+    more = (
+        f"; {unverified} more not verified (only the first {MAX_DRIFT_ROWS} are checked)"
+        if unverified
+        else ""
     )
     detail = ", ".join(f"{len(seen[state])} {state}" for state in _PROBLEMS if seen.get(state))
     if not detail:
-        return Outcome(DRIFT_CHECK, Status.PASS, f"{hashed} recorded install(s) match{capped}")
+        message = f"{len(reached)} recorded install(s) match{more}"
+        return Outcome(DRIFT_CHECK, Status.WARN if unverified else Status.PASS, message)
     paths = [path for state in _PROBLEMS for path in seen.get(state, [])]
-    message = f"{detail} of {hashed} recorded install(s): {_listed(paths)}{capped}"
+    message = f"{detail} of {len(reached)} recorded install(s): {_listed(paths)}{more}"
     if seen.get("hostile"):
         return Outcome(DRIFT_CHECK, Status.FAIL, message, LOOK_FIRST_HINT)
     return Outcome(DRIFT_CHECK, Status.WARN, message, RESTORE_HINT)

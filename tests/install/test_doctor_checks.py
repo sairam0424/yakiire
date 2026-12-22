@@ -9,6 +9,7 @@ from typing import Final
 
 import pytest
 
+from tests.install.support import doctor_drift as dd
 from tests.install.support import doctor_state as ds
 from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
@@ -232,11 +233,9 @@ def test_drift_fails_for_a_file_where_a_folder_was_recorded(world: TempWorld) ->
 
 
 def test_drift_checks_a_link_row_by_its_kind_and_skips_native_rows(world: TempWorld) -> None:
-    targets = world.root / "targets"
-    real, _ = ds.make_target(targets, "real")
-    link = targets / "link"
-    link.symlink_to(real, target_is_directory=True)
-    rows = [ds.row(link, "a" * 64, mode="symlink"), ds.row("/nowhere", "b" * 64, mode="native")]
+    # a link row is judged against the layout of its scope root (W9-G1), so the link is built there
+    skill = dd.make_linked_skill(world.root / "scope")
+    rows = [skill.row(), ds.row("/nowhere", "b" * 64, mode="native")]
     ds.write_install_state(world.yakiire_home, rows)
     assert run(world.yakiire_home)[DRIFT].status is Status.PASS
     ds.write_install_state(world.yakiire_home, [rows[1]])
@@ -261,10 +260,11 @@ def test_drift_checks_at_most_the_first_rows_and_says_so(world: TempWorld) -> No
     rows = [ds.row(folder, folder_hash)] * (MAX_DRIFT_ROWS + 6)
     ds.write_install_state(world.yakiire_home, rows)
     found = run(world.yakiire_home)[DRIFT]
-    assert found.status is Status.PASS
-    total = MAX_DRIFT_ROWS + 6
+    # rows past the cap were not looked at, so the check is never a pass (W9-G1)
+    assert found.status is Status.WARN
     expected = (
-        f"{MAX_DRIFT_ROWS} recorded install(s) match (first {MAX_DRIFT_ROWS} of {total} rows)"
+        f"{MAX_DRIFT_ROWS} recorded install(s) match; 6 more not verified "
+        f"(only the first {MAX_DRIFT_ROWS} are checked)"
     )
     assert found.message == expected
 
