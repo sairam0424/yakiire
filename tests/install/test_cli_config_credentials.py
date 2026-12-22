@@ -96,11 +96,7 @@ URL_CASES: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
     ("https://host.example/x#access_token=abcd1234", "https://host.example/x", ("abcd1234",)),
     (f"https://host.example/{SHAPED_TOKEN}", f"https://host.example/{REDACTED}", (SHAPED_TOKEN,)),
     ("https://host.example/x?ref=main&path=a@b", "https://host.example/x", ("path=a@b",)),
-    (
-        "https://host.example/people/a@example.org/x",
-        "https://host.example/people/a@example.org/x",
-        (),
-    ),
+    ("https://host.example/people/a@example.org/x", NOT_PLAIN_URL, ("a@example.org",)),
     ("user:p4ss4@host.example/x.git", NOT_PLAIN_URL, ("user:", "p4ss4")),
     ("git@github.com:acme/x.git", NOT_PLAIN_URL, ("git@",)),
     (

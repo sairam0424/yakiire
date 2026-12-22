@@ -54,11 +54,9 @@ PLAIN_CASES: Final[tuple[tuple[str, str], ...]] = (
     ("file:///srv/market/acme", "file:///srv/market/acme"),
     ("https://[2001:db8::1]/x", "https://[2001:db8::1]/x"),
     ("https://[2001:db8::1]:8443/x", "https://[2001:db8::1]:8443/x"),
-    ("https://example.org/people/a@example.org/x", "https://example.org/people/a@example.org/x"),
 )
 
-# (raw value, what is shown, the text that must not appear): the query, the fragment and an empty
-# port are dropped.
+# (raw value, what is shown, the text that must not appear): the query and the fragment are dropped.
 DROPPED_CASES: Final[tuple[tuple[str, str, str], ...]] = (
     ("https://h.example/?token=qs-7d31e0c4", "https://h.example/", "qs-7d31e0c4"),
     ("https://h.example/x?access_token=qs-7d31e0c4&b=2", "https://h.example/x", "qs-7d31e0c4"),
@@ -66,7 +64,6 @@ DROPPED_CASES: Final[tuple[tuple[str, str, str], ...]] = (
     ("https://h.example/#token=qs-7d31e0c4", "https://h.example/", "qs-7d31e0c4"),
     ("https://h.example/x?ref=main#frag-7d31e0c4", "https://h.example/x", "frag-7d31e0c4"),
     ("https://h.example:8443/x?a=1&key=qs-7d31e0c4", "https://h.example:8443/x", "qs-7d31e0c4"),
-    ("https://h.example:/x", "https://h.example/x", "h.example:"),  # an empty port is dropped
 )
 
 # (raw value, the secret that must not appear): the whole value is shown as the marker.
@@ -78,6 +75,11 @@ MARKER_CASES: Final[tuple[tuple[str, str], ...]] = (
     ("scheme://usr-9f2a:pw-7c1d3e@a@b", "pw-7c1d3e"),
     ("https://usr-9f2a:pw-7c1d3e@a@b", "pw-7c1d3e"),
     ("//usr-9f2a:pw-7c1d3e@h.example", "pw-7c1d3e"),
+    ("https://h.example/people/a-9f2a@example.org/x", "a-9f2a@example.org"),
+    ("https://h.example:/usr-9f2a:pw-7c1d3e@x/y", "pw-7c1d3e"),
+    ("https://h.example/x://usr-9f2a:pw-7c1d3e@h2/", "pw-7c1d3e"),
+    ("https://h.example:/x", "h.example:"),
+    ("https://h.example/r/https://other-9f2a.example/x", "other-9f2a"),
     ("usr-9f2a:pw-7c1d3e@h.example", "pw-7c1d3e"),
     ("usr-9f2a:pw-7c1d3e@h.example/x.git", "pw-7c1d3e"),
     ("git@github.com:acme/x.git", "git@"),

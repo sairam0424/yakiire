@@ -109,7 +109,7 @@ NOT_PLAIN_URL: Final = "<redacted: not a plain URL>"
 URL_SCHEMES: Final = frozenset({"https", "ssh", "file"})
 FILE_SCHEME: Final = "file"
 CLI_CONFIG_HOST_PATTERN: Final = re.compile(r"[a-z0-9][a-z0-9.-]*")
-CLI_CONFIG_PATH_PATTERN: Final = re.compile(r"[A-Za-z0-9._~%+@:/-]*")
+CLI_CONFIG_PATH_PATTERN: Final = re.compile(r"[A-Za-z0-9._~%+:/-]*")
 
 ExplainOption = Annotated[bool, typer.Option("--explain", help=OPTION_HELP["--explain"])]
 LayerOption = Annotated[str | None, typer.Option("--layer", help=OPTION_HELP["--layer"])]
@@ -183,8 +183,12 @@ def _plain_url(text: str) -> str | None:
     scheme = parts.scheme
     if scheme not in URL_SCHEMES or not text.lower().startswith(f"{scheme}{SCHEME_SEPARATOR}"):
         return None
-    if "@" in parts.netloc or CLI_CONFIG_PATH_PATTERN.fullmatch(parts.path) is None:
-        return None
+    if "@" in parts.netloc or "@" in parts.path or SCHEME_SEPARATOR in parts.path:
+        return (
+            None  # an `@` or a second URL in the path could be read as userinfo by another parser
+        )
+    if parts.netloc.endswith(":") or CLI_CONFIG_PATH_PATTERN.fullmatch(parts.path) is None:
+        return None  # an empty port is not a plain URL either: fail closed
     if not parts.netloc:
         return f"{scheme}{SCHEME_SEPARATOR}{parts.path}" if scheme == FILE_SCHEME else None
     shown_host = _shown_host(host)
