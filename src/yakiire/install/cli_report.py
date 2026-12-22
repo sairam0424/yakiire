@@ -13,6 +13,12 @@ here) and a summary line, and it RETURNS the exit status of the run. That status
 outcomes to a status. A security failure is never hidden by the partial status, and the table
 status of an error code is the one of `exitmap`.
 
+PROPOSAL (the exit of a path escape): the table status of `E_PATH_ESCAPE`, `E_SYMLINK_IN_SKILL` and
+`E_TARGET_NOT_MANAGED` is 1 (`exitmap`), so a run whose only failed outcome is one of them exits
+1, not 3 and not the partial 4. The unit text that says one path-escape outcome "gives 3" is
+superseded by the ruling that `ApplyReport.exit_status` decides (amendment B); the owner flips the
+value in `exitmap` or `ApplyReport`, never here.
+
 `merge_plans` and `merge_reports` join the results of several requests (several references or
 agents) into one plan or one report, so the exit status is decided once over every outcome.
 

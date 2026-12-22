@@ -32,7 +32,10 @@ are refused too, and `--prune` with `--agent` is refused (a prune removes rows o
 
 THE SYNC. After a run that was not a dry run, and unless `--no-sync`, the policy of
 `auto_sync.maybe_spawn_sync("install", ...)` decides whether one background sync is started, always
-through the injected `deps.spawn`.
+through the injected `deps.spawn`. PROPOSAL: the policy runs after any apply that ran, also one
+with failed ops (exit 3 or 4), because the freshness of the marketplace does not depend on one
+failed op; it does not run after a typed error that stopped the run, after a dry run or with
+`--no-sync`.
 
 Every engine module is imported inside a function body (IC-13). Output goes through `cli_report`
 and `cli_out` only; a typed error becomes one `error:` line through `cli_exit.guarded`.
