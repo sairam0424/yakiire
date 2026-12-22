@@ -22,8 +22,9 @@ file) belongs to MK-019.
   and the overall `passed` must match the file.
 * V7 `evaluated_at` is not in the future and not older than `gates.evidence_max_age_days`.
 * V8 the pull request author is one of `github.graduation_authors`; an empty list is a warning.
-* V9 the direction (by `TIER_RANK`): upward needs a graduation that passed, downward needs a
-  demotion with a reason or a fired trigger, a move that keeps the tier is an error.
+* V9 the direction (by `TIER_RANK`): upward needs a graduation that passed, and a move to
+  always-on must start in core; downward needs a demotion with a reason or a fired trigger; a move
+  that keeps the tier is an error.
 
 Hash forms: the file may spell `content_hash`, `config_sha256` and `evidence_sha256` with or
 without one `sha256:` prefix; the model keeps the bare 64 hex characters. The digest is taken over
@@ -440,6 +441,8 @@ def _v9_direction(evidence: GraduationEvidence, move: TierMove) -> list[CheckFin
             _error(move, "a move that keeps the tier is neither a graduation nor a demotion", "V9")
         ]
     if rank_to > rank_from:
+        if move.to_tier is Tier.ALWAYS_ON and move.from_tier is not Tier.CORE:
+            return [_error(move, "a plugin enters always-on from core only", "V9")]
         if evidence.kind != "graduation":
             return [_error(move, "an upward move needs graduation evidence", "V9")]
         if not evidence.passed:
