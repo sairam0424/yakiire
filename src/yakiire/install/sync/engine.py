@@ -4,7 +4,8 @@ Order, as the spec has it: (1) the interval is at least 15 minutes; (2) the URL 
 EVERY run, before any git call, row or lock; (3) the marketplace row is written (a rejected URL
 never reaches it: an existing row stays, a first row gets a placeholder); (4) the lock of the sync
 jail is taken, a held one is a `skipped_locked` row; (5) freshness; (6) repo, remote sha, and when
-it differs fetch, archive, install (validated while it is still a stage), flip `current`, prune;
+it differs fetch, archive, install (validated, and bound to the registered name, while it is
+still a stage), flip `current`, prune;
 (7) the experiment feed (a fault is a note, the status stays `ok`); (8) the updater, only when
 allowed; (9) rows, then the event, then the state files, in that order; (10) the lock is released
 in a `finally`, on every path.
@@ -35,7 +36,7 @@ from yakiire.core.clock import Clock, parse_utc
 from yakiire.core.folderhash import folder_hash
 from yakiire.core.ids import new_ulid
 from yakiire.install import gate as gate_mod
-from yakiire.install.catalog import load_catalog
+from yakiire.install.catalog import load_catalog, validate_release
 from yakiire.install.catalog_model import Catalog, SkillHasher
 from yakiire.install.errors import InstallError
 from yakiire.install.events import EventWriter
@@ -43,7 +44,7 @@ from yakiire.install.fsjail import FsJail
 from yakiire.install.seam import ReloadHint
 from yakiire.install.skillstore import locks
 from yakiire.install.store import InstallStore, MarketplaceRecord
-from yakiire.install.sync.bridge import UpdateBridge
+from yakiire.install.sync.bridge import UpdateBridge, require_marketplace
 from yakiire.install.sync.feed import ArmReport, FeedOutcome, read_user_ref, run_feed
 from yakiire.install.sync.gitrun import GitRunError, GitTransport
 from yakiire.install.sync.release import (
@@ -287,7 +288,10 @@ def _work(
         release = _release_step(deps, name, ref, url, jail, record)
     except (GitRunError, InstallError, TarRefused, OSError) as error:
         return _failed(error, from_sha)
-    tail = _feed_and_update(request, deps, name, url, release.to_sha)
+    try:
+        tail = _feed_and_update(request, deps, name, url, release.to_sha)
+    except InstallError as error:  # the release of `current` is not this marketplace
+        return _failed(error, from_sha)
     return _Done(
         "ok",
         release.from_sha,
@@ -321,9 +325,23 @@ def _release_step(
         return _Release(from_sha, remote, ())
     sha = check_sha(deps.transport.fetch(repo, url.text, ref))
     data = deps.transport.archive(repo, sha, max_bytes=archive_output_limit(deps.caps))
-    install_archive(deps.layout, jail, name, sha, data, deps.caps)
+    install_archive(deps.layout, jail, name, sha, data, deps.caps, validate=_bound_to(name))
     flip_current(deps.layout, jail, name, release_name(sha), new_id=deps.new_id)
     return _Release(from_sha, sha, _pruned(deps, jail, name))
+
+
+def _bound_to(name: str) -> Callable[[Path], Catalog]:
+    """The judge of a release stage: `validate_release`, then the identity of the marketplace.
+
+    A repository can serve the name of ANOTHER marketplace; the stage is refused here, before
+    the move and the flip, so `current` never points to a release that is not `name`."""
+
+    def validate(release_dir: Path) -> Catalog:
+        catalog = validate_release(release_dir)
+        require_marketplace(name, catalog)
+        return catalog
+
+    return validate
 
 
 def _pruned(deps: SyncDeps, jail: FsJail, name: str) -> tuple[str, ...]:
@@ -364,10 +382,16 @@ def _keys_of(row: _RowLike, catalog: Catalog) -> set[str]:
 def _feed_and_update(
     request: SyncRequest, deps: SyncDeps, name: str, url: MarketplaceUrl, commit: str
 ) -> _Tail:
-    """Steps 7 and 8. A fault of the feed is a note and the status stays `ok`."""
+    """Steps 7 and 8. A fault of the feed is a note and the status stays `ok`; a catalog that
+    is not of the marketplace `name` is NOT a fault of the feed: it raises, and the run fails.
+    The same-commit path installs no archive, so the identity is checked here as well."""
     release_dir = deps.layout.current(name)
     try:
         catalog = deps.cap_catalog(deps.load_catalog(release_dir))
+    except (InstallError, OSError) as error:
+        return _Tail(notes=(f"feed_failed:{_slug(error)}",))
+    require_marketplace(name, catalog)
+    try:
         wanted, native = feed_scope(deps.store.installs(include_removed=False), name, catalog)
         feed = run_feed(
             transport=deps.transport,
@@ -390,14 +414,19 @@ def _feed_and_update(
     tail = _Tail(arms=feed.reports, notes=feed.notes)
     if deps.updater is None or request.no_apply or not request.auto_update:
         return tail
-    return _updated(deps.updater, catalog, release_dir, feed, tail)
+    return _updated(deps.updater, name, catalog, release_dir, feed, tail)
 
 
 def _updated(
-    updater: UpdateBridge, catalog: Catalog, release_dir: Path, feed: FeedOutcome, tail: _Tail
+    updater: UpdateBridge,
+    name: str,
+    catalog: Catalog,
+    release_dir: Path,
+    feed: FeedOutcome,
+    tail: _Tail,
 ) -> _Tail:
     try:
-        applied = updater.apply_updates(catalog, release_dir, feed.decisions)
+        applied = updater.apply_updates(name, catalog, release_dir, feed.decisions)
     except InstallError as error:
         return replace(
             tail, notes=(*tail.notes, f"update_failed:{_code(error.code)}"), partial=True

@@ -63,7 +63,7 @@ from yakiire.install.seam import (
     ReloadHint,
 )
 from yakiire.install.store import InstallStore
-from yakiire.install.sync.bridge import ApplyOutcome
+from yakiire.install.sync.bridge import ApplyOutcome, require_marketplace
 from yakiire.install.sync.updates import failure_map, scopes_of, update_ops_only
 
 __all__ = ["UPDATE_PLAN_OPTIONS", "ReconcileUpdates"]
@@ -163,16 +163,21 @@ class ReconcileUpdates:
         self._apply = apply
 
     def apply_updates(
-        self, catalog: Catalog, release_dir: Path, decisions: Mapping[str, ArmDecision]
+        self,
+        name: str,
+        catalog: Catalog,
+        release_dir: Path,
+        decisions: Mapping[str, ArmDecision],
     ) -> ApplyOutcome:
         """Apply the updates of `catalog` (the CAPPED catalog of this release) in every recorded
         scope root of its marketplace; `release_dir` is already inside `catalog`'s paths."""
+        require_marketplace(name, catalog)
         rows = self._store.installs(include_removed=False)
         state = InstalledState(rows)
         hosts = self._hosts()
         parts = [
             self._update_scope(scope_root, catalog, decisions, state, hosts)
-            for scope_root in scopes_of(rows, catalog.name)
+            for scope_root in scopes_of(rows, name)
         ]
         return _join(parts)
 

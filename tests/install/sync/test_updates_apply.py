@@ -145,7 +145,10 @@ class Kit:
 
     def run(self, decisions: Mapping[str, ArmDecision] | None = None) -> ApplyOutcome:
         return self.bridge.apply_updates(
-            self.catalog, self.world.world.root / "market", {} if decisions is None else decisions
+            MARKET,
+            self.catalog,
+            self.world.world.root / "market",
+            {} if decisions is None else decisions,
         )
 
 
@@ -829,3 +832,14 @@ def test_the_state_the_planner_sees_holds_no_removed_row(
 
     (state,) = kit.calls.states
     assert [row.scope for row in state.rows] == ["project"]
+
+
+def test_a_catalog_of_another_marketplace_is_refused_before_any_plan(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    record_row(apply_world, "user")
+    kit = build_kit(apply_world, market, plan=scripted(make_op(market, apply_world)))
+    with pytest.raises(InstallError) as caught:
+        kit.bridge.apply_updates(FOREIGN, kit.catalog, kit.world.world.root / "market", {})
+    assert caught.value.code == "E_MARKETPLACE_INVALID"
+    assert kit.calls.plans == [] and kit.calls.applied == []

@@ -5,6 +5,11 @@ the release folder and the arm decisions of the experiment feed to an `UpdateBri
 applies ONLY `update` ops of the recorded scope roots of this marketplace (the W11 wiring builds it
 over `reconcile.plan_reconcile` and `apply.apply_plan`). It returns the reload hints; it never runs
 them, and never installs, removes or repairs anything.
+
+The bridge is handed the REGISTERED name of the marketplace beside the catalog. The catalog
+comes from a repository, and a hostile or repointed one can serve the name of ANOTHER
+marketplace: `require_marketplace` refuses such a catalog before anything is planned, so the
+gate decisions made for one marketplace are never applied to the content of another.
 """
 
 from collections.abc import Mapping
@@ -15,9 +20,10 @@ from typing import Protocol
 
 from yakiire.core.arms import ArmDecision
 from yakiire.install.catalog_model import Catalog
+from yakiire.install.errors import install_error
 from yakiire.install.seam import ReloadHint
 
-__all__ = ["ApplyOutcome", "UpdateBridge"]
+__all__ = ["ApplyOutcome", "UpdateBridge", "require_marketplace"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,5 +47,20 @@ class UpdateBridge(Protocol):
     """Applies the updates of one marketplace after a sync (see the module text)."""
 
     def apply_updates(
-        self, catalog: Catalog, release_dir: Path, decisions: Mapping[str, ArmDecision]
+        self,
+        name: str,
+        catalog: Catalog,
+        release_dir: Path,
+        decisions: Mapping[str, ArmDecision],
     ) -> ApplyOutcome: ...
+
+
+def require_marketplace(name: str, catalog: Catalog) -> None:
+    """Refuse (E_MARKETPLACE_INVALID, reason `name_mismatch`) a catalog that does not name the
+    marketplace `name`. Neither name is in the text: the catalog's comes from a repository."""
+    if catalog.name != name:
+        raise install_error(
+            "E_MARKETPLACE_INVALID",
+            "the release does not belong to this marketplace",
+            {"reason": "name_mismatch"},
+        )

@@ -52,8 +52,10 @@ class RecordingUpdater:
     answer: ApplyOutcome | Exception
     calls: list[tuple[str, Path, tuple[str, ...]]] = field(default_factory=list)
 
-    def apply_updates(self, catalog: Catalog, release_dir: Path, decisions: Any) -> ApplyOutcome:
-        self.calls.append((catalog.name, release_dir, tuple(decisions)))
+    def apply_updates(
+        self, name: str, catalog: Catalog, release_dir: Path, decisions: Any
+    ) -> ApplyOutcome:
+        self.calls.append((name, release_dir, tuple(decisions)))
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
