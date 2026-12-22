@@ -51,15 +51,23 @@ in this order:
    other `ProcError` are E_AGENT_CMD_FAILED (exit 1) with the program name and the index of the
    argument at most, never its text.
 
-BEFORE the start, and after the report, every item of the plan that is already installed for
-this agent (the noop ops, drifted ones included; what was installed or updated by this run was
-gated by `gate_plan`) is asked of `deps.gate.decide`, with no question put to anyone: a deny whose
-reason is `revoked` is E_SECURITY_GATE (exit 3) and nothing is started. A skill is judged by the
-copy on disk (the resolved target folder, so a drifted copy is hashed as it is), a native plugin
-by its catalog folder and the hash of each of its member skill folders. LIMITS: only the items of
-the plan are asked (an installed item that the configuration does not name is not in it), and the
-native copy of a plugin is not hashed on disk; the library gate asks its revocation hook only
-for an outcome that would allow, so a `revoked` deny shows only when it reaches that point.
+BEFORE the start, and after the report, every item that is installed for this agent and loaded by
+this run is asked of `deps.gate.decide`, with no question put to anyone: the noop ops of the plan
+(drifted ones included) AND every live row of the installed state for the agent (status installed
+or drifted, in the home scope, the project scope or a scope root the plan names), so a row added
+by hand with `skill add` or `plugin add`, or one that the configuration no longer names, is
+checked too. A skill is judged by the copy on disk (the resolved target folder, so a drifted copy
+is hashed as it is), a native plugin by its catalog folder and the hash of each of its member skill
+folders. ANY deny stops the start with E_SECURITY_GATE (exit 3) and nothing is started; the text
+says `revoked` when that is the reason. PROPOSAL (owner decision): the library gate asks its
+revocation hook only for a scan that would allow, and no revocation-only seam exists outside
+`gate.py`, so a deny of any other reason (do_not_install, scan_incomplete, scan_failed,
+scanner_broken, ...) means the hook was never asked and cannot be read as "not revoked": the run
+fails closed. The price: an installed item that the scanner now rates DO_NOT_INSTALL, or any
+install while the scanner is broken or missing, refuses the start until the item is removed. An
+`ask` does not stop the start. LIMITS: the native copy of a plugin is not hashed on disk; a
+plugin that is no longer in the catalog has nothing to judge; a live row that cannot be named to
+the gate (a skills-dir row with no skill, a native row with no plugin) is refused.
 
 D-8: claude is vetted by the rows of `core.proc_rules` (twice: the preflight above and
 `exec_replace` itself). The other agent programs (codex, opencode, cursor-agent or agent, gemini)
@@ -103,7 +111,7 @@ from yakiire.install.cli_exit import guarded, usage_error
 from yakiire.install.cli_help import APP_HELP, ARGUMENT_HELP, COMMAND_HELP, OPTION_HELP
 from yakiire.install.cli_install import AgentOption, NoSyncOption, StrictOption
 from yakiire.install.cli_out import say, say_json
-from yakiire.install.errors import install_error
+from yakiire.install.errors import InstallError, install_error
 from yakiire.install.seam import AGENT_IDS, AgentId
 
 if TYPE_CHECKING:
@@ -117,7 +125,7 @@ if TYPE_CHECKING:
     from yakiire.install.member_gate import MemberCandidate
     from yakiire.install.plan_model import InstallPlan
     from yakiire.install.roots import Roots
-    from yakiire.install.seam import AgentDetection, PlannedOp
+    from yakiire.install.seam import AgentDetection, InstalledRow
 
 __all__ = ["RunFlags", "build_agent_app", "run_agent"]
 
@@ -129,6 +137,8 @@ SYNC_INSTALL_VARIABLE: Final = "CLAUDE_CODE_SYNC_PLUGIN_INSTALL"
 EPHEMERAL_OPS: Final = frozenset({"install", "update", "repair", "noop"})
 # The op kinds that name an item that is already installed and that `gate_plan` did not gate.
 INSTALLED_OPS: Final = frozenset({"noop"})
+# The row statuses of an item that is on disk now (a missing or removed row has nothing to judge).
+LIVE_ROW_STATUSES: Final = frozenset({"installed", "drifted"})
 REASON_REVOKED: Final = "revoked"
 PRINT_FLAG: Final = "-p"
 MS_PER_SECOND: Final = 1000
@@ -143,6 +153,10 @@ NOT_STARTED_MESSAGE: Final = "{program} was not started: {kind}"
 NOT_STARTED_AT: Final = "{program} was not started: {kind} at argument number {index}"
 SEPARATOR_REFUSED: Final = "a plugin folder holds the path-list separator and cannot be listed"
 REVOKED_REFUSED: Final = "{kind} {name} is revoked: the agent is not started"
+DENIED_REFUSED: Final = "{kind} {name} is refused by the security gate: the agent is not started"
+UNNAMEABLE_REFUSED: Final = (
+    "an installed item cannot be named to the gate: the agent is not started"
+)
 
 ArgsArgument = Annotated[
     list[str] | None, typer.Argument(metavar="ARGS", help=ARGUMENT_HELP["ARGS"], show_default=False)
@@ -411,19 +425,21 @@ def _catalog_skill(catalog: Catalog, key: GateKey) -> CatalogSkill | None:
     return found[0] if len(found) == 1 else None
 
 
-def _on_disk_trees(op: PlannedOp) -> tuple[Path, ...]:
-    """The installed copies of a skill op as they are on disk now (links resolved)."""
-    real = (Path(os.path.realpath(target)) for target in op.targets)
+def _on_disk_trees(targets: tuple[Path, ...]) -> tuple[Path, ...]:
+    """The installed copies of a skill as they are on disk now (links resolved)."""
+    real = (Path(os.path.realpath(target)) for target in targets)
     return tuple(tree for tree in real if tree.is_dir())
 
 
-def _skill_candidates(catalog: Catalog, key: GateKey, op: PlannedOp) -> list[GateCandidate]:
+def _skill_candidates(
+    catalog: Catalog, key: GateKey, targets: tuple[Path, ...]
+) -> list[GateCandidate]:
     """One candidate per installed copy of the skill, else one over the catalog folder."""
     from yakiire.install.gate import GateCandidate
 
     skill = _catalog_skill(catalog, key)
     parent = None if skill is None else catalog.plugin(skill.plugin)
-    trees = _on_disk_trees(op) or (() if skill is None else (skill.path,))
+    trees = _on_disk_trees(targets) or (() if skill is None else (skill.path,))
     return [
         GateCandidate(
             kind="skill",
@@ -438,38 +454,81 @@ def _skill_candidates(catalog: Catalog, key: GateKey, op: PlannedOp) -> list[Gat
 
 
 def _installed_candidates(
-    catalog: Catalog, key: GateKey, op: PlannedOp
+    catalog: Catalog, key: GateKey, targets: tuple[Path, ...]
 ) -> list[GateCandidate | MemberCandidate]:
     if key.kind == "plugin":
         plugin = catalog.plugin(key.name)
         return [] if plugin is None else [_member_candidate(catalog, plugin)]
-    return list(_skill_candidates(catalog, key, op))
+    return list(_skill_candidates(catalog, key, targets))
 
 
-def _require_installed_not_revoked(plan: InstallPlan, deps: InstallDeps, agent: AgentId) -> None:
-    """A revocation hit on an item that is already installed for `agent` stops the start.
+def _row_key(row: InstalledRow) -> GateKey | None:
+    """The gate key of an installed row, as `gate_plan.key_of` builds it for an op, or None."""
+    from yakiire.install.gate_plan import NATIVE_MODE, GateKey
 
-    Only the ops `gate_plan` did not gate (noop, drifted ones included) are asked, one answer per
-    item and installed copy, through `deps.gate.decide`; no question is put to anyone and nothing
-    is written. A deny whose reason is `revoked` is E_SECURITY_GATE (exit 3).
+    if row.mode == NATIVE_MODE:
+        return None if row.plugin is None else GateKey("plugin", row.marketplace, row.plugin, None)
+    return None if row.skill is None else GateKey("skill", row.marketplace, row.skill, row.plugin)
+
+
+def _loaded_scopes(plan: InstallPlan, roots: Roots, agent: AgentId) -> frozenset[Path]:
+    """The scope roots this run loads for `agent`: the home, the project and those of the plan."""
+    scopes = {roots.home, *(op.scope_root for op in plan.ops if op.agent == agent)}
+    if roots.project is not None:
+        scopes.add(roots.project)
+    return frozenset(scopes)
+
+
+def _installed_items(
+    plan: InstallPlan, deps: InstallDeps, agent: AgentId, roots: Roots
+) -> tuple[tuple[GateKey, tuple[Path, ...]], ...]:
+    """Every item installed for `agent` that this run loads: the noop ops AND the live state rows.
+
+    The rows matter because the plan does not hold them all: a row added by hand, or one that the
+    configuration no longer names (`agent run` does not prune), is loaded by the agent all the same.
     """
     from yakiire.install.gate_plan import key_of
 
+    found = [
+        (key_of(op), op.targets) for op in plan.ops if op.agent == agent and op.op in INSTALLED_OPS
+    ]
+    scopes = _loaded_scopes(plan, roots, agent)
+    for row in deps.state_for().for_agent(agent):
+        if row.status not in LIVE_ROW_STATUSES or row.scope_root not in scopes:
+            continue
+        key = _row_key(row)
+        if key is None:
+            raise install_error("E_SECURITY_GATE", UNNAMEABLE_REFUSED, {"reason": "unnameable_row"})
+        found.append((key, (row.target_path,)))
+    return tuple(dict.fromkeys(found))
+
+
+def _refused_installed(candidate: GateCandidate | MemberCandidate, reason: str) -> InstallError:
+    """E_SECURITY_GATE for a deny of an installed item: the text says `revoked` only for that."""
+    template = REVOKED_REFUSED if reason == REASON_REVOKED else DENIED_REFUSED
+    return install_error(
+        "E_SECURITY_GATE",
+        template.format(kind=candidate.kind, name=candidate.name),
+        {"reason": reason, "item": candidate.name, "kind": candidate.kind},
+    )
+
+
+def _require_installed_not_revoked(
+    plan: InstallPlan, deps: InstallDeps, agent: AgentId, roots: Roots
+) -> None:
+    """A deny of an item that is already installed for `agent` stops the start (see the module).
+
+    One answer per item and installed copy, through `deps.gate.decide`; no question is put to
+    anyone and nothing is written. ANY deny is E_SECURITY_GATE (exit 3): the library gate reads
+    its revocation hook only for a scan that allows, so a deny of another reason is a revocation
+    answer that was never given.
+    """
     catalog = deps.catalog_for(None)
-    wanted = {
-        (key_of(op), op.targets): op
-        for op in plan.ops
-        if op.agent == agent and op.op in INSTALLED_OPS
-    }
-    for (key, _targets), op in wanted.items():
-        for candidate in _installed_candidates(catalog, key, op):
+    for key, targets in _installed_items(plan, deps, agent, roots):
+        for candidate in _installed_candidates(catalog, key, targets):
             outcome = deps.gate.decide(candidate)
-            if outcome.decision == "deny" and outcome.reason == REASON_REVOKED:
-                raise install_error(
-                    "E_SECURITY_GATE",
-                    REVOKED_REFUSED.format(kind=candidate.kind, name=candidate.name),
-                    {"reason": REASON_REVOKED, "item": candidate.name, "kind": candidate.kind},
-                )
+            if outcome.decision == "deny":
+                raise _refused_installed(candidate, outcome.reason)
 
 
 def _show_plan(plan: InstallPlan, roots: Roots, env: Mapping[str, str], *, as_json: bool) -> None:
@@ -536,7 +595,7 @@ def run_agent(deps: InstallCliDeps, flags: RunFlags) -> None:
     status = cli_report.print_report(result.report, as_json=as_json, quiet=flags.quiet)
     if status:
         raise typer.Exit(status)
-    _require_installed_not_revoked(result.plan, parts.install_deps, agent)
+    _require_installed_not_revoked(result.plan, parts.install_deps, agent, roots)
     _start(deps, binary, flags.args, environ)
 
 
