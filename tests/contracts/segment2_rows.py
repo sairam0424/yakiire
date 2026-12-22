@@ -296,7 +296,41 @@ T5: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5)
+# Tranche T8 (23 December 2026): the four MEDIUM findings of the stream-close security read of the
+# S12 supply-chain code (the report is REVIEW-S12.md of the planning folder). Three of the fixes
+# edit an EXISTING source file that the judge blames unless the owner's list names it: the lookup
+# of the claude program (finding C1), the lookup and the start of the telemetry hook program (C2),
+# and the check of the source address of lock add (D-4). The fourth (D-2, lock revoke --import)
+# edits two files that tranche T4 already names. No existing test, golden or help text is edited.
+# The owner saw this exact list and answered "Yes, add the 3 rows (Recommended)" in the session on
+# 23 December 2026. The base is main as merged with PR #47.
+T8: Final = Tranche(
+    name="T8",
+    base="d4f36ceaf88499f66c5966195f1df5af283bf7f0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/core/lint/claude_validate.py": (
+                "OD17: owner-approved 23 December 2026, tranche T8, finding C1 of the S12 read: "
+                "the claude program is looked up only on the absolute entries of PATH, so an "
+                "empty or relative entry never starts a program from the working folder"
+            ),
+            "src/yakiire/supplychain/lock_add_cmd.py": (
+                "OD17: owner-approved 23 December 2026, tranche T8, finding D-4 of the S12 read: "
+                "--source-url is refused when it carries credentials, a query or a fragment, or "
+                "a scheme other than https, ssh or git, so a token is never written into "
+                "skills.lock"
+            ),
+            "src/yakiire/telemetry/cli.py": (
+                "OD17: owner-approved 23 December 2026, tranche T8, finding C2 of the S12 read: "
+                "the yakiire-hook program is looked up only on the absolute entries of PATH and "
+                "hooks verify starts it with a short environment"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T8)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))
