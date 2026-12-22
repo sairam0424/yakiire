@@ -17,7 +17,7 @@ from typing import Final, NoReturn
 import pytest
 
 from tests.install.support import fixtures
-from tests.install.support.cli_env import invoke, render_help
+from tests.install.support.cli_env import flat_text, invoke, render_help
 from tests.install.support.cli_world import RecordingSpawn
 from tests.install.support.env import TempWorld
 from tests.install.support.persona_rig import tree_digest, write_user
@@ -315,13 +315,13 @@ def test_show_layer_refuses_an_unknown_name_without_repeating_it(
     assert code == 2
     assert out == ""
     assert "\x1b" not in err and "evil" not in err and "nosuch" not in err
-    assert " ".join(BAD_LAYER.split("{")[0].split()) in " ".join(err.split())
+    assert " ".join(BAD_LAYER.split("{")[0].split()) in flat_text(err)
 
 
 def test_show_layer_with_explain_is_refused(world: TempWorld) -> None:
     code, out, err, _ = _run(world, "show", "--layer", "user", "--explain")
     assert code == 2 and out == ""
-    assert EXPLAIN_WITH_LAYER in " ".join(err.split())
+    assert EXPLAIN_WITH_LAYER in flat_text(err)
 
 
 # --- hostile text ------------------------------------------------------------------------------

@@ -31,6 +31,19 @@ CLI_ENV_ANSI_PATTERN: Final = re.compile(
 )
 
 
+CLI_ENV_BOX_PATTERN: Final = re.compile(r"[\u2500-\u257f]")
+
+
+def flat_text(text: str) -> str:
+    """`text` as one line of words: no colour codes, no box-drawing characters, single spaces.
+
+    Rich draws a long usage error inside a box and wraps it at the width of a dumb terminal (80
+    columns), so a message longer than a line comes back split by `│` characters; a test that looks
+    for a phrase must read it through this function.
+    """
+    return " ".join(CLI_ENV_BOX_PATTERN.sub(" ", strip_ansi(text)).split())
+
+
 def strip_ansi(text: str) -> str:
     """`text` without ANSI colour, cursor and title sequences."""
     return CLI_ENV_ANSI_PATTERN.sub("", text)

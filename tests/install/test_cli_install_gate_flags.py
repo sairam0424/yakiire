@@ -22,6 +22,7 @@ from tests.install.support import cli_world as cw
 from tests.install.support import fixtures
 from tests.install.support import pure_reconcile as pr
 from tests.install.support.audit import WriteAudit
+from tests.install.support.cli_env import flat_text
 from tests.install.support.cli_install_rig import deps_for, live, run_install
 from tests.install.support.env import TempWorld
 from tests.install.support.flow_world import Chain
@@ -157,7 +158,7 @@ def test_prune_with_agent_is_refused_by_the_command_with_its_own_text(
     chain = new_chain(world, write_audit, "codex")
     result = run_install(deps_for(chain, whole_config()), "--prune", "--agent", "codex")
     assert result.exit_code == 2
-    assert "cannot be combined with --agent" in result.output
+    assert "cannot be combined with --agent" in flat_text(result.output)
     assert "internal error" not in result.output
     assert live(chain) == []
 

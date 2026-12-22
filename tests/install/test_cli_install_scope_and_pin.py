@@ -28,6 +28,7 @@ from tests.install.support import fixtures
 from tests.install.support import flow_world as flow
 from tests.install.support import pure_reconcile as pr
 from tests.install.support.audit import WriteAudit
+from tests.install.support.cli_env import flat_text
 from tests.install.support.cli_install_rig import deps_for, live, run_install
 from tests.install.support.env import TempWorld
 from tests.install.support.items_cli import run_kind
@@ -87,7 +88,7 @@ def test_an_explicit_scope_without_a_reference_is_refused_before_any_write(
     facts_before = flow.facts_of(chain.apply_world)
     result = run_install(deps_for(chain, smaller_config()), *argv)
     assert result.exit_code == exitmap.EXIT_USAGE == 2, result.output
-    assert SCOPE_NEEDS_REF in " ".join(result.output.split())
+    assert SCOPE_NEEDS_REF in flat_text(result.output)
     assert flow.facts_of(chain.apply_world) == facts_before
     assert live(chain) == rows_before
 

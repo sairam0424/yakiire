@@ -14,7 +14,7 @@ import pytest
 import typer
 
 from tests.install.support import fixtures
-from tests.install.support.cli_env import HELP_ENV, invoke, render_help
+from tests.install.support.cli_env import HELP_ENV, flat_text, invoke, render_help
 from tests.support.paths import SRC
 from yakiire.install import cli_help
 
@@ -140,7 +140,7 @@ def option_app() -> typer.Typer:
 
 
 def test_the_help_of_an_option_reaches_the_rendered_help() -> None:
-    shown = " ".join(render_help(option_app(), []).split())
+    shown = flat_text(render_help(option_app(), []))
 
     assert cli_help.OPTION_HELP["--yes"] in shown
     assert cli_help.OPTION_HELP["--no-scan"] in shown
