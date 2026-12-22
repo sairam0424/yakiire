@@ -23,7 +23,13 @@ typed and raised before the planner runs (`E_UNKNOWN_PLUGIN`, details `reason`):
 6. the same comparison for a pin that a LAYER declares for this plugin and agent
    (`require_layer_pins`): the layers' own row of the plugin is the one that is applied, and it
    records the layer's pin. A layer pin of another plugin or of another agent is not this
-   request's and is not looked at.
+   request's and is not looked at;
+7. once the item plan is built (below), the same comparison for every plugin row that will be
+   applied (`require_planned_pins`), before the dry-run return and before the gate. A plugin
+   installs the plugins it depends on, and a layer that declares a dependency supplies its row
+   with the layer's pin, so a pin on a dependency that the catalog does not carry is refused
+   here (`E_VERSION_CONFLICT`, naming the dependency) with nothing written. The check reads the
+   rows of the plan, not the names of the request, so it covers a dependency of a dependency.
 
 Then the request is planned ALONE (a config of this one request: no other item of the base config
 is planned, hashed, gated or applied) and the plan is reduced to the requested scope and agent.
@@ -164,6 +170,7 @@ def install_plugin(
     )
     layered = _layered_ops(deps, catalog, state, disk, options, roots)
     plan = _item_plan(asked, layered, scope, agent)
+    require_planned_pins(plan, catalog)
     planned = _single_hash(plan)
     if dry_run:
         return InstallResult(plan, None, planned, True)
@@ -223,6 +230,19 @@ def require_layer_pins(
         if agent is not None and request.agents is not None and agent not in request.agents:
             continue
         require_pin_matches(request.name, request.version, catalog)
+
+
+def require_planned_pins(plan: InstallPlan, catalog: Catalog) -> None:
+    """Refuse a plugin row of the plan whose version differs from the catalog's for that plugin.
+
+    This is the check of what will actually be applied: a plugin installs the plugins it depends
+    on, and the row of a dependency is the layers' own when a layer declares it, so a layer pin
+    on a dependency (or on a dependency of a dependency) reaches the row. A removal carries the
+    version of the installed row, not a pin, and is not looked at. Nothing is written before this.
+    """
+    for op in plan.ops:
+        if op.kind == "plugin" and op.op != "remove" and op.plugin is not None:
+            require_pin_matches(op.plugin, op.version, catalog)
 
 
 def _require_pinned(plugin: CatalogPlugin, version: str | None) -> None:
