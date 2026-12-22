@@ -477,6 +477,14 @@ def test_the_changelog_no_longer_says_that_no_command_records_an_approval() -> N
     assert "no command withdraws one" in commands
 
 
+def test_security_no_longer_says_that_no_command_records_an_approval() -> None:
+    """The baseline limit says who records an approval now, and the old sentence is gone."""
+    assert NO_APPROVAL_YET not in squash(read_doc(SECURITY))
+    assert "The command that records an approval asks for your own terminal" in squash(
+        read_doc(SECURITY)
+    )
+
+
 def test_the_changelog_names_every_command_it_adds() -> None:
     """Each command of the two groups appears in the bullet that says the two groups are new."""
     bullet = _the_bullet_holding(_changelog_bullets(ADDED_SECTION), "`yakiire lock`")
