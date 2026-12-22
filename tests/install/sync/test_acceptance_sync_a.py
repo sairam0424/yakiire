@@ -23,6 +23,7 @@ userinfo; a failed fetch moves current; the background spawn waits for the child
 child is not recorded and survives.
 """
 
+import errno
 import json
 import os
 import stat
@@ -71,6 +72,7 @@ TERMINAL_ENV: Final[Mapping[str, str | None]] = {
     "TERMINAL_WIDTH": None,
 }
 JOIN_S: Final = 2.0
+TRANSIENT_RETRIES: Final = 3
 BACKGROUND_BUDGET_S: Final = 1.0
 PID: Final = 4242
 SYSTEM_PATH: Final = "/usr/bin:/bin"
@@ -117,7 +119,18 @@ def record(rig: kit.Rig, url: str) -> None:
 
 
 def marker_text(rig: kit.Rig) -> str:
-    return (rig.layout.current(kit.NAME) / MARKER).read_text()
+    """The text of the marker below `current`; a read that races the replacement of the symlink
+    can fail once with EINVAL on macOS (the old link is gone while the path is being read), so
+    EINVAL is retried a few times; every other error, and a repeated EINVAL, is raised (a gap is
+    ENOENT)."""
+    path = rig.layout.current(kit.NAME) / MARKER
+    for attempt in range(TRANSIENT_RETRIES):
+        try:
+            return path.read_text()
+        except OSError as exc:
+            if exc.errno != errno.EINVAL or attempt + 1 == TRANSIENT_RETRIES:
+                raise
+    raise AssertionError("unreachable")
 
 
 def world_holds(world: TempWorld, text: str) -> bool:
