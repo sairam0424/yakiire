@@ -37,14 +37,29 @@ in this order:
    error before the apply;
 6. `--no-exec` prints the plan and exits 0; for claude with `--ephemeral` it also prints the
    `CLAUDE_CODE_PLUGIN_DIRS` value (the real folders of the plugins the plan holds for claude,
-   joined with `os.pathsep`; only plugin ops, never the folder of a plugin for the sake of one
-   skill) and `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` when `-p` is in ARGS. Only those additions are
-   printed, never the environment. Otherwise `core.proc.exec_replace` is the ONLY exec path:
+   joined with `os.pathsep`; only plugin ops of the kinds install, update, repair and noop, chosen
+   by an allowlist, never the folder of a plugin for the sake of one skill) and
+   `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` when `-p` is in ARGS. Only those additions are printed,
+   never the environment. BEFORE a folder is printed every plugin of the list goes through the
+   read-only gate (the noop ones too): a plugin folder that holds `os.pathsep` is refused
+   (E_PATH_ESCAPE, it would split into two entries), and a deny or an ask (a preview can approve
+   nothing) is E_SECURITY_GATE, so a revoked plugin is never listed. Otherwise
+   `core.proc.exec_replace` is the ONLY exec path:
    argv[0] is the detected absolute path, the folder of that path (resolved) is the one trusted
    folder, the environment is `deps.environ()` and the function that replaces the process is
    `deps.exec_fn`, so no test replaces the test run. `ProcRefused`, `ProgramNotFound` and any
    other `ProcError` are E_AGENT_CMD_FAILED (exit 1) with the program name and the index of the
    argument at most, never its text.
+
+BEFORE the start, and after the report, every item of the plan that is already installed for
+this agent (the noop ops, drifted ones included; what was installed or updated by this run was
+gated by `gate_plan`) is asked of `deps.gate.decide`, with no question put to anyone: a deny whose
+reason is `revoked` is E_SECURITY_GATE (exit 3) and nothing is started. A skill is judged by the
+copy on disk (the resolved target folder, so a drifted copy is hashed as it is), a native plugin
+by its catalog folder and the hash of each of its member skill folders. LIMITS: only the items of
+the plan are asked (an installed item that the configuration does not name is not in it), and the
+native copy of a plugin is not hashed on disk; the library gate asks its revocation hook only
+for an outcome that would allow, so a `revoked` deny shows only when it reaches that point.
 
 D-8: claude is vetted by the rows of `core.proc_rules` (twice: the preflight above and
 `exec_replace` itself). The other agent programs (codex, opencode, cursor-agent or agent, gemini)
@@ -94,12 +109,15 @@ from yakiire.install.seam import AGENT_IDS, AgentId
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from yakiire.install.add_skill import InstallResult
-    from yakiire.install.catalog_model import Catalog
+    from yakiire.install.add_skill import InstallDeps, InstallResult
+    from yakiire.install.catalog_model import Catalog, CatalogPlugin, CatalogSkill
     from yakiire.install.cli_deps import ConfigBundle, EngineParts
+    from yakiire.install.gate import GateCandidate
+    from yakiire.install.gate_plan import GateKey
+    from yakiire.install.member_gate import MemberCandidate
     from yakiire.install.plan_model import InstallPlan
     from yakiire.install.roots import Roots
-    from yakiire.install.seam import AgentDetection
+    from yakiire.install.seam import AgentDetection, PlannedOp
 
 __all__ = ["RunFlags", "build_agent_app", "run_agent"]
 
@@ -107,6 +125,11 @@ AGENT_RUN_COMMAND: Final = "agent run"
 CLAUDE_AGENT: Final[AgentId] = "claude-code"
 PLUGIN_DIRS_VARIABLE: Final = "CLAUDE_CODE_PLUGIN_DIRS"
 SYNC_INSTALL_VARIABLE: Final = "CLAUDE_CODE_SYNC_PLUGIN_INSTALL"
+# The op kinds whose plugin folder an ephemeral run may list: an ALLOWLIST (never "not remove").
+EPHEMERAL_OPS: Final = frozenset({"install", "update", "repair", "noop"})
+# The op kinds that name an item that is already installed and that `gate_plan` did not gate.
+INSTALLED_OPS: Final = frozenset({"noop"})
+REASON_REVOKED: Final = "revoked"
 PRINT_FLAG: Final = "-p"
 MS_PER_SECOND: Final = 1000
 CLI_AGENT_INDEX_PATTERN: Final = re.compile(r"argument number (\d+)")
@@ -118,6 +141,8 @@ NOT_FOUND_MESSAGE: Final = "{agent} is not found on the search path"
 NOT_RUNNABLE_MESSAGE: Final = "{agent} was found but does not run"
 NOT_STARTED_MESSAGE: Final = "{program} was not started: {kind}"
 NOT_STARTED_AT: Final = "{program} was not started: {kind} at argument number {index}"
+SEPARATOR_REFUSED: Final = "a plugin folder holds the path-list separator and cannot be listed"
+REVOKED_REFUSED: Final = "{kind} {name} is revoked: the agent is not started"
 
 ArgsArgument = Annotated[
     list[str] | None, typer.Argument(metavar="ARGS", help=ARGUMENT_HELP["ARGS"], show_default=False)
@@ -320,20 +345,131 @@ def _reconcile(
     return result, parts
 
 
-def _ephemeral_env(plan: InstallPlan, catalog: Catalog, args: tuple[str, ...]) -> dict[str, str]:
-    """The additions of a claude `--ephemeral` run: the folders of the plugins the plan holds."""
+def _member_candidate(catalog: Catalog, plugin: CatalogPlugin) -> MemberCandidate:
+    """The gate candidate of a plugin: its folder and the strict hash of every member skill."""
+    from yakiire.install.member_gate import MemberCandidate, members_of
+
+    return MemberCandidate(
+        kind="plugin",
+        name=plugin.name,
+        origin=catalog.name,
+        tier=plugin.tier,
+        tree=plugin.path,
+        version=plugin.version,
+        member_hashes=members_of(plugin),
+    )
+
+
+def _ephemeral_plugins(plan: InstallPlan, catalog: Catalog) -> tuple[CatalogPlugin, ...]:
+    """The plugins whose folder an ephemeral run would list: claude plugin ops of the allowlist."""
     names = dict.fromkeys(
         op.name
         for op in plan.ops
-        if op.kind == "plugin" and op.agent == CLAUDE_AGENT and op.op != "remove"
+        if op.kind == "plugin" and op.agent == CLAUDE_AGENT and op.op in EPHEMERAL_OPS
     )
-    folders = [str(plugin.path) for name in names if (plugin := catalog.plugin(name)) is not None]
+    return tuple(plugin for name in names if (plugin := catalog.plugin(name)) is not None)
+
+
+def _require_listable(plugins: tuple[CatalogPlugin, ...]) -> None:
+    """A folder that holds the list separator would split into two entries: refuse it."""
+    for plugin in plugins:
+        if os.pathsep in str(plugin.path):
+            raise install_error(
+                "E_PATH_ESCAPE",
+                SEPARATOR_REFUSED,
+                {"reason": "path_separator", "plugin": plugin.name},
+            )
+
+
+def _ephemeral_env(plan: InstallPlan, deps: InstallDeps, args: tuple[str, ...]) -> dict[str, str]:
+    """The additions of a claude `--ephemeral` run: the folders of the plugins the plan holds.
+
+    Every plugin to be listed is gated first, read-only and without an asker or an override: a
+    deny, or an ask that nobody can answer in a preview, is E_SECURITY_GATE and nothing is listed.
+    """
+    from yakiire.install.gate import gate_all
+
+    catalog = deps.catalog_for(None)
+    plugins = _ephemeral_plugins(plan, catalog)
+    _require_listable(plugins)
+    gate_all(deps.gate, [_member_candidate(catalog, plugin) for plugin in plugins])
     env: dict[str, str] = {}
-    if folders:
-        env[PLUGIN_DIRS_VARIABLE] = os.pathsep.join(folders)
+    if plugins:
+        env[PLUGIN_DIRS_VARIABLE] = os.pathsep.join(str(plugin.path) for plugin in plugins)
     if PRINT_FLAG in args:
         env[SYNC_INSTALL_VARIABLE] = "1"
     return env
+
+
+def _catalog_skill(catalog: Catalog, key: GateKey) -> CatalogSkill | None:
+    """The one skill folder of the catalog that `key` names, or None."""
+    if key.plugin is not None:
+        owner = catalog.plugin(key.plugin)
+        found = () if owner is None else tuple(s for s in owner.skills if s.name == key.name)
+    else:
+        found = tuple(catalog.skills_named(key.name))
+    return found[0] if len(found) == 1 else None
+
+
+def _on_disk_trees(op: PlannedOp) -> tuple[Path, ...]:
+    """The installed copies of a skill op as they are on disk now (links resolved)."""
+    real = (Path(os.path.realpath(target)) for target in op.targets)
+    return tuple(tree for tree in real if tree.is_dir())
+
+
+def _skill_candidates(catalog: Catalog, key: GateKey, op: PlannedOp) -> list[GateCandidate]:
+    """One candidate per installed copy of the skill, else one over the catalog folder."""
+    from yakiire.install.gate import GateCandidate
+
+    skill = _catalog_skill(catalog, key)
+    parent = None if skill is None else catalog.plugin(skill.plugin)
+    trees = _on_disk_trees(op) or (() if skill is None else (skill.path,))
+    return [
+        GateCandidate(
+            kind="skill",
+            name=key.name,
+            origin=key.marketplace,
+            tier=None if parent is None else parent.tier,
+            tree=tree,
+            version=None if parent is None else parent.version,
+        )
+        for tree in trees
+    ]
+
+
+def _installed_candidates(
+    catalog: Catalog, key: GateKey, op: PlannedOp
+) -> list[GateCandidate | MemberCandidate]:
+    if key.kind == "plugin":
+        plugin = catalog.plugin(key.name)
+        return [] if plugin is None else [_member_candidate(catalog, plugin)]
+    return list(_skill_candidates(catalog, key, op))
+
+
+def _require_installed_not_revoked(plan: InstallPlan, deps: InstallDeps, agent: AgentId) -> None:
+    """A revocation hit on an item that is already installed for `agent` stops the start.
+
+    Only the ops `gate_plan` did not gate (noop, drifted ones included) are asked, one answer per
+    item and installed copy, through `deps.gate.decide`; no question is put to anyone and nothing
+    is written. A deny whose reason is `revoked` is E_SECURITY_GATE (exit 3).
+    """
+    from yakiire.install.gate_plan import key_of
+
+    catalog = deps.catalog_for(None)
+    wanted = {
+        (key_of(op), op.targets): op
+        for op in plan.ops
+        if op.agent == agent and op.op in INSTALLED_OPS
+    }
+    for (key, _targets), op in wanted.items():
+        for candidate in _installed_candidates(catalog, key, op):
+            outcome = deps.gate.decide(candidate)
+            if outcome.decision == "deny" and outcome.reason == REASON_REVOKED:
+                raise install_error(
+                    "E_SECURITY_GATE",
+                    REVOKED_REFUSED.format(kind=candidate.kind, name=candidate.name),
+                    {"reason": REASON_REVOKED, "item": candidate.name, "kind": candidate.kind},
+                )
 
 
 def _show_plan(plan: InstallPlan, roots: Roots, env: Mapping[str, str], *, as_json: bool) -> None:
@@ -392,8 +528,7 @@ def run_agent(deps: InstallCliDeps, flags: RunFlags) -> None:
         _maybe_sync(deps, roots, deps.config_for(roots, environ), environ, no_sync=flags.no_sync)
     result, parts = _reconcile(deps, roots, agent, flags)
     if binary is None:
-        catalog = parts.install_deps.catalog_for(None) if flags.ephemeral else None
-        env = {} if catalog is None else _ephemeral_env(result.plan, catalog, flags.args)
+        env = _ephemeral_env(result.plan, parts.install_deps, flags.args) if flags.ephemeral else {}
         _show_plan(result.plan, roots, env, as_json=as_json)
         return
     if result.report is None:
@@ -401,6 +536,7 @@ def run_agent(deps: InstallCliDeps, flags: RunFlags) -> None:
     status = cli_report.print_report(result.report, as_json=as_json, quiet=flags.quiet)
     if status:
         raise typer.Exit(status)
+    _require_installed_not_revoked(result.plan, parts.install_deps, agent)
     _start(deps, binary, flags.args, environ)
 
 
