@@ -31,6 +31,7 @@ The commands, with the words of `yakiire --help`:
 | `yakiire telemetry` | The experimental hook collector: init, enable, disable, hooks and status. top and unused, which are read-only and write nothing, also work under this name. |
 | `yakiire scan` | Checks on a skill folder. |
 | `yakiire lint` | Check a skill against the format rules. |
+| `yakiire lock` | Keep skills.lock, the record of the skills you reviewed and approved, and check what is installed against it. Each approval and each change is also written to an append-only ledger in the yakiire home. A lock entry records a review; it does not show that a skill is harmless, because the scan behind it is static: it reads files, runs nothing and calls no model. |
 
 `top` and `unused` read your session files and say what you used. `lint` and `scan` read the skill folders you name and say what is in them; they need no session file.
 
@@ -205,6 +206,7 @@ SAFE  score 0 (LOW)  scan_status pass  complete yes  risk R0  mode static  rules
 | `yakiire scan text [FILE]` | Scan a text with the eight text rules: standard input, or FILE when one is given. |
 | `yakiire scan rules` | List the static scan rules, with severity, confidence and where each one looks. |
 | `yakiire scan explain RULE` | Explain one scan rule: what it detects and how, its regexes, its examples. |
+| `yakiire scan baseline` | Approve a scan baseline: a file of findings you chose to live with. The file approves nothing by itself. scan --baseline honours it only when the ledger of the yakiire home holds a verified baseline event that names the hash of the file, the tier and the ruleset, and only the tiers domain and external honour a baseline at all. |
 
 **What SAFE means.** `SAFE` is the band of a score of 0 to 20, and a `scan_status` of `pass` is a complete scan in that band. It does not mean that the 38 rules found nothing: findings can be listed under it, so read the findings, not only the band. A low or a medium finding adds points and can leave the score in the band (an otherwise clean `SKILL.md` with `allowed-tools: Bash` is `SAFE` with the medium finding `SCAN-PERM-001`); a high finding puts the score at 21 or more and a critical finding at 51 or more, so those two are never listed under `SAFE`. It does not mean that the skill is safe. Exit status 0 means even less, since a `CAUTION` result exits 0 by default. The scan is static, it works with regular expressions and a walk of the Python syntax tree, and [SECURITY.md](SECURITY.md) lists what it cannot see.
 

@@ -219,6 +219,27 @@ class _DeferredTyper(typer.Typer):
         return getattr(self._built, name)
 
 
+class _DeferredLock(_DeferredTyper):
+    """The `lock` group, built from `yakiire.supplychain.cli_lock` the first time Typer reads it."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.supplychain.cli_lock import build_lock_app
+
+        return build_lock_app()
+
+
+class _DeferredBaseline(_DeferredTyper):
+    """The `scan baseline` group, built from `yakiire.supplychain.cli_baseline` on first use."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.supplychain.cli_baseline import build_baseline_app
+
+        return build_baseline_app()
+
+
+app.add_typer(_DeferredLock(), name="lock")
+scan_app.add_typer(_DeferredBaseline(), name="baseline")
+
 # [wave 2 lock and scan baseline (S12)] end
 # --- end of the wave 2 lane markers ------------------------------------------------------------
 
