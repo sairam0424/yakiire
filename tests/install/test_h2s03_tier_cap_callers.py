@@ -68,6 +68,10 @@ REVIEWED_SITES: Final[frozenset[Site]] = frozenset(
         # catalog
         (GATE_PLAN, "_skill_candidate", "candidate_of"),
         (GATE_PLAN, "_skill_candidate", "skill_item"),
+        # the experiment feed (wave 10, tranche T5): one gate candidate per skill, built from the
+        # capped catalog that run_feed is given
+        ("install/sync/feed.py", "_feed_candidate", "candidate_of"),
+        ("install/sync/feed.py", "_feed_candidate", "skill_item"),
     }
 )
 
