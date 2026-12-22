@@ -171,6 +171,42 @@ def pax_named(real_name: str, path: str) -> bytes:
     return archive(regular(FIRST_NAME), (info, b"x"), fmt=tarfile.PAX_FORMAT)
 
 
+def pax_global(headers: dict[str, str], *entries: Entry) -> bytes:
+    """A PAX archive that opens with one global header holding `headers`, then `entries`."""
+    buffer = io.BytesIO()
+    with tarfile.open(
+        fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT, pax_headers=headers
+    ) as out:
+        for info, data in entries:
+            out.addfile(info, io.BytesIO(data) if info.type == tarfile.REGTYPE else None)
+    return buffer.getvalue()
+
+
+def pax_records(name: str, data: bytes, records: dict[str, str]) -> Entry:
+    """A file of `data` whose extended header holds `records` exactly as given."""
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.pax_headers = dict(records)
+    return info, data
+
+
+def pax_archive(*entries: Entry) -> bytes:
+    return archive(*entries, fmt=tarfile.PAX_FORMAT)
+
+
+def _raw(entry: Entry) -> bytes:
+    """One member as header plus data padded to whole blocks, with no end blocks."""
+    info, data = entry
+    padded = data.ljust(-(-len(data) // BLOCK) * BLOCK, b"\0")
+    return info.tobuf(tarfile.GNU_FORMAT, "utf-8", "surrogateescape") + padded
+
+
+def global_between(headers: dict[str, str], before: Entry, after: Entry) -> bytes:
+    """`before`, then a global header holding `headers`, then `after`: a header mid-stream."""
+    header = tarfile.TarInfo.create_pax_global_header(headers)
+    return _raw(before) + header + _raw(after) + b"\0" * (2 * BLOCK)
+
+
 # --- the hostile set --------------------------------------------------------------------------
 
 
@@ -265,6 +301,31 @@ def hostile_cases(outside: Path) -> dict[str, HostileCase]:
         "negative-size": refused("unreadable", header_only("neg.bin", -5)),
         "negative-size-clean-tail": refused("unreadable", header_only("neg.bin", -5, b"\0" * 1024)),
         "sparse-pax-1-0": refused("bad_type", pax_sparse("sparse.bin", 100)),
+        "pax-global-size-negative": refused(
+            "bad_pax",
+            pax_global({"size": "-1000000000"}, regular(FIRST_NAME), regular("a"), regular("b")),
+        ),
+        "pax-global-path": refused(
+            "bad_pax", pax_global({"path": canary}, regular(FIRST_NAME), regular("a"))
+        ),
+        "pax-global-mid-stream": refused(
+            "bad_pax", global_between({"size": "-5"}, regular(FIRST_NAME), regular("a"))
+        ),
+        "pax-realsize-negative": refused(
+            "negative_size",
+            pax_archive(
+                regular(FIRST_NAME),
+                pax_records("neg.bin", b"x" * 10, {"GNU.sparse.realsize": "-5"}),
+            ),
+        ),
+        "pax-realsize-into-next-header": refused(
+            "unreadable",
+            pax_archive(
+                regular(FIRST_NAME),
+                pax_records("long.bin", b"x" * 10, {"GNU.sparse.realsize": "1500"}),
+                regular("next.bin"),
+            ),
+        ),
         "gzip": refused("unreadable", gzip.compress(after_good())),
         "empty-input": refused("unreadable", b""),
         "not-a-tar": refused("unreadable", b"this is not a tar archive" * 100),

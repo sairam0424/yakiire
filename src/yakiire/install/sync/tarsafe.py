@@ -1,7 +1,7 @@
 """Safe extraction of one hostile tar archive into the stage area of an `FsJail` (S03 5.8).
 
 A marketplace owner, or anyone who can push to its ref, chooses every byte of the archive, so the
-extractor keeps four rules:
+extractor keeps five rules:
 
 1. Read first, write after. Every member header is read and judged (type, name, size, caps,
    duplicates) before the first byte reaches the disk, so a refusal leaves the disk as it was.
@@ -13,10 +13,16 @@ extractor keeps four rules:
    own checks (no `..`, no link followed, owned folders only) stand behind the name checks here.
 4. Names and sizes are judged after tarfile merged the PAX and GNU long-name records, so a record
    that renames a member or claims another size cannot slip past a check made on the plain header.
+5. Nothing the archive says may widen what the checks see. tarfile lays a global PAX header over
+   every member after it and does so after its own offset arithmetic, so the one global header
+   allowed is the `comment` that `git archive` writes. A size set by any record must keep the
+   data of a member clear of the next header, and every path, whether named or only implied by a
+   longer one, counts against the same cap in a trie that holds one segment per level.
 
 PROPOSALS where the spec is silent: a symlink is refused even when it points inside the tree
 (an install never needs one); a name with a control character or a byte that is not UTF-8 is
-refused; the caps below; `extract_tar` returns the number of regular files it wrote; what follows
+refused; the caps below; a path deeper than 32 segments is refused; a member may carry 16 PAX
+records of 8 KiB in all; `extract_tar` returns the number of regular files it wrote; what follows
 the last member must be zero bytes (tarfile stops quietly at a header it cannot read, which would
 drop the rest of the archive without a word).
 
@@ -38,6 +44,10 @@ __all__ = [
     "DEFAULT_MAX_MEMBERS",
     "DEFAULT_MAX_MEMBER_BYTES",
     "DEFAULT_MAX_TOTAL_BYTES",
+    "MAX_GLOBAL_COMMENT_CHARS",
+    "MAX_PATH_DEPTH",
+    "MAX_PAX_BYTES",
+    "MAX_PAX_RECORDS",
     "RefusalReason",
     "TarCaps",
     "TarRefused",
@@ -45,7 +55,8 @@ __all__ = [
     "extract_tar",
 ]
 
-# Caps are PROPOSALS: 20,000 members, 20 MiB for one file and 256 MiB for all of them.
+# Caps are PROPOSALS: 20,000 entries (members and the folders their names imply), 20 MiB for one
+# file and 256 MiB for all of them.
 DEFAULT_MAX_MEMBERS: Final = 20_000
 DEFAULT_MAX_MEMBER_BYTES: Final = 20 * 1024 * 1024
 DEFAULT_MAX_TOTAL_BYTES: Final = 256 * 1024 * 1024
@@ -58,6 +69,11 @@ NAME_ENCODING: Final = "utf-8"
 NAME_ERRORS: Final = "surrogateescape"
 MAX_NAME_BYTES: Final = 1024
 MAX_SEGMENT_BYTES: Final = 255
+MAX_PATH_DEPTH: Final = 32
+MAX_PAX_RECORDS: Final = 16
+MAX_PAX_BYTES: Final = 8 * 1024
+GLOBAL_PAX_KEY: Final = "comment"
+MAX_GLOBAL_COMMENT_CHARS: Final = 256
 PLAIN_FILE_MODE: Final = 0o644
 EXECUTABLE_FILE_MODE: Final = 0o755
 ANY_EXECUTE_BIT: Final = 0o111
@@ -75,13 +91,16 @@ RefusalReason = Literal[
     "bad_name",
     "duplicate",
     "case_collision",
+    "negative_size",
+    "bad_pax",
     "unreadable",
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class TarCaps:
-    """The limits of one archive: how many members, how big one file, how big all files."""
+    """The limits of one archive: how many entries (members, and the folders their names imply),
+    how big one file, how big all files."""
 
     max_members: int = DEFAULT_MAX_MEMBERS
     max_member_bytes: int = DEFAULT_MAX_MEMBER_BYTES
@@ -151,23 +170,31 @@ def _open_archive(data: bytes) -> tarfile.TarFile:
 
 def _plan_of(archive: tarfile.TarFile, caps: TarCaps) -> list[_Entry]:
     budget = _Budget(caps)
-    names = _Names()
+    names = _Names(caps.max_members)
+    layout = _Layout()
     entries: list[_Entry] = []
     try:
         for member in archive:
-            entries.append(_entry_of(member, budget, names))
+            # `open` read the first member and the walk reads each later one, and tarfile takes a
+            # global header in while it moves to the member after it: so look before every member.
+            _check_global_headers(archive)
+            entries.append(_entry_of(member, budget, names, layout))
+        layout.close(archive.offset)
     except _TAR_FAILURES:
         raise TarRefused("unreadable") from None
     return entries
 
 
-def _entry_of(member: tarfile.TarInfo, budget: "_Budget", names: "_Names") -> _Entry:
-    budget.admit_member()
+def _entry_of(
+    member: tarfile.TarInfo, budget: "_Budget", names: "_Names", layout: "_Layout"
+) -> _Entry:
     is_folder = _is_folder(member)
     _check_name(member.name)
+    _check_pax_records(member)
     names.claim(member.name, is_folder=is_folder)
     if not is_folder:
         budget.admit_file(member.size)
+    layout.admit(member)
     return _Entry(member.name, is_folder, _file_mode(member.mode), member)
 
 
@@ -196,7 +223,10 @@ def _check_name(name: str) -> None:
         raise TarRefused("bad_name")
     if "\\" in name or any(_is_control(char) for char in name):
         raise TarRefused("bad_name")
-    for segment in name.split("/"):
+    segments = name.split("/")
+    if len(segments) > MAX_PATH_DEPTH:
+        raise TarRefused("bad_name")
+    for segment in segments:
         if segment in (".", "..") or len(segment.encode(NAME_ENCODING)) > MAX_SEGMENT_BYTES:
             raise TarRefused("bad_name")
 
@@ -205,20 +235,39 @@ def _is_control(char: str) -> bool:
     return ord(char) < FIRST_PRINTABLE or ord(char) == DELETE_CHAR
 
 
+def _check_global_headers(archive: tarfile.TarFile) -> None:
+    """Refuse every global PAX header but the single `comment` record that `git archive` writes.
+
+    tarfile copies a global record onto each member after it (the size, the path) once it has
+    found where the next header is, so a global `size` of -1000000000 would reach the byte budget
+    as a credit. A comment sets none of the fields we read, and its length is capped."""
+    headers = archive.pax_headers
+    if not headers:
+        return
+    comment = headers.get(GLOBAL_PAX_KEY)
+    if len(headers) != 1 or comment is None or len(comment) > MAX_GLOBAL_COMMENT_CHARS:
+        raise TarRefused("bad_pax")
+
+
+def _check_pax_records(member: tarfile.TarInfo) -> None:
+    """Cap the PAX records one member holds (its own and the global comment, merged by tarfile).
+    Nothing reads `member.pax_headers` after this: the size and the name are already fields."""
+    records = member.pax_headers
+    total = sum(len(key) + len(value) for key, value in records.items())
+    if len(records) > MAX_PAX_RECORDS or total > MAX_PAX_BYTES:
+        raise TarRefused("bad_pax")
+
+
 class _Budget:
-    """The member count, the size of one file and the total size of all files."""
+    """The size of one file and the total size of all files."""
 
     def __init__(self, caps: TarCaps) -> None:
         self._caps = caps
-        self._members = 0
         self._total = 0
 
-    def admit_member(self) -> None:
-        if self._members >= self._caps.max_members:
-            raise TarRefused("too_many_members")
-        self._members += 1
-
     def admit_file(self, size: int) -> None:
+        if size < 0:
+            raise TarRefused("negative_size")
         if size > self._caps.max_member_bytes:
             raise TarRefused("member_too_large")
         if self._total + size > self._caps.max_total_bytes:
@@ -226,43 +275,86 @@ class _Budget:
         self._total += size
 
 
+class _Layout:
+    """Where the data of each member ends: the next header may not start inside it.
+
+    tarfile finds the next header from the size in the header, and a size that a PAX record sets
+    later can differ, so a file could be read from the bytes of its neighbours. A valid archive
+    has no gap and no overlap, so this holds for every one of them."""
+
+    def __init__(self) -> None:
+        self._data_end = 0
+
+    def admit(self, member: tarfile.TarInfo) -> None:
+        if member.offset < self._data_end:
+            raise TarRefused("unreadable")
+        self._data_end = member.offset_data + member.size
+
+    def close(self, end_offset: int) -> None:
+        """`end_offset` is where tarfile found the end of the archive."""
+        if end_offset < self._data_end:
+            raise TarRefused("unreadable")
+
+
 def _name_key(name: str) -> str:
     """Canonical caseless form (Unicode D145): decompose, case-fold, decompose again. Names with
-    one key are one file on APFS, NTFS or HFS+, so the tree differs from the archive there."""
+    one key are one file on APFS, NTFS or HFS+, so the tree differs from the archive there. One
+    segment at a time gives the same key as the whole path, as no step makes or moves a '/'."""
     return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
 
 
-def _parents_of(name: str) -> list[str]:
-    parts = name.split("/")
-    return ["/".join(parts[:end]) for end in range(1, len(parts))]
+@dataclass(slots=True, eq=False)
+class _Node:
+    """One path: a member, or a folder that the name of a member implies."""
+
+    spelling: str
+    # Made on the first child, so a leaf (most paths) holds no table.
+    children: dict[str, "_Node"] | None = None
+    is_member: bool = False
+    is_file: bool = False
 
 
 class _Names:
-    """Every path the archive names or implies: no repeat, one spelling per key, and nothing is
-    both a file and a folder."""
+    """Every path the archive names or implies, in a trie keyed one segment per level: no repeat,
+    one spelling per key, nothing both a file and a folder, and at most `max_entries` paths."""
 
-    def __init__(self) -> None:
-        self._members: set[str] = set()
-        self._spelling: dict[str, str] = {}
-        self._file_keys: set[str] = set()
-        self._implied_folder_keys: set[str] = set()
+    def __init__(self, max_entries: int) -> None:
+        self._max_entries = max_entries
+        self._entries = 0
+        self._root = _Node("")
 
     def claim(self, name: str, *, is_folder: bool) -> None:
-        if name in self._members:
-            raise TarRefused("duplicate")
-        parents = _parents_of(name)
-        for path in (*parents, name):
-            if self._spelling.setdefault(_name_key(path), path) != path:
-                raise TarRefused("case_collision")
-        parent_keys = {_name_key(parent) for parent in parents}
-        if not parent_keys.isdisjoint(self._file_keys):
-            raise TarRefused("duplicate")
-        if not is_folder:
-            if _name_key(name) in self._implied_folder_keys:
+        segments = name.split("/")
+        node = self._root
+        for depth, segment in enumerate(segments):
+            node, created = self._descend(node, segment)
+            if created:
+                self._count_entry()
+            if depth < len(segments) - 1 and node.is_file:
                 raise TarRefused("duplicate")
-            self._file_keys.add(_name_key(name))
-        self._members.add(name)
-        self._implied_folder_keys.update(parent_keys)
+        if node.is_member or (not is_folder and node.children):
+            raise TarRefused("duplicate")
+        node.is_member = True
+        node.is_file = not is_folder
+
+    def _descend(self, parent: _Node, segment: str) -> tuple[_Node, bool]:
+        """The child of `parent` that `segment` names, made when new; (child, was_made)."""
+        if parent.children is None:
+            parent.children = {}
+        key = _name_key(segment)
+        child = parent.children.get(key)
+        if child is None:
+            child = _Node(segment)
+            parent.children[key] = child
+            return child, True
+        if child.spelling != segment:
+            raise TarRefused("case_collision")
+        return child, False
+
+    def _count_entry(self) -> None:
+        self._entries += 1
+        if self._entries > self._max_entries:
+            raise TarRefused("too_many_members")
 
 
 def _require_zero_tail(data: bytes, archive: tarfile.TarFile) -> None:
