@@ -8,4 +8,5 @@ OWNED: Final[dict[str, int]] = {
     "31/checks": 14,
     "32": 14,
 }
-PENDING: Final = frozenset(OWNED)
+LANDED: Final = frozenset({"17", "18"})
+PENDING: Final = frozenset(OWNED) - LANDED
