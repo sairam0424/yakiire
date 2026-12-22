@@ -22,6 +22,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,11 @@ EVAL_ENVIRONMENT = {"YAKIIRE_EVAL": "1"}
 EXTRA_EMITTED = 6
 EMITTED = 27 + EXTRA_EMITTED
 THREE_FIRST_MINUTE = 60  # the extra sessions start this many minutes before the clock
+MS_PER_SECOND = 1000
+# The clock of the story is noon UTC of a fixed day, not the wall clock: the story reaches up to 100
+# minutes back and the spool files are named by UTC date, so near midnight a wall clock would split
+# the story over two files.
+NOON_UTC_MS = int(datetime(2026, 12, 22, 12, 0, tzinfo=UTC).timestamp()) * MS_PER_SECOND
 
 #: What the story emits, by canonical event: the step-1 scenario plus the extra events.
 EMITTED_EVENTS = {
@@ -188,7 +194,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def story(tmp_path: Path) -> Story:
     home = s.make_home(tmp_path)
-    clock = s.FixedClock()
+    clock = s.FixedClock(NOON_UTC_MS)
     assert write_story(home, clock) == EMITTED
     return Story(home, clock)
 
@@ -507,7 +513,7 @@ def test_all_tools_group_emits_tool_called_and_a_skill_call_never_does(
     tmp_path: Path, conn: sqlite3.Connection
 ) -> None:
     home = s.make_home(tmp_path)
-    clock = s.FixedClock()
+    clock = s.FixedClock(NOON_UTC_MS)
     tools = ("Bash", "Read", "Edit")
     minute = 30
     for number, tool in enumerate(tools):
