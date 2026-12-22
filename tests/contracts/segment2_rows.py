@@ -273,7 +273,30 @@ T4: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4)
+# Tranche T5 (21 December 2026): wave 8 of segment 2 (the S03 apply lane). The guard test
+# test_h2s03_tier_cap_callers.py names the only places that may read tier data uncapped
+# (REVIEWED_SITES) and says that the gated apply path has to be added there on purpose, with review.
+# The new apply-lane modules build one gate candidate per skill from the capped catalog, which is
+# exactly that use. The owner answered the question in the session on 21 December 2026 ("Yes, add
+# the entries"); the entries are added to REVIEWED_SITES only, for new modules of this wave, and no
+# existing entry is changed or removed. The base is main as merged with PR #43.
+T5: Final = Tranche(
+    name="T5",
+    base="2409944523e2facc24eebed61c8f99fa761267e8",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_h2s03_tier_cap_callers.py": (
+                "OD15: owner-approved 21 December 2026, tranche T5, wave 8: REVIEWED_SITES gains "
+                "the entries of the new apply-lane modules that build a gate candidate from the "
+                "capped catalog (install/gate_plan.py and the later modules of the wave that do "
+                "the same); no existing entry is changed or removed (D-1, D-3)"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))

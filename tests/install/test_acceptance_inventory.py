@@ -351,7 +351,7 @@ def test_the_swap_seam_item_k_s03_11_belongs_to_step_7() -> None:
     assert write.K_OWNED["K-S03-11"] == 7
 
 
-K_LANDED_ITEMS: Final = frozenset({"K-S03-1", "K-S03-2"})
+K_LANDED_ITEMS: Final = frozenset({"K-S03-1", "K-S03-2", "K-S03-11"})
 """The K items whose test has landed: the two free real-claude probes of fine step 11."""
 
 
@@ -359,7 +359,9 @@ def test_only_the_landed_k_items_are_not_pending_and_only_they_have_tests() -> N
     assert frozenset(write.K_OWNED) - write.K_PENDING == K_LANDED_ITEMS
     named = {t.name for t in scan_tests() if K_TEST_RE.match(t.name)}
     assert named
-    assert all(name.startswith(("test_k_s03_01_", "test_k_s03_02_")) for name in named)
+    assert all(
+        name.startswith(("test_k_s03_01_", "test_k_s03_02_", "test_k_s03_11_")) for name in named
+    )
 
 
 # --- the checker on small worlds (so a blind checker cannot pass) ------------------------------
