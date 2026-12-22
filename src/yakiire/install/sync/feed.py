@@ -6,7 +6,9 @@ fault is a note (a fixed slug, never text from the feed) and the release is unto
 Order, whole file first: the ref is asked (`remote_sha`); a missing ref is no experiments and NO
 note. The archive is extracted into `experiments/<sha12>` (the newest one is kept), the file
 `.yakiire/experiments.json` is read through `safeio.read_untrusted_bytes` and checked by
-`core.arms.parse_feed` against the serial stored in `state/experiments.json`. `FeedRejected`
+`core.arms.parse_feed` against the serial stored for THIS marketplace in
+`state/experiments/<name>.json` (one record per marketplace: `sync` runs the feed of every
+marketplace, and a shared record let the sync of B overwrite the serial of A). `FeedRejected`
 becomes the note of its reason, exactly, and the last accepted feed stays in force.
 
 Then, per experiment of a wanted skill and in this order, a failure ignores only that experiment
@@ -67,7 +69,7 @@ from yakiire.install.sync.release import (
     prune,
 )
 from yakiire.install.sync.tarsafe import TarCaps, archive_output_limit
-from yakiire.install.sync.urls import check_sha
+from yakiire.install.sync.urls import check_name, check_sha
 from yakiire.install.tiers import TIER_ORDER
 
 SYNC_EXP_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -81,6 +83,8 @@ FEED_STATE_SCHEMA: Final = 1
 # the tiers an unsigned feed may reach: below `core` (spec line 480)
 FEED_FLOOR_TIERS: Final = frozenset(TIER_ORDER[:2])
 TREES_DIR: Final = "trees"
+FEED_STATE_DIR: Final = "experiments"
+FEED_STATE_SUFFIX: Final = ".json"
 STATE_MAX_BYTES: Final = 4096
 IDENTITY_MAX_BYTES: Final = 64 * 1024
 MAX_USER_REF_CHARS: Final = 512
@@ -175,8 +179,16 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_SERIAL
 
 
+def feed_state_path(layout: SyncLayout, name: str) -> Path:
+    """`state/experiments/<name>.json`: the anti-rollback record of ONE marketplace. The name goes
+    through the one-component guard of `urls`, so it cannot leave the folder, and no write of one
+    marketplace can reach the record of another."""
+    return layout.state_dir / FEED_STATE_DIR / f"{check_name(name)}{FEED_STATE_SUFFIX}"
+
+
 def read_stored_serial(state_file: Path, marketplace: str | None = None) -> int:
-    """The stored serial; a missing, corrupt or foreign (other marketplace) state reads as 0."""
+    """The stored serial; a missing, corrupt or foreign (names another marketplace) record reads
+    as 0."""
     document = _json_of(state_file, STATE_MAX_BYTES)
     if not isinstance(document, dict) or document.get("schema") != FEED_STATE_SCHEMA:
         return 0
@@ -422,18 +434,17 @@ def run_feed(
     raw, why = _read_feed(folder)
     if raw is None:
         return _noted(why or "schema_invalid:unreadable")
+    state_file = feed_state_path(layout, name)
     try:
-        feed = parse_feed(
-            raw, marketplace=name, min_serial=read_stored_serial(layout.experiments_state, name)
-        )
+        feed = parse_feed(raw, marketplace=name, min_serial=read_stored_serial(state_file, name))
     except FeedRejected as error:
         return _noted(error.reason)
     run = _Run(folder, commit, capped_catalog, real(release_dir), gate, revoked, hasher)
     decisions, notes = _decide(run, feed, user_ref, wanted_skills, native_only_skills)
     try:
-        write_feed_state(
-            layout.experiments_state, marketplace=name, commit=commit, serial=feed.serial, raw=raw
-        )
+        # the leaf is made private by write_feed_state; `state/` above it is ours too
+        ensure_private_directory(layout.state_dir)
+        write_feed_state(state_file, marketplace=name, commit=commit, serial=feed.serial, raw=raw)
     except (InstallError, OSError):
         return _noted(*notes, "state_write_failed")
     reports = tuple(_report_of(decision) for decision in decisions.values())

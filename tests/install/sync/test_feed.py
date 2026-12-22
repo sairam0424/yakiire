@@ -35,6 +35,7 @@ from yakiire.core.arms import MAX_FEED_BYTES
 from yakiire.install.sync.feed import (
     EXPERIMENTS_REF,
     ArmReport,
+    feed_state_path,
     read_stored_serial,
     read_user_ref,
     write_feed_state,
@@ -54,8 +55,13 @@ def feed_world(tmp_path: Path) -> FeedWorld:
     return build_world(tmp_path)
 
 
+def state_path(world_: FeedWorld) -> Path:
+    """The anti-rollback record of the marketplace of the world: one file per marketplace."""
+    return feed_state_path(world_.kit.layout, world_.kit.name)
+
+
 def state_of(world_: FeedWorld) -> dict[str, object]:
-    loaded = json.loads(world_.kit.layout.experiments_state.read_text())
+    loaded = json.loads(state_path(world_).read_text())
     assert isinstance(loaded, dict)
     return loaded
 
@@ -131,7 +137,7 @@ def test_a_bad_file_rejects_the_whole_feed_and_writes_no_state(
 
     assert (outcome.accepted, outcome.notes, outcome.serial) == (False, (reason,), None)
     assert outcome.decisions == {} and outcome.reports == ()
-    assert not feed_world.kit.layout.experiments_state.exists()
+    assert not state_path(feed_world).exists()
 
 
 def test_a_feed_over_256_kib_is_too_large(feed_world: FeedWorld) -> None:
@@ -140,7 +146,7 @@ def test_a_feed_over_256_kib_is_too_large(feed_world: FeedWorld) -> None:
     outcome = call_feed(feed_world, raw)
 
     assert outcome.notes == ("too_large",) and not outcome.accepted
-    assert not feed_world.kit.layout.experiments_state.exists()
+    assert not state_path(feed_world).exists()
 
 
 def test_a_missing_feed_file_is_a_note_and_not_a_failure(feed_world: FeedWorld) -> None:
@@ -155,13 +161,13 @@ def test_a_serial_below_the_stored_one_is_a_rollback_and_the_stored_feed_stays(
     feed_world: FeedWorld,
 ) -> None:
     call_feed(feed_world, feed_bytes(feed_world, serial=7))
-    stored = feed_world.kit.layout.experiments_state.read_bytes()
+    stored = state_path(feed_world).read_bytes()
 
     outcome = call_feed(feed_world, feed_bytes(feed_world, serial=5), sha=make_sha(0xE2))
 
     assert outcome.notes == ("serial_rollback",)
     assert outcome.decisions == {} and not outcome.accepted
-    assert feed_world.kit.layout.experiments_state.read_bytes() == stored
+    assert state_path(feed_world).read_bytes() == stored
 
 
 def test_an_equal_serial_is_accepted_and_a_higher_one_moves_the_state(
@@ -180,7 +186,7 @@ def test_the_serial_of_another_marketplace_does_not_block_this_one(
     feed_world: FeedWorld,
 ) -> None:
     write_feed_state(
-        feed_world.kit.layout.experiments_state,
+        state_path(feed_world),
         marketplace="labs",
         commit=SHA,
         serial=99,
@@ -202,7 +208,7 @@ def test_a_missing_experiments_ref_is_not_an_error_and_adds_no_note(
     assert (outcome.accepted, outcome.notes, outcome.serial) == (False, (), None)
     assert outcome.decisions == {} and outcome.reports == ()
     assert remote.calls == [("remote_sha", EXPERIMENTS_REF)]
-    assert not feed_world.kit.layout.experiments_state.exists()
+    assert not state_path(feed_world).exists()
 
 
 class _RacedRemote(FakeRemote):
@@ -261,7 +267,7 @@ def test_the_raw_user_ref_never_reaches_a_report_a_note_or_the_state(
     bad = call_feed(feed_world, feed_bytes(feed_world, serial=1), user_ref=probe)
 
     assert outcome.reports and sorted(outcome.reports[0].as_mapping()) == list(ARM_KEYS)
-    texts = [repr(outcome), repr(bad), feed_world.kit.layout.experiments_state.read_text()]
+    texts = [repr(outcome), repr(bad), state_path(feed_world).read_text()]
     assert all(probe not in text for text in texts)
     assert probe not in " ".join(outcome.notes + bad.notes)
 
