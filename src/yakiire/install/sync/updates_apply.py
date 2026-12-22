@@ -14,13 +14,19 @@ row of THIS marketplace (`updates.scopes_of`), in this order:
    candidate tree and keeps its `experiment:<exp_id>:candidate` note;
 2. `updates.update_ops_only`: only `update` ops of this marketplace in this scope root go on;
    an install, a repair, a remove, a noop, another marketplace and any other scope root never do;
-   then `_without_pinned`: an op that writes an item (a plugin, a skill, a skill folder) which
-   the EFFECTIVE config of the scope root pins to a version other than the one the release carries
-   is NOT applied (the pin is the owner's say, an unattended sync never overrides it). The pins
-   are read from the config, not from the ops: the plugin op that provides a pinned skill carries
-   the release's version, the pin sits on the skill request. The op is dropped and reported with
-   `E_VERSION_CONFLICT`; the other ops go on (a pin on one skill of a plugin holds back the op of
-   that skill, a native install of the plugin carries every skill and is held back whole);
+   then `_without_pinned`, which fails closed: the pin is the owner's say and an unattended sync
+   never overrides it. The pins are read from the EFFECTIVE config of the scope root, never from
+   the ops (the plugin op that provides a pinned skill carries the release's version, the pin sits
+   on the skill request). An op goes on only when no item it writes is pinned to a version other
+   than the one the release carries; every other op is dropped and reported with
+   `E_VERSION_CONFLICT`, and the ops that remain go on. The items an op writes are its plugin, its
+   skill, the plugin the catalog gives that skill (a pinned plugin holds back its skill ops even
+   when it has no op in this run), every skill of a native install and the folders it targets.
+   An op that writes the same (scope root, skill folder) as a dropped op is dropped too, whatever
+   it is about (agents that share `.agents/skills` share its folders), until no more are dropped.
+   A native install is dropped while the scope root pins a skill that its plugin does not provide
+   in the new catalog: the skill set of the installed plugin is unknown, so it may still carry a
+   skill that moved to another plugin or left the catalog;
 3. the gate, one `gate_plan` call per gate key (one skill folder, whatever the agents): a key the
    gate refuses (a deny, an `ask` that a run which cannot ask has no answer for, a planned hash that
    is not the hash the gate scanned) drops ITS ops only and is reported; the other keys go on. The
@@ -45,6 +51,14 @@ Known limit of this wave (documented in `gate_plan`): a candidate op carries the
 the gate scans the release tree of the catalog, so `gate_plan` refuses it with `plan_gate_mismatch`
 until the experiment-aware gate (plan step 22, CT-08) exists. The candidate is then reported in
 `failures` and the release stays installed; no candidate tree is ever applied without a token.
+
+Known limits of the pin check (the design of this check is closed; later findings are listed here):
+it holds back more than it must, never less. A pinned skill holds back every native install of its
+scope root that does not provide the skill, a skill name that two plugins ship ties an op to both
+plugins, and folders are compared by name and not by the target path of each agent. It reads only
+the effective config of ONE scope root and the new catalog: the pins of another scope root, and
+what the installed copy of a native plugin really carries, are not seen. A held-back update is
+reported again on every sync until the owner changes the pin; nothing here lifts it.
 """
 
 import sqlite3
@@ -207,36 +221,86 @@ def _pins_of(cfg: EffectiveConfig) -> Mapping[_ItemKey, tuple[str, ...]]:
     return {item: tuple(dict.fromkeys(versions)) for item, versions in found.items()}
 
 
+# One skill folder of one scope root: (scope root, folder name). The shared `.agents/skills` store
+# and the `.claude/skills` link of a skill are one folder, so the name is what is compared.
+_Folder = tuple[Path, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _Cause:
+    """Why an op is held back: the pin and the version the release carries."""
+
+    pin: _Pin
+    release_version: str | None
+
+
+def _carries_whole_plugin(op: PlannedOp) -> bool:
+    """A plugin op without a skill (a native install) carries every skill of its plugin."""
+    return op.kind == "plugin" and op.skill is None
+
+
+def _skill_of(op: PlannedOp) -> str | None:
+    """The skill an op is about: its `skill`, or its own name for a bare skill op."""
+    if op.skill is not None:
+        return op.skill
+    return op.name if op.kind == "skill" else None
+
+
 def _items_written_by(op: PlannedOp, catalog: Catalog) -> tuple[_ItemKey, ...]:
-    """The items whose content `op` writes: its plugin and its skill, every skill of a native
-    plugin install (it carries the whole plugin) and the skill folders it targets."""
+    """The items whose content `op` writes: its plugin, its skill, the plugin(s) the catalog gives
+    that skill (a skill op writes content of its parent, so the pin of a parent plugin holds it
+    back even when that plugin has no op in this run), every skill of a native plugin install (it
+    carries the whole plugin) and the skill folders it targets."""
     items: list[_ItemKey] = []
     if op.kind == "plugin":
         plugin_name = op.plugin or op.name
         items.append(("plugin", plugin_name))
-        if op.skill is None:
+        if _carries_whole_plugin(op):
             plugin = catalog.plugin(plugin_name)
             items.extend(
                 ("skill", skill.name) for skill in (() if plugin is None else plugin.skills)
             )
-    if op.skill is not None:
-        items.append(("skill", op.skill))
-    elif op.kind == "skill":
-        items.append(("skill", op.name))
+    skill_name = _skill_of(op)
+    if skill_name is not None:
+        items.append(("skill", skill_name))
+        items.extend(("plugin", parent.plugin) for parent in catalog.skills_named(skill_name))
     items.extend(("skill", target.name) for target in op.targets)
     return tuple(dict.fromkeys(items))
+
+
+def _unprovided_pin(
+    op: PlannedOp, catalog: Catalog, pins: Mapping[_ItemKey, tuple[str, ...]]
+) -> tuple[_Pin, str | None] | None:
+    """For a native install: the first pin on a skill that the plugin does not provide in this
+    catalog, with the version the release gives the plugin that does (None when none does). The
+    skill set of the INSTALLED plugin is unknown, so the install may still carry that skill (it
+    moved to another plugin or left the catalog) and the update could change it under its pin."""
+    if not _carries_whole_plugin(op):
+        return None
+    own = op.plugin or op.name
+    for (kind, name), versions in pins.items():
+        parents = catalog.skills_named(name)
+        if kind != "skill" or any(parent.plugin == own for parent in parents):
+            continue
+        provider = catalog.plugin(parents[0].plugin) if parents else None
+        return _Pin((kind, name), versions[0]), None if provider is None else provider.version
+    return None
 
 
 def _covering_pin(
     op: PlannedOp, catalog: Catalog, pins: Mapping[_ItemKey, tuple[str, ...]]
 ) -> tuple[_Pin, str | None] | None:
     """The first pin that differs from the release among the items `op` writes (with the version
-    the release carries), or the version `op` itself claims when that differs; None for no pin."""
+    the release carries), the first pin of a skill that a native install may still carry, or the
+    version `op` itself claims when that differs; None for no pin."""
     release_version = _release_version_of(op, catalog)
     for item in _items_written_by(op, catalog):
         for version in pins.get(item, ()):
             if version != release_version:
                 return _Pin(item, version), release_version
+    moved = _unprovided_pin(op, catalog, pins)
+    if moved is not None:
+        return moved
     if op.version is not None and op.version != release_version:
         return _Pin((op.kind, op.name), op.version), release_version
     return None
@@ -253,21 +317,74 @@ def _pin_refusal(op: PlannedOp, pin: _Pin, release_version: str | None) -> Insta
     )
 
 
+def _folder_refusal(op: PlannedOp, cause: _Cause) -> InstallError:
+    kind, name = cause.pin.item
+    return install_error(
+        CODE_PIN,
+        f"{op.kind} {printable(op.name)!r} writes a skill folder that an update held back for the "
+        f"pin of {kind} {printable(name)!r} also writes",
+        {"reason": "shares_folder_with_pinned"},
+    )
+
+
+def _folders_of(op: PlannedOp) -> frozenset[_Folder]:
+    return frozenset((op.scope_root, target.name) for target in op.targets)
+
+
+def _cause_of(op: PlannedOp, known: Mapping[_Folder, _Cause]) -> _Cause | None:
+    """The cause of the first folder of `op` that a held-back op writes, else None."""
+    return next((known[folder] for folder in sorted(_folders_of(op)) if folder in known), None)
+
+
+def _first_sharing(
+    live: Sequence[PlannedOp], known: Mapping[_Folder, _Cause]
+) -> tuple[PlannedOp, _Cause] | None:
+    for op in live:
+        cause = _cause_of(op, known)
+        if cause is not None:
+            return op, cause
+    return None
+
+
+def _hold_shared_folders(
+    kept: Sequence[PlannedOp], causes: Mapping[_Folder, _Cause]
+) -> tuple[tuple[PlannedOp, ...], tuple[OpOutcome, ...]]:
+    """The ops of `kept` that share no folder with a held-back op, and a failed outcome for each
+    op held back for sharing one. An op held back for a folder holds its other folders too, so the
+    check runs again until no more ops are held, whatever the order of the ops."""
+    live = list(kept)
+    known = dict(causes)
+    held: list[OpOutcome] = []
+    while (hit := _first_sharing(live, known)) is not None:
+        op, cause = hit
+        live = [other for other in live if other is not op]
+        held.extend(_failed((op,), _folder_refusal(op, cause)))
+        for folder in _folders_of(op):
+            known.setdefault(folder, cause)
+    return tuple(live), tuple(held)
+
+
 def _without_pinned(
     updates: InstallPlan, catalog: Catalog, pins: Mapping[_ItemKey, tuple[str, ...]]
 ) -> tuple[InstallPlan, tuple[OpOutcome, ...]]:
-    """`updates` without the ops that write an item pinned to a version the release does not
-    carry, and a failed outcome for each dropped op: such an op would put the newer release's
-    content under the pinned version (or, for a plugin op, under an unpinned one)."""
+    """`updates` without the ops that the pins hold back, and a failed outcome for each dropped op.
+    An op is dropped when it writes an item pinned to a version the release does not carry (such
+    an op would put the newer release's content under the pinned version), when a native install
+    may still carry a pinned skill that its plugin no longer provides, and when it writes a skill
+    folder that a dropped op writes (agents share `.agents/skills`)."""
     kept: list[PlannedOp] = []
     refused: list[OpOutcome] = []
+    causes: dict[_Folder, _Cause] = {}
     for op in updates.ops:
         found = _covering_pin(op, catalog, pins)
         if found is None:
             kept.append(op)
-        else:
-            refused.extend(_failed((op,), _pin_refusal(op, *found)))
-    return replace(updates, ops=tuple(kept)), tuple(refused)
+            continue
+        refused.extend(_failed((op,), _pin_refusal(op, *found)))
+        for folder in _folders_of(op):
+            causes.setdefault(folder, _Cause(*found))
+    live, shared = _hold_shared_folders(kept, causes)
+    return replace(updates, ops=live), (*refused, *shared)
 
 
 class ReconcileUpdates:
