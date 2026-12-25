@@ -190,6 +190,56 @@ app.command("doctor")(doctor)
 # [wave 2 telemetry and dash (S05)] end
 #
 # [wave 2 lock and scan baseline (S12)] begin
+
+
+class _DeferredTyper(typer.Typer):
+    """A group that Typer sees as empty until it reads it, and that then builds the real app once.
+
+    Typer reads `info`, `registered_commands`, `registered_groups` and `registered_callback` of a
+    mounted app when it builds the command tree (every real call and every help page), not when
+    the app is mounted. Those four are removed here, so they are forwarded, with every other
+    public name, to the app that `_build` makes on first use. `import yakiire.cli` therefore
+    loads none of the modules behind a mounted group (IC-13).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        for name in ("info", "registered_commands", "registered_groups", "registered_callback"):
+            delattr(self, name)
+        self._built: typer.Typer | None = None
+
+    def _build(self) -> typer.Typer:
+        raise NotImplementedError
+
+    def __getattr__(self, name: str) -> object:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if self._built is None:
+            self._built = self._build()
+        return getattr(self._built, name)
+
+
+class _DeferredLock(_DeferredTyper):
+    """The `lock` group, built from `yakiire.supplychain.cli_lock` the first time Typer reads it."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.supplychain.cli_lock import build_lock_app
+
+        return build_lock_app()
+
+
+class _DeferredBaseline(_DeferredTyper):
+    """The `scan baseline` group, built from `yakiire.supplychain.cli_baseline` on first use."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.supplychain.cli_baseline import build_baseline_app
+
+        return build_baseline_app()
+
+
+app.add_typer(_DeferredLock(), name="lock")
+scan_app.add_typer(_DeferredBaseline(), name="baseline")
+
 # [wave 2 lock and scan baseline (S12)] end
 # --- end of the wave 2 lane markers ------------------------------------------------------------
 

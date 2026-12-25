@@ -58,7 +58,7 @@ F02_ROWS: Final = [
     "SKILL.md never mentions it | conf 0.5 | +5.0",
 ]
 F02_REPORT_SHA256: Final = "d130de7a496eb00bb660588756b898c6a586c69dfa1588bc466783445c30659d"
-GROUP_COMMANDS: Final = ["hash", "skill", "plugin", "text", "rules", "explain"]
+GROUP_COMMANDS: Final = ["hash", "skill", "plugin", "text", "rules", "explain", "baseline"]
 OPTIONS_IT_HAS_NOT: Final = ["--record", "--output", "--skillspector", "--baseline", "--tier"]
 F02_RELATIVE: Final = "tests/fixtures/security/f02-curlbash"
 FAIL_ON_SENTENCE: Final = (

@@ -663,4 +663,26 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             opt("unused", "--all"),
         ),
     ),
+    Entry(
+        "- **Policy keys that change",
+        (
+            cmd("", "lock policy check", "lock policy show"),
+            code("fail_on", "tenant_domains", "unsanctioned"),
+        ),
+    ),
+    Entry(
+        "- **A revocation feed is not",
+        (
+            cmd("", "lock revoke"),
+            opt("lock revoke", "--import"),
+        ),
+    ),
+    Entry(
+        "- **The ledger has no key.**",
+        (
+            code("ledger_tampered", "mirror_truncated"),
+            cmd("", "lock ledger verify"),
+            opt("lock ledger verify", "--anchor"),
+        ),
+    ),
 )

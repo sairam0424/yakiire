@@ -227,7 +227,7 @@ def test_the_scan_group_lists_hash_rules_and_explain_and_nothing_else_so_far() -
     shown = _plain(runner.invoke(app, ["scan", "--help"]).output)
     for name in ("hash", "rules", "explain"):
         assert re.search(rf"\b{name}\b", shown), name
-    for absent in ("discover", "delta", "baseline", "hook", "doctor"):
+    for absent in ("discover", "delta", "hook", "doctor"):
         assert not re.search(rf"\b{absent}\b", shown), absent
 
 
