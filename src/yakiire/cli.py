@@ -1,11 +1,14 @@
 """The `yakiire` command (alias `yk`)."""
 
+import functools
 import json
 import signal
+from collections.abc import MutableMapping
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Final
 
 import typer
+from typer.core import TyperGroup
 
 import yakiire
 from yakiire.core.cli_doctor import doctor
@@ -192,35 +195,43 @@ app.command("doctor")(doctor)
 # [wave 2 lock and scan baseline (S12)] begin
 
 
-class _DeferredTyper(typer.Typer):
-    """A group that Typer sees as empty until it reads it, and that then builds the real app once.
+class _DeferredGroup(TyperGroup):
+    """A mounted group that imports its commands only when it is run or looked into.
 
-    Typer reads `info`, `registered_commands`, `registered_groups` and `registered_callback` of a
-    mounted app when it builds the command tree (every real call and every help page), not when
-    the app is mounted. Those four are removed here, so they are forwarded, with every other
-    public name, to the app that `_build` makes on first use. `import yakiire.cli` therefore
-    loads none of the modules behind a mounted group (IC-13).
+    Typer builds every mounted app each time it builds the command tree, so the root mounts this
+    placeholder instead: it has a name and one line of help, which is all a parent's `--help`
+    reads. Running the group (`make_context`) or listing its commands builds the real app once,
+    as an eager mount would have. `import yakiire.cli` and every other command therefore load
+    no module behind the group (IC-13, and no `yakiire.supplychain` module outside `scan`).
     """
-
-    def __init__(self) -> None:
-        super().__init__()
-        for name in ("info", "registered_commands", "registered_groups", "registered_callback"):
-            delattr(self, name)
-        self._built: typer.Typer | None = None
 
     def _build(self) -> typer.Typer:
         raise NotImplementedError
 
-    def __getattr__(self, name: str) -> object:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        if self._built is None:
-            self._built = self._build()
-        return getattr(self._built, name)
+    @functools.cached_property
+    def _real(self) -> TyperGroup:
+        holder = typer.Typer()
+        holder.add_typer(self._build(), name=self.name)
+        real = typer.main.get_group(holder).commands[str(self.name)]
+        assert isinstance(real, TyperGroup)
+        return real
+
+    @property
+    def commands(self) -> MutableMapping[str, Any]:
+        return self._real.commands
+
+    @commands.setter
+    def commands(self, value: object) -> None:
+        """Typer hands the placeholder its own empty mapping here; the real one is used."""
+
+    def make_context(
+        self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
+    ) -> Any:
+        return self._real.make_context(info_name, args, parent=parent, **extra)
 
 
-class _DeferredLock(_DeferredTyper):
-    """The `lock` group, built from `yakiire.supplychain.cli_lock` the first time Typer reads it."""
+class _DeferredLock(_DeferredGroup):
+    """The `lock` group, built from `yakiire.supplychain.cli_lock` when it is first needed."""
 
     def _build(self) -> typer.Typer:
         from yakiire.supplychain.cli_lock import build_lock_app
@@ -228,8 +239,8 @@ class _DeferredLock(_DeferredTyper):
         return build_lock_app()
 
 
-class _DeferredBaseline(_DeferredTyper):
-    """The `scan baseline` group, built from `yakiire.supplychain.cli_baseline` on first use."""
+class _DeferredBaseline(_DeferredGroup):
+    """The `scan baseline` group, built from `yakiire.supplychain.cli_baseline` when needed."""
 
     def _build(self) -> typer.Typer:
         from yakiire.supplychain.cli_baseline import build_baseline_app
@@ -237,8 +248,25 @@ class _DeferredBaseline(_DeferredTyper):
         return build_baseline_app()
 
 
-app.add_typer(_DeferredLock(), name="lock")
-scan_app.add_typer(_DeferredBaseline(), name="baseline")
+# The one line each group shows in its parent's `--help`. A copy of `lock_help.GROUP_HELP` and
+# `lock_help.BASELINE_GROUP_HELP`, because reading those would import the package; a test keeps
+# the copies equal to the originals.
+_LOCK_SUMMARY: Final = (
+    "Keep skills.lock, the record of the skills you reviewed and approved, and check what is "
+    "installed against it. Each approval and each change is also written to an append-only "
+    "ledger in the yakiire home. A lock entry records a review; it does not show that a "
+    "skill is harmless, because the scan behind it is static: it reads files, runs nothing "
+    "and calls no model."
+)
+_BASELINE_SUMMARY: Final = (
+    "Approve a scan baseline: a file of findings you chose to live with. The file approves "
+    "nothing by itself. scan --baseline honours it only when the ledger of the yakiire home "
+    "holds a verified baseline event that names the hash of the file, the tier and the "
+    "ruleset, and only the tiers domain and external honour a baseline at all."
+)
+
+app.add_typer(typer.Typer(cls=_DeferredLock, help=_LOCK_SUMMARY), name="lock")
+scan_app.add_typer(typer.Typer(cls=_DeferredBaseline, help=_BASELINE_SUMMARY), name="baseline")
 
 # [wave 2 lock and scan baseline (S12)] end
 # --- end of the wave 2 lane markers ------------------------------------------------------------
