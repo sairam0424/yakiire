@@ -42,6 +42,8 @@ What is read of a plugin:
   read is also a `layout-invalid` issue at that file (`surfaces`).
 - the names in the plugin root are compared casefolded for those components, and an entry that is
   a component folder in another letter case is a `layout-invalid` issue in every tier.
+- a `skills`, `commands` or `agents` key in the parsed manifest is a `layout-invalid` issue at
+  plugin.json in every tier: only the default folders are read (`surfaces`).
 
 A folder inside a plugin that cannot be listed is read as empty here: the folder hasher walks the
 same tree and refuses it as `unlistable`, and that refusal is the one report of it.
@@ -100,7 +102,11 @@ from yakiire.market.listing import (
 )
 from yakiire.market.models import DiscoveryIssue, PluginRecord, SkillRecord, Tier
 from yakiire.market.ports import Ports, TreeManifestLike
-from yakiire.market.surfaces import case_variant_issues, unreadable_frontmatter_issues
+from yakiire.market.surfaces import (
+    case_variant_issues,
+    custom_path_issues,
+    unreadable_frontmatter_issues,
+)
 
 __all__ = ["CoreFolderHasher", "discover_plugins", "frontmatter_hooks_state"]
 
@@ -722,6 +728,7 @@ def _read_plugin(
         issues.append(DiscoveryIssue("name-too-long", rel, "plugin"))
     manifest = _load_manifest(plugin_abs, rel, cfg.limits.max_config_bytes)
     issues.extend(manifest.issues)
+    issues.extend(custom_path_issues(rel, manifest.data))
     tree, hash_issues = _hash_of(Path(plugin_abs), rel, ports, cfg.limits)
     issues.extend(hash_issues)
     label = manifest.name or placement.name

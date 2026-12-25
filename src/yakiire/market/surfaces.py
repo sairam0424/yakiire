@@ -12,19 +12,26 @@ The detail is fixed text: nothing read from the file is carried into a finding.
 letter case (`Hooks`, `BIN`), in every tier. A default macOS disk loads such an entry as the
 component, while a disk that tells the cases apart does not, so what CI judged is not what a user
 runs. Its detail names the entry, which casefolds to one of the fixed names below.
+
+`custom_path_issues` refuses the `skills`, `commands` and `agents` keys of `plugin.json`, in every
+tier and whatever their value. Claude Code loads what such a key points at, and no check reads it,
+so the default folder is the only place for a skill, a command or an agent. Its detail names the
+key, one of the three, and never the value.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Final
 
 from yakiire.market.models import DiscoveryIssue
 
-__all__ = ["case_variant_issues", "unreadable_frontmatter_issues"]
+__all__ = ["case_variant_issues", "custom_path_issues", "unreadable_frontmatter_issues"]
 
 # The folders of a plugin that Claude Code loads, in the spelling it documents.
 _COMPONENT_FOLDERS: Final = frozenset(
     {"skills", "commands", "agents", "hooks", "bin", "monitors", "workflows"}
 )
+# The keys of plugin.json that add a place of their own for a skill, a command or an agent.
+_CUSTOM_PATH_KEYS: Final = ("skills", "commands", "agents")
 _UNREADABLE_DETAIL: Final = (
     "the frontmatter cannot be read (not closed, too large or not YAML), "
     "so hooks cannot be ruled out"
@@ -48,3 +55,26 @@ def case_variant_issues(rel: str, names: Iterable[str]) -> tuple[DiscoveryIssue,
             detail = f"{name} differs only in letter case from {folded}; rename it"
             found.append(DiscoveryIssue("layout-invalid", f"{rel}/{name}", detail))
     return tuple(found)
+
+
+def custom_path_issues(
+    rel: str, manifest: Mapping[str, object] | None
+) -> tuple[DiscoveryIssue, ...]:
+    """A `layout-invalid` issue for each custom component path key that `manifest` has.
+
+    `rel` is the plugin folder from the checkout root and `manifest` the parsed plugin.json. None
+    gives no issue: a manifest that cannot be read has its own `manifest-*` issue already.
+    """
+    if manifest is None:
+        return ()
+    path = f"{rel}/.claude-plugin/plugin.json"
+    return tuple(
+        DiscoveryIssue(
+            "layout-invalid",
+            path,
+            f"plugin.json sets {key}, a custom component path that no check reads; "
+            "keep the default folder",
+        )
+        for key in _CUSTOM_PATH_KEYS
+        if key in manifest
+    )
