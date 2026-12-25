@@ -194,3 +194,24 @@ def test_a_rejected_import_counts_nothing(conn: sqlite3.Connection) -> None:
     assert (outcome.status, outcome.reason, outcome.kept) == ("rejected", "feed_serial_rollback", 0)
     assert _rows(conn) == [("import", "active", "bad")]
     assert _serials(conn) == [("import", 5)]
+
+
+def test_a_named_feed_keeps_its_active_revocation_too(conn: sqlite3.Connection) -> None:
+    """The row is found by its source; the feed id only keys the serial of the feed."""
+
+    def named(serial: int, entry: Mapping[str, object]) -> FeedImport:
+        return import_feed(
+            conn,
+            _feed(serial, entry),
+            "import",
+            NOW,
+            authentic=True,
+            tighten_only=True,
+            feed_id="team",
+        )
+
+    named(1, skill_entry())
+    outcome = named(2, _withdrawn())
+
+    assert (outcome.status, outcome.kept) == ("applied", 1)
+    assert probe(conn, skill=BASIC) is not None
