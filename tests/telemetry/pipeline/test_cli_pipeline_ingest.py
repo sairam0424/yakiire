@@ -12,6 +12,7 @@ import gzip
 import json
 import sqlite3
 import stat
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -29,6 +30,11 @@ EXIT_RUNTIME: Final[int] = 1
 EXIT_USAGE: Final[int] = 2
 LONG_RESOURCE_ID: Final[str] = "ur-ingest-canary-3b7f20c1"
 LONG_RECORD_ID: Final[str] = "u-ingest-canary-84d1e6a9"
+MS_PER_SECOND: Final[int] = 1000
+# The clock of the scenario is noon UTC of a fixed day, not the wall clock: the scenario reaches up
+# to 100 minutes back and the spool files are named by UTC date, so near midnight a wall clock would
+# split the spool over two files.
+NOON_UTC_MS: Final[int] = int(datetime(2026, 12, 22, 12, 0, tzinfo=UTC).timestamp()) * MS_PER_SECOND
 REPLAY_KEYS: Final[frozenset[str]] = frozenset(
     {"schema", "mode", "records_total", "accepted", "duplicate", "rejected"}
 )
@@ -111,7 +117,7 @@ def _mode(path: Path) -> int:
 
 def _spooled_home(root: Path) -> tuple[Path, int]:
     home = support.make_home(root)
-    emitted = support.write_scenario(home, support.FixedClock())
+    emitted = support.write_scenario(home, support.FixedClock(NOON_UTC_MS))
     return home, emitted
 
 

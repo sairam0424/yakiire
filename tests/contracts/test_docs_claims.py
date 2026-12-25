@@ -154,7 +154,7 @@ def test_the_readme_says_what_is_not_built_yet(item: str) -> None:
     assert item in squash(section(read_doc(README), "Limits you should know"))
 
 
-@pytest.mark.parametrize("words", [("scan", "baseline"), ("scan", "doctor")])
+@pytest.mark.parametrize("words", [("scan", "doctor")])
 def test_what_the_readme_says_is_not_built_is_not_a_command(words: tuple[str, ...]) -> None:
     result = RUNNER.invoke(app, list(words))
     assert result.exit_code == 2 and "No such command" in result.output

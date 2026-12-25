@@ -33,7 +33,7 @@ SHOWN_CHARS: Final = 40
 FORBIDDEN_FLAG: Final = "--accept-" + "command"
 PLUGIN_PROGRAMS: Final = frozenset({"claude", "codex"})
 ARGV_NAME_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
-USERINFO_RE: Final = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@")
+USERINFO_RE: Final = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/\s]*@")
 
 
 @dataclass(frozen=True, slots=True)

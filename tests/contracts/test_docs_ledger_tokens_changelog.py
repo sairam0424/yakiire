@@ -482,6 +482,10 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
     ),
     Entry(
+        "- `yakiire lock` (status, le",
+        (cmd("", "yakiire lock", "yakiire scan baseline add", "scan baseline add"),),
+    ),
+    Entry(
         "- `yakiire scan plugin` read",
         (
             cmd("", "yakiire scan plugin"),
@@ -528,5 +532,13 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **The shadow copy of a lin",
         (rule("SCAN-INJ-001", "SCAN-INJ-004", "SCAN-INJ-007"),),
+    ),
+    Entry(
+        "- **What the design document",
+        (
+            opt("scan baseline add", "--tier"),
+            cmd("", "scan baseline add"),
+            code("lock_write_failed"),
+        ),
     ),
 )

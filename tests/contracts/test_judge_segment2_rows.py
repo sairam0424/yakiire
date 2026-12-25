@@ -134,6 +134,20 @@ PINS: Final = {
         "test_rows": 1,
         "test_digest": "8fab3ddf29ff4b774417e98c09cbcd9cdf41808bcef0c5398f7de36d42a83a81",
     },
+    "T6": {
+        "base": "8c721ee15c671573b29cc68c0b34def533e2e555",
+        "src_rows": 0,
+        "src_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "test_rows": 1,
+        "test_digest": "024a7f9979db78f5ae87c8a41319dc90d6060ba4bfae0d16133ad382a8be76ac",
+    },
+    "T7": {
+        "base": "8c721ee15c671573b29cc68c0b34def533e2e555",
+        "src_rows": 2,
+        "src_digest": "804ef28c8becf5d32010743a41ca955e2d1d6113818b2b772b632cb64dbc572e",
+        "test_rows": 2,
+        "test_digest": "570227e51e59cb891de67a4c52976d89215f8309a37faea853af1411d9529b76",
+    },
     "T8": {
         "base": "d4f36ceaf88499f66c5966195f1df5af283bf7f0",
         "src_rows": 3,
