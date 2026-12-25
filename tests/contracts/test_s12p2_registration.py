@@ -147,14 +147,18 @@ def test_baseline_commands_through_the_root_touch_nothing_in_a_clean_home(tmp_pa
     assert [path.name for path in tmp_path.iterdir()] == ["home"]
 
 
-def test_building_the_command_tree_adds_no_database_or_yaml_module(tmp_path: Path) -> None:
+def test_the_lock_modules_load_only_when_a_group_is_looked_into(tmp_path: Path) -> None:
     script = (
         "import json, sys\n"
         "import yakiire.cli as cli\n"
         "import typer.main\n"
         "before = set(sys.modules)\n"
-        "typer.main.get_command(cli.app)\n"
-        "print(json.dumps(sorted(set(sys.modules) - before)))\n"
+        "root = typer.main.get_command(cli.app)\n"
+        "built = set(sys.modules) - before\n"
+        "list(root.commands['lock'].commands)\n"
+        "list(root.commands['scan'].commands['baseline'].commands)\n"
+        "walked = set(sys.modules) - before\n"
+        "print(json.dumps({'built': sorted(built), 'walked': sorted(walked)}))\n"
     )
     done = subprocess.run(
         [sys.executable, "-I", "-c", script],
@@ -166,10 +170,11 @@ def test_building_the_command_tree_adds_no_database_or_yaml_module(tmp_path: Pat
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    added = set(json.loads(done.stdout))
+    added = json.loads(done.stdout)
+    assert [name for name in added["built"] if name.startswith("yakiire.supplychain")] == []
     for module in NEW_COMMAND_MODULES:
-        assert module in added, f"{module} was not loaded, so the check proves nothing"
-    heavy = sorted(name for name in added if name.startswith(HEAVY_PREFIXES))
+        assert module in added["walked"], f"{module} was not loaded, so the check proves nothing"
+    heavy = sorted(name for name in added["walked"] if name.startswith(HEAVY_PREFIXES))
     assert heavy == []
 
 
