@@ -170,14 +170,24 @@ def _absolute_entries(path_text: str) -> str:
     return os.pathsep.join(item for item in path_text.split(os.pathsep) if os.path.isabs(item))
 
 
+def _on_absolute_folders(name: str) -> str | None:
+    """The first `name` on an absolute folder of PATH. Each folder is given with the name: for a
+    bare name Windows searches the working folder first, even when a search path is passed."""
+    # with no PATH at all the system default is read the same way, its `.` entry dropped
+    for folder in _absolute_entries(os.environ.get("PATH", os.defpath)).split(os.pathsep):
+        if folder:
+            found = shutil.which(os.path.join(folder, name))
+            if found is not None:
+                return found
+    return None
+
+
 def _find(claude_bin: str | None) -> str | None:
     """The absolute path of the program, or None. It is made absolute here because the program is
     started in another folder, where a relative path would lead somewhere else."""
-    path_text = os.environ.get("PATH")
-    # with no PATH at all `which` takes its own default, which names system folders only; a text
-    # with nothing left in it finds nothing
-    search = None if path_text is None else _absolute_entries(path_text)
-    found = shutil.which(_program_name(claude_bin), path=search)
+    name = _program_name(claude_bin)
+    # a name with a folder part was chosen by the caller and is looked for where it says
+    found = shutil.which(name) if os.path.dirname(name) else _on_absolute_folders(name)
     return None if found is None else os.path.abspath(found)
 
 

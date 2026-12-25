@@ -236,11 +236,15 @@ def default_hook_path() -> str | None:
     beside = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "yakiire-hook")
     if os.path.isfile(beside) and os.access(beside, os.X_OK):
         return beside
-    path_text = os.environ.get("PATH")
-    # with no PATH at all `which` takes its own default; a text with nothing left finds nothing
-    search = None if path_text is None else _absolute_entries(path_text)
-    found = shutil.which("yakiire-hook", path=search)
-    return os.path.abspath(found) if found else None
+    # each folder is given with the name: for a bare name Windows searches the working folder
+    # first, even when a search path is passed. With no PATH the system default is read the same
+    # way, its `.` entry dropped
+    for folder in _absolute_entries(os.environ.get("PATH", os.defpath)).split(os.pathsep):
+        if folder:
+            found = shutil.which(os.path.join(folder, "yakiire-hook"))
+            if found:
+                return os.path.abspath(found)
+    return None
 
 
 def _resolve_exe(exe: str | None) -> str:
