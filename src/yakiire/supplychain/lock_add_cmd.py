@@ -5,7 +5,9 @@ approval paths of the lock CLI; the first is `lock approve`. The order is fixed 
 happens before the next one starts:
 
 1. every argument and option text is validated (tier, origin, `--key`, `--commit`, `--source-url`,
-   `--as`, `--note`, `--scope`); a bad one is exit 2 and nothing else happens;
+   `--as`, `--note`, `--scope`); a bad one is exit 2 and nothing else happens. `--source-url` may
+   not carry credentials, a query, a fragment or a scheme other than https, ssh or git, because the
+   lock is meant to be committed;
 2. the SOURCE PATH RULE: PATH must be a real folder inside the current folder (the scope root of
    both scopes), not a link, not the root itself, with no link on the way and no `..` segment. Its
    POSIX relative path is what the lock records. A refusal is `source_path_unsupported`, exit 2,
@@ -111,6 +113,18 @@ _COMMIT: Final = re.compile(r"[0-9a-f]{40}", re.ASCII)
 _PLUGIN_PREFIX: Final = "plugin:"
 _SEPARATOR: Final = "/"
 _PATH_LABEL: Final = "PATH"
+_URL_LABEL: Final = "--source-url"
+_SCHEME_MARK: Final = "://"
+_URL_SCHEMES: Final = frozenset({"https", "ssh", "git"})
+_NO_AT_SCHEMES: Final = frozenset({"https", "git"})
+_URL_HAS_QUERY: Final = (
+    "must not carry a query or a fragment: a token can hide there "
+    "(skills.lock is meant to be committed)"
+)
+_URL_BAD_SCHEME: Final = "must start with https://, ssh:// or git://"
+_URL_HAS_CREDENTIALS: Final = (
+    "must not carry credentials in the address: a user name or password would be committed"
+)
 
 
 # --- the arguments ------------------------------------------------------------------------------
@@ -121,6 +135,37 @@ def valid_commit(value: str) -> str:
     text = plain_text("--commit", value)
     if _COMMIT.fullmatch(text) is None:
         raise BadText("--commit", "must be 40 lowercase hexadecimal characters", offending=value)
+    return text
+
+
+def _checked_source_url(text: str) -> str:
+    """`text` unchanged when it has no place for a secret, else `BadUsage` (exit 2).
+
+    `skills.lock` is meant to be committed. In this order: no `?` and no `#`; a text with `://`
+    starts with https, ssh or git; no credentials. For https and git any `@` after the scheme counts
+    as credentials (so a password that holds a `/` is caught). For ssh, and for a text with no
+    scheme, a `:` before the last `@` of the part up to the first `/` does. The refusal never
+    repeats the address.
+
+    Known limits: a token used as the ssh user name cannot be told from `git`; an ssh or scheme-less
+    password that holds a `/` is not seen; an https path that holds `@` is refused; http, file and
+    every scheme with a plus (`git+https://`, `git+ssh://`) are refused; a `skills.lock` written
+    before is not read or cleaned.
+    """
+    if "?" in text or "#" in text:
+        raise BadUsage(_URL_LABEL, _URL_HAS_QUERY)
+    head, mark, tail = text.partition(_SCHEME_MARK)
+    scheme = head.lower() if mark else ""
+    rest = tail if mark else text
+    if mark and scheme not in _URL_SCHEMES:
+        raise BadUsage(_URL_LABEL, _URL_BAD_SCHEME)
+    if scheme in _NO_AT_SCHEMES:
+        has_credentials = "@" in rest
+    else:
+        userinfo = rest.partition(_SEPARATOR)[0].rpartition("@")[0]
+        has_credentials = ":" in userinfo
+    if has_credentials:
+        raise BadUsage(_URL_LABEL, _URL_HAS_CREDENTIALS)
     return text
 
 
@@ -398,7 +443,9 @@ def run_add(
     chosen_tier = valid_tier(tier)
     chosen_scope = valid_scope(scope)
     chosen_commit = None if commit is None else valid_commit(commit)
-    chosen_url = None if source_url is None else plain_text("--source-url", source_url)
+    chosen_url = (
+        None if source_url is None else _checked_source_url(plain_text(_URL_LABEL, source_url))
+    )
     actor = _actor(as_name, deps)
     chosen_note = "" if note is None else plain_text("--note", note)
     relative = source_relative(path, deps.cwd)
