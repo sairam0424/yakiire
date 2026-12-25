@@ -8,6 +8,9 @@ or `--import FILE` (a revocation feed of the engine, `revocation.parse_feed`). Z
 are `BadUsage` (exit 2) and nothing is written. `--reason` is required (3 to 200 characters, plain
 text), `--ref` and `--as` are plain text too. The command needs no terminal and no challenge: a
 revocation only tightens.
+A feed is imported `tighten_only`: a `withdrawn` entry never lifts an active revocation. How
+many entries were not applied for that reason is the last `note:` line (with `--json` the key
+`withdrawn_kept`, and no line) and `withdrawn_kept` in the ledger row, only when not 0.
 
 The order is fixed, and it is FAIL-SAFE:
 
@@ -24,7 +27,8 @@ The order is fixed, and it is FAIL-SAFE:
    read is a `note:` line, never a failure after the revocation was written.
 
 `--import` reads the file with `read_untrusted_text` (at most 1 MiB). An applied feed writes one
-`revoke` row `{import_sha256, serial, entries, reason, ref}` (subject `revoke:import:<sha256>`). A
+`revoke` row `{import_sha256, serial, entries, reason, ref}` (subject `revoke:import:<sha256>`,
+plus `withdrawn_kept` as said above). A
 rejected feed (a lower serial, a reused serial, a feed from the future) appends the
 `FeedImport.ledger_request` as the `fail` event and is exit 2 `feed_rejected` with the library's
 reason as the `detail`; the same feed again is a no-op: exit 0, no row (PROPOSAL).
@@ -33,6 +37,8 @@ reason as the `detail`; the same feed again is a no-op: exit 0, no row (PROPOSAL
 or signer has no `plugin@marketplace` pair). It prints `revocation.emit_managed_settings(
 feed.entries)` and nothing else on standard output, so it can be redirected; the notes go to
 standard error. With `--json` the settings are one key of the JSON object. It never writes a file.
+The settings follow the feed FILE, not the store: a plugin name the feed withdraws is not in
+them even when its revocation stays active here (a known limit).
 
 No `security.*` event is published by this command (contract section 9). Like every command of the
 wave it reads no configuration file (R-INERT, section 11). Standard library, `lock_errors`,
@@ -83,6 +89,10 @@ MIN_REASON_CHARS: Final = 3
 ASSET_KINDS: Final = ("skill", "plugin")
 _SUBJECT: Final = "revoke:{kind}:{value}"
 _SELECTORS: Final = "--hash, --name, --publisher, --signer or --import"
+_KEPT_NOTE: Final = (
+    "note: withdrawn entries not applied: {count} "
+    "(a feed can only add revocations; an active revocation stays active)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +236,9 @@ def import_revocations(
 ) -> "FeedImport":
     """Import `feed` in one store transaction, then record the outcome in the ledger.
 
+    The import is `tighten_only`: a withdrawn entry whose revocation is active is not applied
+    and is counted in `kept`.
+
     Applied: one `revoke` row. Rejected: the library's own `fail` request is appended and the
     result is `FeedRejected` (reason `feed_rejected`, the library reason as detail). A no-op writes
     nothing.
@@ -233,10 +246,16 @@ def import_revocations(
     from yakiire.supplychain.revocation import import_feed
 
     # authentic=True: the operator names this file on the command line and so vouches for it. No
-    # signature is checked in this version (the unsigned feed is a documented limit, D-6), and a
-    # feed can only add revocations, never approve anything.
+    # signature is checked in this version (the unsigned feed is a documented limit, D-6), so
+    # the import is tighten_only: a `withdrawn` entry never lifts an active revocation.
     outcome = import_feed(
-        conn, feed, FEED_SOURCE, deps.clock.now_ms(), authentic=True, ids=deps.ids
+        conn,
+        feed,
+        FEED_SOURCE,
+        deps.clock.now_ms(),
+        authentic=True,
+        ids=deps.ids,
+        tighten_only=True,
     )
     if outcome.status == "applied":
         detail: dict[str, object] = {
@@ -246,6 +265,8 @@ def import_revocations(
             "reason": reason,
             "ref": reference,
         }
+        if outcome.kept > 0:
+            detail["withdrawn_kept"] = outcome.kept
         subject = _SUBJECT.format(kind=FEED_SOURCE, value=feed.subject_sha256)
         _append(ledger, REVOKE_EVENT, subject, detail, actor)
     elif outcome.status == "rejected":
@@ -344,6 +365,8 @@ def _import_result(
             "entries": len(feed.entries),
             "matches": list(keys),
         }
+        if outcome.kept > 0:
+            document["withdrawn_kept"] = outcome.kept
         if managed is not None:
             document["managed_settings"] = json.loads(managed)
         return CommandResult(out=compact_json(document), err=notes)
@@ -351,7 +374,8 @@ def _import_result(
         head = f"unchanged: serial {feed.serial} was already imported"
     else:
         head = f"imported: serial {feed.serial}, {len(feed.entries)} entries"
-    lines = _lines(head, keys, notes)
+    kept = (_KEPT_NOTE.format(count=outcome.kept),) if outcome.kept > 0 else ()
+    lines = _lines(head, keys, (*notes, *kept))
     if managed is None:
         return CommandResult(out="\n".join(lines) + "\n")
     return CommandResult(out=managed, err=lines)
