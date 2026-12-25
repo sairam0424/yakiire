@@ -35,7 +35,8 @@ What is read of a plugin:
   not UTF-8 costs nothing), its own folder hash, whether it has a `scripts/` folder, and its listing
   size.
 - the code components, from the names in the plugin root, the parsed manifest and the heads (at
-  most 64 KiB) of each SKILL.md and each `agents/*.md`.
+  most 64 KiB) of each SKILL.md and each `agents/*.md`. Such a file counts for frontmatter hooks
+  when its YAML mapping has a `hooks` key or its block cannot be read (`frontmatter_hooks_state`).
 
 A folder inside a plugin that cannot be listed is read as empty here: the folder hasher walks the
 same tree and refuses it as `unlistable`, and that refusal is the one report of it.
@@ -74,12 +75,14 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal
 
 from yakiire.core.folderhash import MAX_FILE_BYTES, HashRefused, TreeManifest, tree_manifest
 from yakiire.core.skillfmt.errors import SkillIOError
+from yakiire.core.skillfmt.frontmatter import load_frontmatter
 from yakiire.core.skillfmt.models import Stage1
 from yakiire.core.skillfmt.parser import SKILL_MD, read_stage1
+from yakiire.core.skillfmt.split import split_frontmatter
 from yakiire.market.config_model import LimitsSection, MarketConfig
 from yakiire.market.errors import LayoutError
 from yakiire.market.layout import MK_KEBAB, PLUGIN_NAME_MAX, PLUGINS_DIR
@@ -93,8 +96,10 @@ from yakiire.market.listing import (
 from yakiire.market.models import DiscoveryIssue, PluginRecord, SkillRecord, Tier
 from yakiire.market.ports import Ports, TreeManifestLike
 
-__all__ = ["CoreFolderHasher", "discover_plugins"]
+__all__ = ["CoreFolderHasher", "discover_plugins", "frontmatter_hooks_state"]
 
+_FENCE: Final = "---"
+_BYTE_ORDER_MARK: Final = "\ufeff"
 _HASH_PREFIX: Final = "sha256:"
 _NAME_BYTES_MAX: Final = 255
 _CHUNK_BYTES: Final = 64 * 1024
@@ -267,6 +272,38 @@ def _head_text(path: str) -> str:
         return ""
     finally:
         os.close(fd)
+
+
+# --- frontmatter hooks --------------------------------------------------------------------------
+
+
+def frontmatter_hooks_state(text: str) -> Literal["present", "absent", "unreadable"]:
+    """Whether the frontmatter mapping of `text` has a `hooks` key.
+
+    The block is split and loaded as the lint does it, so the key counts however YAML spells it
+    (indented with its whole block, in a flow mapping, tagged or escaped). A text whose first line
+    is not `---` (after one byte order mark) has no frontmatter: 'absent'. An opened block that
+    does not close, is too large or does not load as a mapping is 'unreadable', never 'absent'.
+    """
+    first, _, rest = text.removeprefix(_BYTE_ORDER_MARK).partition("\n")
+    if first.rstrip() != _FENCE:
+        return "absent"
+    parts = split_frontmatter(f"{_FENCE}\n{rest}")
+    if parts.status != "ok":
+        return "unreadable"
+    mapping = load_frontmatter(parts.fm_text, parts.fm_first_line).mapping
+    if mapping is None:
+        return "unreadable"
+    return "present" if "hooks" in mapping else "absent"
+
+
+def _declares_hooks(path: str) -> bool:
+    """Whether the file at `path` declares frontmatter hooks, or has a block that cannot be read.
+
+    The line test of `listing` and the loaded mapping are both asked: either one is enough.
+    """
+    text = _head_text(path)
+    return frontmatter_has_hooks(text) or frontmatter_hooks_state(text) != "absent"
 
 
 # --- the manifest -------------------------------------------------------------------------------
@@ -571,7 +608,7 @@ def _read_skill(
         lines, line_problem = _count_lines(skill_md)
         if line_problem:
             issues.append(DiscoveryIssue("skill-unreadable", rel, line_problem))
-        has_hooks = frontmatter_has_hooks(_head_text(skill_md))
+        has_hooks = _declares_hooks(skill_md)
     tree, hash_issues = _hash_of(Path(skill_abs), rel, ports, limits)
     qualified = qualified_name(plugin_label, name)
     record = SkillRecord(
@@ -599,7 +636,7 @@ def _agent_hook_files(plugin_abs: str) -> list[str]:
         for entry in _entries(folder)
         if entry.name.endswith(_AGENT_SUFFIX)
         and entry.is_file(follow_symlinks=False)
-        and frontmatter_has_hooks(_head_text(entry.path))
+        and _declares_hooks(entry.path)
     ]
 
 
