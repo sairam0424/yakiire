@@ -40,6 +40,8 @@ What is read of a plugin:
   has a `hooks` key or its block cannot be read (`frontmatter_hooks_state`), which includes a block
   that does not close within the head. In a tier that forbids code, a file whose block cannot be
   read is also a `layout-invalid` issue at that file (`surfaces`).
+- the names in the plugin root are compared casefolded for those components, and an entry that is
+  a component folder in another letter case is a `layout-invalid` issue in every tier.
 
 A folder inside a plugin that cannot be listed is read as empty here: the folder hasher walks the
 same tree and refuses it as `unlistable`, and that refusal is the one report of it.
@@ -98,7 +100,7 @@ from yakiire.market.listing import (
 )
 from yakiire.market.models import DiscoveryIssue, PluginRecord, SkillRecord, Tier
 from yakiire.market.ports import Ports, TreeManifestLike
-from yakiire.market.surfaces import unreadable_frontmatter_issues
+from yakiire.market.surfaces import case_variant_issues, unreadable_frontmatter_issues
 
 __all__ = ["CoreFolderHasher", "discover_plugins", "frontmatter_hooks_state"]
 
@@ -686,12 +688,15 @@ def _code_components(
     states: tuple[tuple[str, _HooksState], ...],
 ) -> tuple[str, ...]:
     # A link counts as a folder and as a file: it is never followed to find out which it is.
+    # Names are casefolded: a default macOS disk loads `Hooks/` where `hooks/` is looked for.
     dir_names = [
-        entry.name
+        entry.name.casefold()
         for entry in root_entries
         if entry.is_dir(follow_symlinks=False) or entry.is_symlink()
     ]
-    file_names = [entry.name for entry in root_entries if not entry.is_dir(follow_symlinks=False)]
+    file_names = [
+        entry.name.casefold() for entry in root_entries if not entry.is_dir(follow_symlinks=False)
+    ]
     hook_files = [path for path, state in states if state != "absent"]
     return detect_code_components(file_names, dir_names, manifest.data, hook_files)
 
@@ -731,6 +736,7 @@ def _read_plugin(
         unreadable = (path for path, state in states if state == "unreadable")
         issues.extend(unreadable_frontmatter_issues(unreadable))
     root_entries = _entries(plugin_abs)
+    issues.extend(case_variant_issues(rel, (entry.name for entry in root_entries)))
     has_scripts_dir = any(
         entry.name == _SCRIPTS_DIR and entry.is_dir(follow_symlinks=False) for entry in root_entries
     )
