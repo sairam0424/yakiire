@@ -317,7 +317,49 @@ T6: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6)
+# Tranche T7 (22 December 2026): three small follow-ups that earlier pull requests left open
+# because each one edits an EXISTING file that the judge blames unless the owner's list names it.
+# (1) The market evidence check V9 accepts a move from the domain tier straight to always-on when
+# it carries a passing graduation; the follow-up makes it refuse that move, so a plugin enters
+# always-on from core only. (2) The URL userinfo pattern of the install runner has an unbounded
+# scheme part, which is quadratic on a long run of letters; the follow-up bounds it. (3) Two
+# telemetry tests build their story on the wall clock and fail between 00:00 and 01:40 UTC, when
+# the story crosses the UTC day change; the follow-up anchors their clock away from it. The owner
+# answered "Yes, all three (Recommended)" in the session on 22 December 2026. The base is main as
+# merged with PR #48.
+T7: Final = Tranche(
+    name="T7",
+    base="8c721ee15c671573b29cc68c0b34def533e2e555",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/runner.py": (
+                "OD16: owner-approved 22 December 2026, tranche T7, follow-up of wave 10: the "
+                "userinfo pattern bounds its scheme part, so a long run of letters is not "
+                "quadratic"
+            ),
+            "src/yakiire/market/evidence.py": (
+                "OD16: owner-approved 22 December 2026, tranche T7, follow-up of wave 4: check "
+                "V9 refuses a move to always-on that does not start in core"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/telemetry/pipeline/test_cli_pipeline_ingest.py": (
+                "OD16: owner-approved 22 December 2026, tranche T7, follow-up of wave 3: the "
+                "clock of the story is anchored away from the UTC day change, so the test no "
+                "longer fails between 00:00 and 01:40 UTC"
+            ),
+            "tests/telemetry/pipeline/test_legacy_spool_replay.py": (
+                "OD16: owner-approved 22 December 2026, tranche T7, follow-up of wave 3: the "
+                "clock of the story is anchored away from the UTC day change, so the test no "
+                "longer fails between 00:00 and 01:40 UTC"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))
