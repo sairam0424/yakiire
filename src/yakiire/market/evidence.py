@@ -120,6 +120,7 @@ _NO_KEYS: Final[frozenset[str]] = frozenset()
 _FIX_REGENERATE: Final = (
     "Regenerate the evidence file from the current content and the base config."
 )
+_FIX_CORE_FIRST: Final = "Graduate the plugin to core first, then from core to always-on."
 _FIX_AUTHOR: Final = "Ask an author listed in github.graduation_authors to open the move."
 
 
@@ -442,7 +443,7 @@ def _v9_direction(evidence: GraduationEvidence, move: TierMove) -> list[CheckFin
         ]
     if rank_to > rank_from:
         if move.to_tier is Tier.ALWAYS_ON and move.from_tier is not Tier.CORE:
-            return [_error(move, "a plugin enters always-on from core only", "V9")]
+            return [_error(move, "a plugin enters always-on from core only", "V9", _FIX_CORE_FIRST)]
         if evidence.kind != "graduation":
             return [_error(move, "an upward move needs graduation evidence", "V9")]
         if not evidence.passed:

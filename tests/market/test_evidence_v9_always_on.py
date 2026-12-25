@@ -191,6 +191,12 @@ def test_the_refusal_text_is_fixed_and_holds_no_value_read_from_the_file() -> No
         assert value not in found.message
 
 
+def test_the_refusal_says_to_move_to_core_first_and_not_to_regenerate_the_file() -> None:
+    """A new evidence file cannot make the move legal, so the hint must not ask for one."""
+    (found,) = _verify(_domain_to_always_on(), MOVE_FROM_DOMAIN)
+    assert found.fix == "Graduate the plugin to core first, then from core to always-on."
+
+
 def test_a_passing_graduation_from_core_to_always_on_has_no_v9_error() -> None:
     payload = _graduation(_ready(Tier.CORE), Tier.ALWAYS_ON)
     assert payload["passed"] is True
