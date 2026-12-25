@@ -146,3 +146,44 @@ def test_a_domain_plugin_without_a_hooks_key_passes_mk_009(tmp_path: Path, key: 
     record, findings = _discover(tmp_path, {SKILL_MD: ABSENT[key], AGENT_MD: PLAIN})
     assert record.code_components == ()
     assert findings == []
+
+
+# --- after the review of the build: a fence only a Python reader would not see, and `.MD` --------
+
+MARK: Final = chr(0xFEFF)
+HOOKED: Final = "---\nname: a\ndescription: d\nhooks: {}\n---\n"
+HIDDEN_FENCE: Final = {
+    "mark-after-the-fence": f"---{MARK}\nhooks: {{}}\n---\n",
+    "two-marks-before-the-fence": f"{MARK}{MARK}---\nhooks: {{}}\n---\n",
+}
+
+
+@pytest.mark.parametrize("text", HIDDEN_FENCE.values(), ids=HIDDEN_FENCE.keys())
+def test_a_fence_hidden_from_python_by_a_byte_order_mark_is_unreadable(
+    tmp_path: Path, text: str
+) -> None:
+    """A JavaScript reader counts U+FEFF as white space, so it opens a block where `rstrip` of
+    Python does not."""
+    assert frontmatter_hooks_state(text) == "unreadable"
+    _assert_refused(*_discover(tmp_path, {SKILL_MD: text}))
+
+
+def test_an_agent_file_with_an_upper_case_suffix_is_read(tmp_path: Path) -> None:
+    _assert_refused(*_discover(tmp_path, {SKILL_MD: PLAIN, "agents/helper.MD": HOOKED}))
+
+
+@pytest.mark.parametrize("mark", [chr(0x85), chr(0x2028), chr(0x2029)], ids=["85", "2028", "2029"])
+def test_a_line_break_of_yaml_alone_never_hides_the_hooks_key(mark: str) -> None:
+    for text in (f"---\nname: a{mark}hooks: {{}}\n---\n", f"---\n# c{mark}hooks: {{}}\n---\n"):
+        assert frontmatter_hooks_state(text) != "absent"
+
+
+def test_a_line_cut_at_the_read_limit_does_not_close_the_block(tmp_path: Path) -> None:
+    """A line `---x` that straddles the limit reads as `---`; the block is then far too long."""
+    limit = 256 * 1024
+    head = "---\nname: a\n"
+    body = head + COMMENT_LINE * ((limit - len(head)) // len(COMMENT_LINE) - 1)
+    body += "#" * (limit - len(body) - 4) + "\n"
+    text = body + "---x: 1\nhooks: {}\n---\n"
+    assert len(body) + 3 == limit
+    _assert_refused(*_discover(tmp_path, {SKILL_MD: text}))

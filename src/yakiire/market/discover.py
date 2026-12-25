@@ -303,7 +303,9 @@ def frontmatter_hooks_state(text: str) -> _HooksState:
     """
     first, _, rest = text.removeprefix(_BYTE_ORDER_MARK).partition("\n")
     if first.rstrip() != _FENCE:
-        return "absent"
+        # a JavaScript reader counts U+FEFF as white space and Python does not: fail closed
+        hidden = first.replace(_BYTE_ORDER_MARK, "").rstrip() == _FENCE
+        return "unreadable" if hidden else "absent"
     parts = split_frontmatter(f"{_FENCE}\n{rest}")
     if parts.status != "ok":
         return "unreadable"
@@ -647,12 +649,12 @@ def _read_skill(
 
 
 def _agent_states(plugin_abs: str, plugin_rel: str) -> list[tuple[str, _HooksState]]:
-    """The `agents/*.md` files by path from the root, each with how its frontmatter stands."""
+    """The `agents/*.md` files (suffix in any case) by path from the root, each with its state."""
     folder = os.path.join(plugin_abs, _AGENTS_DIR)
     return [
         (f"{plugin_rel}/{_AGENTS_DIR}/{entry.name}", _hooks_state(entry.path))
         for entry in _entries(folder)
-        if entry.name.endswith(_MARKDOWN_SUFFIX) and entry.is_file(follow_symlinks=False)
+        if entry.name.casefold().endswith(_MARKDOWN_SUFFIX) and entry.is_file(follow_symlinks=False)
     ]
 
 
