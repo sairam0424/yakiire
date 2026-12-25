@@ -35,8 +35,9 @@ What is read of a plugin:
   not UTF-8 costs nothing), its own folder hash, whether it has a `scripts/` folder, and its listing
   size.
 - the code components, from the names in the plugin root, the parsed manifest and the heads (at
-  most 64 KiB) of each SKILL.md and each `agents/*.md`. Such a file counts for frontmatter hooks
-  when its YAML mapping has a `hooks` key or its block cannot be read (`frontmatter_hooks_state`).
+  most 256 KiB) of each SKILL.md and each `agents/*.md`. Such a file counts for frontmatter hooks
+  when its YAML mapping has a `hooks` key or its block cannot be read (`frontmatter_hooks_state`),
+  which includes a block that does not close within the head.
 
 A folder inside a plugin that cannot be listed is read as empty here: the folder hasher walks the
 same tree and refuses it as `unlistable`, and that refusal is the one report of it.
@@ -103,7 +104,9 @@ _BYTE_ORDER_MARK: Final = "\ufeff"
 _HASH_PREFIX: Final = "sha256:"
 _NAME_BYTES_MAX: Final = 255
 _CHUNK_BYTES: Final = 64 * 1024
-_HEAD_BYTES: Final = 64 * 1024
+# The largest block the splitter accepts is 65,536 bytes after CRLF became LF: on disk at most twice
+# that, plus a byte order mark and both fences. A shorter head would cut off an accepted block.
+_HEAD_BYTES: Final = 256 * 1024
 _MANIFEST_DIR: Final = ".claude-plugin"
 _MANIFEST_FILE: Final = "plugin.json"
 _SKILLS_DIR: Final = "skills"
@@ -259,7 +262,7 @@ def _count_lines(path: str) -> tuple[int, str]:
 
 
 def _head_text(path: str) -> str:
-    """The first 64 KiB of the regular file `path` as text; empty when it cannot be read."""
+    """The first 256 KiB of the regular file `path` as text; empty when it cannot be read."""
     try:
         fd = os.open(path, _OPEN_FLAGS)
     except OSError:
