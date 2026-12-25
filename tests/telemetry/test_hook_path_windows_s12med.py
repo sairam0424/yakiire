@@ -7,6 +7,7 @@ search path is passed. A name that has a folder part is looked for only in that 
 
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Final
 
@@ -39,8 +40,8 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "checkout"
     _program(folder)
     monkeypatch.chdir(folder)
-    monkeypatch.setattr(telemetry_cli.sys, "executable", str(tmp_path / "bare" / "python"))
-    monkeypatch.setattr(telemetry_cli.shutil, "which", _like_windows)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "bare" / "python"))
+    monkeypatch.setattr(shutil, "which", _like_windows)
     return folder
 
 

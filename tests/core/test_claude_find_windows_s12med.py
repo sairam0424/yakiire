@@ -39,7 +39,7 @@ def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "checkout"
     _program(folder)
     monkeypatch.chdir(folder)
-    monkeypatch.setattr(claude_validate.shutil, "which", _like_windows)
+    monkeypatch.setattr(shutil, "which", _like_windows)
     return folder
 
 
