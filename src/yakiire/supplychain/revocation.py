@@ -17,9 +17,12 @@ hash, name with its `asset_kind`, publisher, signer; an installed asset is teste
 it is given (D-X-8); a store that cannot be read raises `StoreError`, it never means "none
 revoked" (S12G-6). `StoreRevocations` is the `RevocationView` of the gate over a connection.
 A serial is `0 <= serial < MAX_SERIAL`: a feed with the largest value could never be followed, so
-the channel would freeze (D-6). `import_feed` takes the caller's word that the feed is authentic;
-only a verified fetcher may say so and none exists in segment 2, so nothing on the command line
-reaches `import_feed`. The serial, rollback and reuse checks and the state row belong to one FEED:
+the channel would freeze (D-6). `import_feed` takes the caller's word that the feed is authentic.
+No verified fetcher exists in segment 2: on the command line only `lock revoke --import` reaches
+`import_feed`, on the word of the operator who names the file. With `tighten_only` a `withdrawn`
+entry never lifts an active revocation: the row of the same kind, value, asset kind and source is
+left as it is and counted in `FeedImport.kept`; without it (the default) the row is withdrawn.
+The serial, rollback and reuse checks and the state row belong to one FEED:
 the state key is the source class when no `feed_id` is given and `source:feed_id` when one is, so
 two marketplaces keep two counters (D-6). The entries of every feed of one class are still stored
 under that plain class (the column has a CHECK), so two feeds of a class that name the same target
@@ -98,6 +101,10 @@ _FIND: Final = (
     "SELECT id FROM sec_revocation WHERE kind = ? AND value = ? "
     "AND COALESCE(asset_kind, '') = ? AND source = ?"
 )
+_ACTIVE: Final = (
+    "SELECT 1 FROM sec_revocation WHERE kind = ? AND value = ? "
+    "AND COALESCE(asset_kind, '') = ? AND source = ? AND status = 'active'"
+)
 _INSERT: Final = (
     "INSERT INTO sec_revocation (id, kind, value, asset_kind, status, source, feed_entry_id, "
     "reason, reference, created_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -156,13 +163,15 @@ class LedgerRequest:
 
 @dataclass(frozen=True, slots=True)
 class FeedImport:
-    """What an import did. `reason` and `ledger_request` are set when it was rejected."""
+    """What an import did. `reason` and `ledger_request` are set when it was rejected. `kept`
+    counts the withdrawals that a `tighten_only` import did not apply."""
 
     status: ImportStatus
     reason: str | None
     serial: int
     entries: int
     ledger_request: LedgerRequest | None
+    kept: int = 0
 
     @property
     def accepted(self) -> bool:
@@ -348,6 +357,14 @@ def _upsert(
     return row_id
 
 
+def _would_loosen(conn: sqlite3.Connection, entry: Revocation, source: RevocationSource) -> bool:
+    """True when `entry` withdraws a revocation of `source` that is active now."""
+    if entry.status != "withdrawn":
+        return False
+    key = (entry.kind, entry.value, entry.asset_kind or "", source)
+    return conn.execute(_ACTIVE, key).fetchone() is not None
+
+
 def _state_key(source: RevocationSource, feed_id: str) -> str:
     """The `sec_feed_state.source` key of one feed: the class itself when `feed_id` is empty, so
     every stored row and call of before is unchanged, else `source:feed_id`. A `feed_id` has no `:`
@@ -391,13 +408,17 @@ def import_feed(
     authentic: bool,
     feed_id: str = "",
     ids: IdSource | None = None,
+    tighten_only: bool = False,
 ) -> FeedImport:
     """Import `feed` for `source` in one transaction (see the module text for the rules).
 
     `authentic` has no default and only the value True lets the import go on: anything else is a
     `rejected` import with the reason `feed_not_authentic` and a ledger request, decided before the
-    serial, the clock or the database is looked at, with nothing written. Only a verified fetcher
-    may pass True; none exists in segment 2, so `import_feed` is unreachable from the command line.
+    serial, the clock or the database is looked at, with nothing written. It is the caller's own
+    word for the feed: no signature is checked here and no verified fetcher exists in segment 2.
+
+    With `tighten_only` a `withdrawn` entry whose row is active is not applied and is counted in
+    `kept`; every other entry is applied and the serial still advances.
 
     `feed_id` names one feed of the class `source` (1 to 64 characters of `A-Za-z0-9._-`): its
     serial, rollback and reuse checks, its state row and the subject `feed:<key>` of a refusal use
@@ -411,11 +432,15 @@ def import_feed(
     if parse_utc(feed.generated_at) > now_ms + MAX_CLOCK_SKEW_MS:
         return _rejected(feed, key, "feed_from_future", None)
     source_ids = ids if ids is not None else _PROCESS_IDS
+    kept = 0
     with write_transaction(conn, _WHERE_STATE):
         refused = _check_serial(conn, feed, key)
         if refused is not None:
             return refused
         for entry in feed.entries:
+            if tighten_only and _would_loosen(conn, entry, source):
+                kept += 1
+                continue
             _upsert(
                 conn,
                 kind=entry.kind,
@@ -433,7 +458,7 @@ def import_feed(
             _STATE,
             (key, feed.serial, feed.generated_at, format_utc_ms(now_ms), feed.subject_sha256),
         )
-    return FeedImport("applied", None, feed.serial, len(feed.entries), None)
+    return FeedImport("applied", None, feed.serial, len(feed.entries), None, kept)
 
 
 def add_local_revocation(
