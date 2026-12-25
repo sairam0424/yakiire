@@ -118,6 +118,7 @@ class FakeGitHub:
         self._raises = raises
         self.review_calls: list[tuple[str, int]] = []
         self.codeowners_calls: list[str] = []
+        self.codeowners_refs: list[str] = []
 
     def list_reviews(self, repo: str, number: int) -> tuple[Review, ...]:
         self.review_calls.append((repo, number))
@@ -125,8 +126,9 @@ class FakeGitHub:
             raise self._raises
         return self._reviews
 
-    def codeowners_errors(self, repo: str) -> tuple[str, ...]:
+    def codeowners_errors(self, repo: str, ref: str) -> tuple[str, ...]:
         self.codeowners_calls.append(repo)
+        self.codeowners_refs.append(ref)
         if self._raises is not None:
             raise self._raises
         return self._codeowners

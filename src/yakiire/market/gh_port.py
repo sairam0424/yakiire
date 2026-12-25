@@ -9,8 +9,9 @@ network.
   the API spelled it, and an aware `submitted_at` orders the reviews of one reviewer.
 - `GitHubPort.list_reviews(repo, number)` returns every review of a pull request in chronological
   order, paging inside the adapter, so the caller never sees a page boundary.
-- `GitHubPort.codeowners_errors(repo)` returns the problems GitHub reports for the CODEOWNERS
-  file; an empty tuple means the file is valid.
+- `GitHubPort.codeowners_errors(repo, ref)` returns the problems GitHub reports for the CODEOWNERS
+  file as it is at the commit `ref`; an empty tuple means the file is valid. The ref is required:
+  without one GitHub reports on the default branch, not on what a pull request proposes.
 
 `is_repo_slug` is the one check of an `owner/name` text. It is here, next to the port, because
 every caller that hands a repository to the port (and so to a GitHub path) must have passed it.
@@ -95,6 +96,6 @@ class GitHubPort(Protocol):
         """Every review of pull request `number` of `repo`, oldest first, all pages joined."""
         ...
 
-    def codeowners_errors(self, repo: str) -> tuple[str, ...]:
-        """The errors GitHub reports for the CODEOWNERS file of `repo`; empty when it is valid."""
+    def codeowners_errors(self, repo: str, ref: str) -> tuple[str, ...]:
+        """The errors in the CODEOWNERS file of `repo` at commit `ref`; empty when it is valid."""
         ...

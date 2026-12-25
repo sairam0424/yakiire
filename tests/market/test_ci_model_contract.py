@@ -245,7 +245,7 @@ class _FakeGitHub:
     def list_reviews(self, repo: str, number: int) -> tuple[gh_port.Review, ...]:
         return (_review(),)
 
-    def codeowners_errors(self, repo: str) -> tuple[str, ...]:
+    def codeowners_errors(self, repo: str, ref: str) -> tuple[str, ...]:
         return ()
 
 
@@ -259,7 +259,7 @@ def test_a_structural_fake_satisfies_the_github_port_and_a_half_one_does_not() -
     assert isinstance(port, gh_port.GitHubPort)
     assert not isinstance(_OnlyReviews(), gh_port.GitHubPort)
     assert port.list_reviews(REPO, 1)[0].login == "alice"
-    assert port.codeowners_errors(REPO) == ()
+    assert port.codeowners_errors(REPO, HEAD_SHA) == ()
 
 
 # --- the two injected seams --------------------------------------------------------------------

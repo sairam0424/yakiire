@@ -2,7 +2,9 @@
 
 GitHub reports the problems of a CODEOWNERS file (a line that names a team without access, a bad
 pattern, a missing owner) through `GET /repos/{owner}/{repo}/codeowners/errors`. This check asks
-for them and reports one `error` per message. An empty list is a pass (no finding).
+for them at the head commit of the pull request (`ctx.pr.head_sha`), so the file judged is the one
+the pull request proposes and not the one on the default branch, and reports one `error` per
+message. An empty list is a pass (no finding).
 
 It runs only when a `GitHubPort` exists. Otherwise it is a `missing-capability` skip, never a
 silent pass, and under `--strict-skips` it turns into an error (the release job relies on that):
@@ -56,7 +58,7 @@ class CodeownersApiCheck:
             return _skip("no-github-access")
         if ctx.pr is None:
             return _skip("no-repository")
-        messages = dict.fromkeys(ctx.github.codeowners_errors(ctx.pr.repo))
+        messages = dict.fromkeys(ctx.github.codeowners_errors(ctx.pr.repo, ctx.pr.head_sha))
         return tuple(
             finding(CHECK_ID, Severity.ERROR, message, path=CODEOWNERS_PATH, fix=_FIX)
             for message in messages
