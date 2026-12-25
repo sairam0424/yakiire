@@ -218,8 +218,15 @@ def disable(home: HomeOption = None) -> None:
     typer.echo("Collection is OFF for this machine.")
 
 
+def _absolute_entries(path_text: str) -> str:
+    """The absolute entries of a PATH text, in their order: an empty or relative one is dropped,
+    because it names the working folder or a folder below it."""
+    return os.pathsep.join(item for item in path_text.split(os.pathsep) if os.path.isabs(item))
+
+
 def default_hook_path() -> str | None:
-    """The `yakiire-hook` that belongs to the running Python, else the first one on PATH, else None.
+    """The `yakiire-hook` that belongs to the running Python, else the first one on an absolute
+    folder of PATH, else None. The working folder is never searched.
 
     `sys.executable` is deliberately NOT resolved: inside a venv it is a symlink into the
     interpreter's own install directory, where no console script exists.
@@ -227,7 +234,10 @@ def default_hook_path() -> str | None:
     beside = os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "yakiire-hook")
     if os.path.isfile(beside) and os.access(beside, os.X_OK):
         return beside
-    found = shutil.which("yakiire-hook")
+    path_text = os.environ.get("PATH")
+    # with no PATH at all `which` takes its own default; a text with nothing left finds nothing
+    search = None if path_text is None else _absolute_entries(path_text)
+    found = shutil.which("yakiire-hook", path=search)
     return os.path.abspath(found) if found else None
 
 
