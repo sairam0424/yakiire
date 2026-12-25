@@ -13,10 +13,10 @@ letter case (`Hooks`, `BIN`), in every tier. A default macOS disk loads such an 
 component, while a disk that tells the cases apart does not, so what CI judged is not what a user
 runs. Its detail names the entry, which casefolds to one of the fixed names below.
 
-`custom_path_issues` refuses the `skills`, `commands` and `agents` keys of `plugin.json`, in every
-tier and whatever their value. Claude Code loads what such a key points at, and no check reads it,
-so the default folder is the only place for a skill, a command or an agent. Its detail names the
-key, one of the three, and never the value.
+`custom_path_issues` refuses the `skills`, `commands`, `agents` and `workflows` keys of
+`plugin.json`, in every tier and whatever their value. Claude Code loads what such a key points
+at, and no check reads it, so the default folder is the only place for a skill, a command, an
+agent or a workflow. Its detail names the key, one of the four, and never the value.
 """
 
 from collections.abc import Iterable, Mapping
@@ -30,8 +30,8 @@ __all__ = ["case_variant_issues", "custom_path_issues", "unreadable_frontmatter_
 _COMPONENT_FOLDERS: Final = frozenset(
     {"skills", "commands", "agents", "hooks", "bin", "monitors", "workflows"}
 )
-# The keys of plugin.json that add a place of their own for a skill, a command or an agent.
-_CUSTOM_PATH_KEYS: Final = ("skills", "commands", "agents")
+# The keys of plugin.json that name a place of their own for a skill, command, agent or workflow.
+_CUSTOM_PATH_KEYS: Final = ("skills", "commands", "agents", "workflows")
 _UNREADABLE_DETAIL: Final = (
     "the frontmatter cannot be read (not closed, too large or not YAML), "
     "so hooks cannot be ruled out"

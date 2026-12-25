@@ -1,12 +1,13 @@
 """A `plugin.json` that names its own component paths is refused in every tier.
 
-Claude Code loads the skills, commands and agents that a `skills`, `commands` or `agents` key of
-`plugin.json` points at. Discovery and the lint read the default folders only, so a file under
-such a path would be published without any check having read it. The key itself is therefore an
-MK-001 error, whatever its value. `ALLOWED_TOP_LEVEL_KEYS` and MK-004 are not changed.
+Claude Code loads the skills, commands, agents and workflows that a `skills`, `commands`,
+`agents` or `workflows` key of `plugin.json` points at. No check reads such a path (discovery
+reads default folders, and sees a `workflows/` folder by its name), so what is under it would be
+published unjudged. The key itself is therefore an MK-001 error, whatever its value.
+`ALLOWED_TOP_LEVEL_KEYS` and MK-004 are not changed.
 
 Mutants this module is written to catch: `custom_path_issues` returning nothing, only `commands`
-looked for, and a key reported only when its value is a string.
+looked for, `workflows` left out of the keys, and a key reported only when its value is a string.
 """
 
 import json
@@ -38,7 +39,7 @@ CORE_PLUGIN: Final = "plugins/core/demo"
 ALWAYS_ON_PLUGIN: Final = "plugins/always-on/demo"
 PLUGINS: Final = (DOMAIN_PLUGIN, CORE_PLUGIN, ALWAYS_ON_PLUGIN)
 TIER_IDS: Final = ("domain", "core", "always-on")
-KEYS: Final = ("skills", "commands", "agents")
+KEYS: Final = ("skills", "commands", "agents", "workflows")
 PLAIN: Final = "---\nname: a\ndescription: Does a.\n---\nBody.\n"
 FIX: Final = "Move the file or folder to a valid place under plugins/."
 BASE_MANIFEST: Final[Mapping[str, object]] = {
@@ -114,7 +115,7 @@ def test_the_key_gives_one_issue_whatever_its_value(key: str, value: object) -> 
 
 
 def test_every_key_present_gives_its_own_issue() -> None:
-    manifest = {"agents": "./a/", "commands": "./c/", "skills": "./s/"}
+    manifest = {"workflows": "./w/", "agents": "./a/", "commands": "./c/", "skills": "./s/"}
     expected = tuple(_issue(CORE_PLUGIN, key) for key in KEYS)
     assert surfaces.custom_path_issues(CORE_PLUGIN, manifest) == expected
 
