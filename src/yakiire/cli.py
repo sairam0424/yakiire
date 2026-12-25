@@ -3,12 +3,12 @@
 import functools
 import json
 import signal
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Annotated, Any, Final
 
 import typer
-from typer.core import TyperGroup
+from typer.core import TyperCommand, TyperGroup
 
 import yakiire
 from yakiire.core.cli_doctor import doctor
@@ -199,10 +199,11 @@ class _DeferredGroup(TyperGroup):
     """A mounted group that imports its commands only when it is run or looked into.
 
     Typer builds every mounted app each time it builds the command tree, so the root mounts this
-    placeholder instead: it has a name and one line of help, which is all a parent's `--help`
-    reads. Running the group (`make_context`) or listing its commands builds the real app once,
-    as an eager mount would have. `import yakiire.cli` and every other command therefore load
-    no module behind the group (IC-13, and no `yakiire.supplychain` module outside `scan`).
+    placeholder instead. A parent's `--help` reads only its name and its `short_help`; running
+    the group (`make_context`) or reading anything else of it builds the real app once and
+    answers from it, as an eager mount would have. `import yakiire.cli` and every other command
+    therefore load no module behind the group (IC-13, and no `yakiire.supplychain` module
+    outside `scan`). The setters drop what Typer writes into the empty placeholder.
     """
 
     def _build(self) -> typer.Typer:
@@ -210,7 +211,9 @@ class _DeferredGroup(TyperGroup):
 
     @functools.cached_property
     def _real(self) -> TyperGroup:
-        holder = typer.Typer()
+        holder = typer.Typer(
+            rich_markup_mode=self.rich_markup_mode, suggest_commands=self.suggest_commands
+        )
         holder.add_typer(self._build(), name=self.name)
         real = typer.main.get_group(holder).commands[str(self.name)]
         assert isinstance(real, TyperGroup)
@@ -222,7 +225,51 @@ class _DeferredGroup(TyperGroup):
 
     @commands.setter
     def commands(self, value: object) -> None:
-        """Typer hands the placeholder its own empty mapping here; the real one is used."""
+        pass
+
+    @property
+    def help(self) -> str | None:
+        return self._real.help
+
+    @help.setter
+    def help(self, value: object) -> None:
+        pass
+
+    @property
+    def callback(self) -> Callable[..., Any] | None:
+        return self._real.callback
+
+    @callback.setter
+    def callback(self, value: object) -> None:
+        pass
+
+    @property
+    def context_settings(self) -> MutableMapping[str, Any]:
+        return self._real.context_settings
+
+    @context_settings.setter
+    def context_settings(self, value: object) -> None:
+        pass
+
+    @property
+    def no_args_is_help(self) -> bool:
+        return self._real.no_args_is_help
+
+    @no_args_is_help.setter
+    def no_args_is_help(self, value: object) -> None:
+        pass
+
+    @property
+    def invoke_without_command(self) -> bool:
+        return self._real.invoke_without_command
+
+    @invoke_without_command.setter
+    def invoke_without_command(self, value: object) -> None:
+        pass
+
+    def get_short_help_str(self, limit: int = 45) -> str:
+        # cut the one line as an eager group cuts the first paragraph of its help
+        return TyperCommand(str(self.name), help=self.short_help).get_short_help_str(limit)
 
     def make_context(
         self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
@@ -265,8 +312,10 @@ _BASELINE_SUMMARY: Final = (
     "ruleset, and only the tiers domain and external honour a baseline at all."
 )
 
-app.add_typer(typer.Typer(cls=_DeferredLock, help=_LOCK_SUMMARY), name="lock")
-scan_app.add_typer(typer.Typer(cls=_DeferredBaseline, help=_BASELINE_SUMMARY), name="baseline")
+app.add_typer(typer.Typer(cls=_DeferredLock, short_help=_LOCK_SUMMARY), name="lock")
+scan_app.add_typer(
+    typer.Typer(cls=_DeferredBaseline, short_help=_BASELINE_SUMMARY), name="baseline"
+)
 
 # [wave 2 lock and scan baseline (S12)] end
 # --- end of the wave 2 lane markers ------------------------------------------------------------

@@ -43,7 +43,9 @@ PLAIN_HELP_ENV: Final[Mapping[str, str | None]] = {
 }
 
 GROUP_NAME: Final = "grp"
-SMALL_APP_HELP: Final = "A small app that stands for the lock group."
+SMALL_APP_SUMMARY: Final = "A small app that stands for the lock group."
+# more than one paragraph, so that a group object that carries only the summary is seen
+SMALL_APP_HELP: Final = f"{SMALL_APP_SUMMARY}\n\nOnly the own page of the group shows this."
 SAME_EVERYWHERE: Final = (
     ["--help"],
     [GROUP_NAME],
@@ -105,7 +107,7 @@ def _root_with(mounted: typer.Typer) -> typer.Typer:
 
 
 def _deferred_root(group: type[_DeferredGroup]) -> typer.Typer:
-    return _root_with(typer.Typer(cls=group, help=SMALL_APP_HELP))
+    return _root_with(typer.Typer(cls=group, short_help=SMALL_APP_SUMMARY))
 
 
 def _run(root: typer.Typer, argv: list[str]) -> Result:
@@ -113,7 +115,7 @@ def _run(root: typer.Typer, argv: list[str]) -> Result:
 
 
 def _describe(command: TyperCommand | TyperGroup) -> dict[str, object]:
-    """Name, help text, parameters and (for a group) the described children of a command."""
+    """What a walker of the tree can read of a command and, for a group, of its children."""
     children: dict[str, object] = {}
     if isinstance(command, TyperGroup):
         for name, child in sorted(command.commands.items()):
@@ -122,6 +124,12 @@ def _describe(command: TyperCommand | TyperGroup) -> dict[str, object]:
     return {
         "name": command.name,
         "help": command.help,
+        "callback": getattr(command.callback, "__name__", None),
+        "context_settings": dict(command.context_settings),
+        "no_args_is_help": command.no_args_is_help,
+        "invoke_without_command": getattr(command, "invoke_without_command", None),
+        "hidden": command.hidden,
+        "deprecated": command.deprecated,
         "params": [
             (param.name, tuple(param.opts), tuple(param.secondary_opts), param.required)
             for param in command.params
@@ -169,7 +177,27 @@ def test_looking_into_the_group_gives_the_command_tree_of_the_built_app() -> Non
 def test_the_summary_of_each_real_group_is_the_one_of_lock_help(
     words: tuple[str, ...], summary: str
 ) -> None:
-    assert command_at(*words).help == summary
+    group = command_at(*words)
+    assert group.short_help == summary
+    assert group.help is not None and group.help.split("\n\n")[0] == summary
+    assert not group.hidden and not group.deprecated
+
+
+def test_the_short_line_of_the_group_is_cut_as_an_eager_group_cuts_it() -> None:
+    group, builds = _counting_group()
+    deferred = typer.main.get_group(_deferred_root(group)).commands[GROUP_NAME]
+    eager = typer.main.get_group(_root_with(_small_app())).commands[GROUP_NAME]
+    for limit in (20, 45, 200):
+        assert deferred.get_short_help_str(limit) == eager.get_short_help_str(limit), limit
+    assert builds == []
+
+
+def test_the_flags_a_caller_passes_reach_the_built_group() -> None:
+    """Shell completion reads a command line with `resilient_parsing`, past a missing argument."""
+    group, _ = _counting_group()
+    mounted = typer.main.get_group(_deferred_root(group)).commands[GROUP_NAME]
+    context = mounted.make_context(GROUP_NAME, ["greet"], resilient_parsing=True)
+    assert context.resilient_parsing
 
 
 def _supplychain_modules(argv: list[str], tmp_path: Path) -> list[str]:
