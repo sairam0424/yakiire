@@ -115,6 +115,8 @@ _SEPARATOR: Final = "/"
 _PATH_LABEL: Final = "PATH"
 _URL_LABEL: Final = "--source-url"
 _SCHEME_MARK: Final = "://"
+# `name:secret@` with no slash or space between: the user info of an address
+_NAME_AND_SECRET: Final = re.compile(r":[^/@\s]*@")
 _URL_SCHEMES: Final = frozenset({"https", "ssh", "git"})
 _NO_AT_SCHEMES: Final = frozenset({"https", "git"})
 _URL_HAS_QUERY: Final = (
@@ -138,14 +140,23 @@ def valid_commit(value: str) -> str:
     return text
 
 
+def _unmarked_userinfo(text: str) -> bool:
+    """User info in a text with no `://`: `name:secret@` anywhere (a mistyped scheme), or any
+    `@` in the first part of an address that starts with a slash (`//token@host`)."""
+    if _NAME_AND_SECRET.search(text):
+        return True
+    return text.startswith(_SEPARATOR) and "@" in text.lstrip(_SEPARATOR).partition(_SEPARATOR)[0]
+
+
 def _checked_source_url(text: str) -> str:
     """`text` unchanged when it has no place for a secret, else `BadUsage` (exit 2).
 
     `skills.lock` is meant to be committed. In this order: no `?` and no `#`; a text with `://`
     starts with https, ssh or git; no credentials. For https and git any `@` after the scheme counts
     as credentials (so a password that holds a `/` is caught). For ssh, and for a text with no
-    scheme, a `:` before the last `@` of the part up to the first `/` does. The refusal never
-    repeats the address.
+    scheme, a `:` before the last `@` of the part up to the first `/` does; a text with no `://`
+    is also refused for `name:secret@` anywhere or an `@` in the first part after a leading
+    slash. The refusal never repeats the address.
 
     Known limits: a token used as the ssh user name cannot be told from `git`; an ssh or scheme-less
     password that holds a `/` is not seen; an https path that holds `@` is refused; http, file and
@@ -164,6 +175,8 @@ def _checked_source_url(text: str) -> str:
     else:
         userinfo = rest.partition(_SEPARATOR)[0].rpartition("@")[0]
         has_credentials = ":" in userinfo
+    if not mark and not has_credentials:
+        has_credentials = _unmarked_userinfo(text)
     if has_credentials:
         raise BadUsage(_URL_LABEL, _URL_HAS_CREDENTIALS)
     return text
