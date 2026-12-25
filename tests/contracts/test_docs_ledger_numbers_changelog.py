@@ -27,6 +27,7 @@ from tests.contracts.test_docs_ledger_reasons import (
 from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
 from tests.security.test_patterns_golden import AMENDED
+from tests.supplychain.lock_support import GOLDEN_BYTES
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
 
@@ -176,6 +177,8 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("version counts [38] and does", t.N_SCAN_RULES),
     prose("follow the [second] half of", R_ORDINARY),
     prose("the second [half] of that", R_ORDINARY),
+    # the bullet that adds the two commands
+    prose("command withdraws [one].", R_DET),
     # the section "Changed": the bullet on the command of a plugin hook, with its scores
     prose("a real [one], so a", R_DET),
     prose("plugin with [one] hook, scored", R_DET),
@@ -217,6 +220,13 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("(S12, section [5.3]) makes the", R_NAME),
     prose("read of [one] physical line", R_DET),
     prose("or a [second] line of", R_ORDINARY),
+    # the bullet on the size of the lock file of the example of the design document
+    tie("example is [839] bytes.** The", GOLDEN_BYTES),
+    prose("The document (S[12], section 6.4)", R_NAME),
+    prose("(S12, section [6.4]) says 842;", R_NAME),
+    prose("6.4) says [842]; the text", R_DESIGN_FIGURE),
+    tie("example has [839], so the", GOLDEN_BYTES),
+    tie("pinned at [839].", GOLDEN_BYTES),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),

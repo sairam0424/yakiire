@@ -296,7 +296,28 @@ T5: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5)
+# Tranche T6 (22 December 2026): wave 12 of segment 2 (the docs step of the S12 stream). Registering
+# `scan baseline add` makes one SECURITY.md sentence false: "No command records an approval yet, so
+# for now a baseline suppresses nothing". An existing test pins that exact sentence and has no row
+# of its own, so the sentence could not be reworded. The owner answered "Yes, add the T6 row
+# (Recommended)" in the session on 22 December 2026. One row, one test file; the only change in
+# that file is the one needle that holds the sentence. The base is main as merged with PR #48.
+T6: Final = Tranche(
+    name="T6",
+    base="8c721ee15c671573b29cc68c0b34def533e2e555",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/test_docs_security_scan_s12w1.py": (
+                "OD18: owner-approved 22 December 2026, tranche T6, wave 12: the needle that pins "
+                "the SECURITY.md sentence saying that no command records an approval yet becomes "
+                "the reworded sentence, because scan baseline add is registered"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))

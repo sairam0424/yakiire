@@ -101,6 +101,10 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
         (cmd("", "yakiire lint"),),
     ),
     Entry(
+        "| `yakiire lock` | Keep skil",
+        (cmd("", "yakiire lock"),),
+    ),
+    Entry(
         "`top` and `unused` read your",
         (cmd("", "top", "unused", "lint", "scan"),),
     ),
@@ -486,6 +490,10 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "| `yakiire scan explain RULE",
         (cmd("", "yakiire scan explain RULE"),),
+    ),
+    Entry(
+        "| `yakiire scan baseline` |",
+        (cmd("", "yakiire scan baseline"),),
     ),
     Entry(
         "**What SAFE means.** `SAFE`",

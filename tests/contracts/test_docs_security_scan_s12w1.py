@@ -163,7 +163,8 @@ def test_the_baseline_limit_names_the_tiers_that_ignore_the_file() -> None:
         "The chain has no key.",
         "recomputing every hash and every mirror line, and that forges an approval",
         "not that it is your default folder",
-        "No command records an approval yet, so for now a baseline suppresses nothing.",
+        "The command that records an approval asks for your own terminal, so a baseline "
+        "suppresses nothing until it is approved there.",
     ),
 )
 def test_the_baseline_limit_says_what_an_approval_is_worth(needle: str) -> None:
