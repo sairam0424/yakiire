@@ -16,6 +16,9 @@ program gets 30 seconds (`--version` 10) and what it started is ended with it. W
 read as JSON whatever the exit status, since `1` means "the validation failed" and the JSON is
 still printed; up to one mebibyte of it.
 
+The program is looked up by bare name only on the absolute folders of PATH, never in the working
+folder: an empty or relative entry of PATH is passed over. The PATH the program gets is not changed.
+
 What comes back is an outcome, never an error: `ok` with the findings, or `skipped` with the
 reason (no `claude` on the path, one that cannot be started, a timeout, an exit status other than
 0 or 1, output that is too big, is not JSON or is JSON of a shape this adapter does not know). The
@@ -161,10 +164,20 @@ def _program_name(claude_bin: str | None) -> str:
     return CLAUDE_BINARY if claude_bin is None else claude_bin
 
 
+def _absolute_entries(path_text: str) -> str:
+    """The entries of a PATH text that are absolute folders, in their order. An empty entry means
+    the working folder and a relative one a folder below it, so both are dropped."""
+    return os.pathsep.join(item for item in path_text.split(os.pathsep) if os.path.isabs(item))
+
+
 def _find(claude_bin: str | None) -> str | None:
     """The absolute path of the program, or None. It is made absolute here because the program is
     started in another folder, where a relative path would lead somewhere else."""
-    found = shutil.which(_program_name(claude_bin))
+    path_text = os.environ.get("PATH")
+    # with no PATH at all `which` takes its own default, which names system folders only; a text
+    # with nothing left in it finds nothing
+    search = None if path_text is None else _absolute_entries(path_text)
+    found = shutil.which(_program_name(claude_bin), path=search)
     return None if found is None else os.path.abspath(found)
 
 
