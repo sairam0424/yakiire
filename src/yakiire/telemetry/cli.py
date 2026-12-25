@@ -19,14 +19,14 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from yakiire.core.config import home_dir
+from yakiire.core.config import HOME_ENV, home_dir
 from yakiire.core.terminal import printable
 from yakiire.telemetry import (
     derive,
@@ -56,6 +56,8 @@ app = typer.Typer(
 SUPPORTED_AGENTS = ("claude-code",)
 DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
 HOOK_TIMEOUT_SECONDS = 5
+# the only names of our own environment that `hooks verify` hands to the hook it starts
+HOOK_ENV_NAMES: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", HOME_ENV)
 MAX_ERROR_LINE_BYTES = 4096  # an error line is about 60 bytes; anything longer is not one
 MAX_ERROR_FILE_BYTES = 16 * hook.ERROR_LOG_CAP  # the hook stops at ERROR_LOG_CAP; far past is odd
 DEFAULT_TOP_LIMIT = 20
@@ -255,10 +257,26 @@ def _resolve_exe(exe: str | None) -> str:
     return path
 
 
+def _hook_environment(source: Mapping[str, str]) -> dict[str, str]:
+    """A new environment for the hook `verify` starts: the HOOK_ENV_NAMES that `source` sets, PATH
+    as its absolute entries only, and `DO_NOT_TRACK=1`."""
+    kept = {name: source[name] for name in HOOK_ENV_NAMES if name in source and name != "PATH"}
+    search = _absolute_entries(source.get("PATH", ""))
+    # an empty PATH would name the working folder, so it is left out
+    path = {"PATH": search} if search else {}
+    return {**kept, **path, "DO_NOT_TRACK": "1"}
+
+
 def check_hook(path: str) -> str | None:
     """None when `path` is a hook that starts, stays silent and exits 0; otherwise why it is not.
 
     It runs the hook once with empty input and `DO_NOT_TRACK=1`, so checking never writes an event.
+    The hook does not get our environment: it gets the HOOK_ENV_NAMES that are set, with PATH cut to
+    its absolute entries (left out when it has none), so a token or key that we hold in any other
+    variable does not reach it.
+
+    Two LOW limits of the S12 read are accepted: there is no process-group kill, and the captured
+    output has no size cap. The program is the user's own hook, and the timeout kills it.
     """
     if not os.path.exists(path):
         return f"{path} does not exist"
@@ -272,7 +290,7 @@ def check_hook(path: str) -> str | None:
             input=b"",
             capture_output=True,
             timeout=HOOK_TIMEOUT_SECONDS,
-            env={**os.environ, "DO_NOT_TRACK": "1"},
+            env=_hook_environment(os.environ),
             check=False,
         )
     except subprocess.TimeoutExpired:
