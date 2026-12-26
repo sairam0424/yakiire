@@ -1,4 +1,4 @@
-"""`market release plan`, run on `market_app` over real checkouts and a remote in memory.
+"""`market release plan` and `publish`, on `market_app` over real checkouts and a remote in memory.
 
 A checkout is the market-min tree with a throwaway repository as `.git`, two commits deep. The
 library and git are the real ones; the clock of the command ports and the remote are replaced.
@@ -10,16 +10,20 @@ What is pinned:
 - a checkout that is not HEAD is refused before the remote is made: a changed, extra or deleted
   plugin, file mode, configuration, area file, graduation file or retired.yaml;
 - a release branch other than `release` and a hostile remote are refused before the remote is made;
-- a tag at another commit and a released version with new content are refused.
+- a tag at another commit and a released version with new content are refused;
+- publish tags and pushes in one call, on top of the previous release, under the author of the
+  environment or a fixed one; it follows a branch that moved, refuses one that left the history,
+  and pushes nothing for a commit that is released already or with `--dry-run`.
 
 Mutation check: a previous release commit of None when there is a tip, a removed fetch, a removed
 comparison of the plugins or of the other inputs, a comparison of the plugin folders of the
-checkout only and a removed branch refusal each turn a test red.
+checkout only, a removed branch refusal, no `run` for the publisher, an ignored `--dry-run` and a
+removed released-already check each turn a test red.
 """
 
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +34,7 @@ from typer.testing import CliRunner, Result
 
 from tests.market import oracles
 from tests.market.support import fixtures, gitrepo, prworld, releaserig
-from tests.market.support.fakeremote import FakeRemote
+from tests.market.support.fakeremote import FakeRemote, ancestry_of
 from yakiire.market.config_load import load_config
 from yakiire.market.evidence_write import render_evidence_file
 from yakiire.market.gitexec import GitExec
@@ -454,3 +458,304 @@ def test_a_released_version_with_new_content_is_a_conflict(
     assert "released versions would change their content: data-analyst" in result.stderr
     assert wire.remote.push_log == ()
     assert checkout.tags() == []
+
+
+# --- publish ----------------------------------------------------------------------------------
+
+
+FIXED_AUTHOR: Final = "yakiire release <release@yakiire.invalid>"
+
+
+def _serving(
+    monkeypatch: pytest.MonkeyPatch,
+    checkout: Checkout,
+    tip: str | None = None,
+    *,
+    tags: Mapping[str, str] | None = None,
+    before_push: Callable[[FakeRemote], None] | None = None,
+) -> Wire:
+    """A remote that takes a push: real ancestry, and the tags of the fixture known to it."""
+
+    def written(local_ref: str, commit: str) -> None:
+        gitrepo.write_ref(checkout.repo, local_ref, commit)
+
+    held = {} if tip is None else {RELEASE_REF: tip}
+    remote = FakeRemote(
+        {**held, **(tags or {})},
+        local_tags={ref: checkout.head for ref in _tag_refs()},
+        is_ancestor=ancestry_of(checkout.rig().run),
+        before_push=before_push,
+        on_fetch=written,
+    )
+    opened: list[GitRun] = []
+
+    def factory(run: GitRun) -> FakeRemote:
+        opened.append(run)
+        return remote
+
+    monkeypatch.setattr(cmd_release, "_remote", factory)
+    return Wire(remote, opened)
+
+
+def _tag_names() -> list[str]:
+    return sorted("--v".join(_manifest(folder)) for folder in (DOMAIN_PLUGIN, ALWAYS_ON_PLUGIN))
+
+
+def _tag_refs() -> list[str]:
+    return [f"refs/tags/{name}" for name in _tag_names()]
+
+
+def _publish(checkout: Checkout, *args: str) -> Result:
+    argv = ["release", "publish", *args, "--root", str(checkout.root)]
+    return runner.invoke(market_app, argv)
+
+
+def _older_release(checkout: Checkout, source: str, parent: str | None = None) -> str:
+    """A release built from `source`, holding an older version of the domain plugin."""
+    head = _head_index(checkout)
+    analyst, pr_tools = head.plugins
+    older = replace(
+        analyst,
+        version="0.0.1",
+        tag="data-analyst--v0.0.1",
+        content_hash="sha256:" + "0" * 64,
+    )
+    index = replace(head, source_commit=source, plugins=(older, pr_tools))
+    return checkout.rig().foreign_release(source, index, parent)
+
+
+def _side_commit(checkout: Checkout) -> str:
+    """A commit that is not in the history of HEAD."""
+    files = {"README.md": b"side\n"}
+    return gitrepo.commit_files(checkout.repo, files, "side", WHEN, [checkout.first], branch=None)
+
+
+def _commit_of(result: Result) -> str:
+    (line,) = [x for x in result.stdout.splitlines() if x.startswith("release commit: ")]
+    return line.removeprefix("release commit: ")
+
+
+@pytest.mark.parametrize(
+    ("variables", "author"),
+    [
+        ({}, FIXED_AUTHOR),
+        (
+            {"GIT_AUTHOR_NAME": "Ada Lovelace", "GIT_AUTHOR_EMAIL": "ada@example.invalid"},
+            "Ada Lovelace <ada@example.invalid>",
+        ),
+    ],
+    ids=["no-variables", "both-variables"],
+)
+def test_a_first_release_is_tagged_and_pushed_in_one_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variables: dict[str, str],
+    author: str,
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    wire = _serving(monkeypatch, checkout)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    planned = _plan(checkout).stdout
+
+    result = _publish(checkout)
+
+    assert result.exit_code == 0, result.output
+    commit = _commit_of(result)
+    assert result.stdout == planned + "\n".join(
+        [f"release commit: {commit}", f"created tags: {', '.join(_tag_names())}", "attempts: 1", ""]
+    )
+    (push,) = wire.remote.push_log
+    assert (push.remote, push.accepted) == ("origin", True)
+    assert sorted(push.refspecs) == sorted(
+        [*(f"{ref}:{ref}" for ref in _tag_refs()), f"{commit}:{RELEASE_REF}"]
+    )
+    assert checkout.tags() == _tag_names()
+    assert checkout.rig().parents(commit) == [checkout.head]
+    text = checkout.rig().commit_text(commit)
+    assert f"\nauthor {author} " in text
+    assert f"\ncommitter {author} " in text
+
+
+def test_a_later_release_is_pushed_on_top_of_the_previous_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    tip = _older_release(checkout, checkout.first)
+    wire = _serving(monkeypatch, checkout, tip)
+
+    result = _publish(checkout, "--remote", "upstream")
+
+    assert result.exit_code == 0, result.output
+    commit = _commit_of(result)
+    assert checkout.rig().parents(commit) == [tip, checkout.head]
+    assert wire.remote.fetched == {PREVIOUS_REF: tip}
+    assert wire.remote.refs[RELEASE_REF] == commit
+    assert [push.remote for push in wire.remote.push_log] == ["upstream"]
+    assert checkout.tags() == [_tag_names()[0]]
+
+
+@pytest.mark.parametrize("released", [False, True], ids=["first", "later"])
+def test_publish_dry_run_prints_the_plan_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, released: bool
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    tip = _older_release(checkout, checkout.first) if released else None
+    wire = _serving(monkeypatch, checkout, tip)
+    planned = _plan(checkout)
+
+    result = _publish(checkout, "--dry-run")
+
+    assert (result.exit_code, result.stdout) == (0, planned.stdout)
+    assert wire.remote.push_log == ()
+    assert wire.remote.refs.get(RELEASE_REF) == tip
+    assert checkout.tags() == []
+
+
+def test_a_second_publish_of_the_same_commit_pushes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    wire = _serving(monkeypatch, checkout)
+    first = _commit_of(_publish(checkout))
+
+    result = _publish(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert _commit_of(result) == first
+    assert result.stdout.endswith("nothing was pushed: this commit is released already\n")
+    assert len(wire.remote.push_log) == 1
+    assert wire.remote.refs[RELEASE_REF] == first
+
+
+@pytest.mark.parametrize(
+    ("variables", "args"),
+    [
+        ({"GIT_AUTHOR_NAME": "Ada Lovelace"}, ()),
+        ({"GIT_AUTHOR_EMAIL": "ada@example.invalid"}, ()),
+        ({"GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": ""}, ()),
+        ({"GIT_AUTHOR_NAME": "Ada <x>", "GIT_AUTHOR_EMAIL": "ada@example.invalid"}, ()),
+    ],
+    ids=["name-only", "email-only", "both-blank", "angle-brackets"],
+)
+def test_a_stated_but_unusable_author_is_refused_before_the_remote(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variables: dict[str, str],
+    args: tuple[str, ...],
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    wire = _serving(monkeypatch, checkout)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    _refused(_publish(checkout, *args), wire, checkout, "error: a commit needs an author: ")
+
+
+def test_an_uncommitted_change_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    wire = _serving(monkeypatch, checkout)
+    _append(PLUGIN_README)(checkout.root)
+
+    _refused(_publish(checkout), wire, checkout, DIRTY + DOMAIN_PLUGIN)
+
+
+def test_a_renamed_release_branch_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = _fixture_files()
+    renamed = files[CONFIG].replace(b"release_branch: release", b"release_branch: published")
+    checkout = _checkout(tmp_path, monkeypatch, {**files, CONFIG: renamed})
+    wire = _serving(monkeypatch, checkout)
+
+    said = "error: not available in this build: a release branch other than release\n"
+    _refused(_publish(checkout), wire, checkout, said)
+
+
+def test_a_hostile_remote_is_not_published_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    wire = _serving(monkeypatch, checkout)
+
+    result = _publish(checkout, "--remote=ext::sh -c id")
+
+    _refused(result, wire, checkout, "error: remote refused\n")
+
+
+def test_a_previous_release_outside_the_history_is_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    tip = _older_release(checkout, _side_commit(checkout))
+    wire = _serving(monkeypatch, checkout, tip)
+
+    result = _publish(checkout)
+
+    assert result.exit_code == 2, result.output
+    assert "not in the history of this release" in result.stderr
+    assert "Traceback" not in result.output
+    assert wire.remote.push_log == ()
+    assert checkout.tags() == []
+
+
+def _move_once(to: str) -> Callable[[FakeRemote], None]:
+    """Another pusher wins: the release branch is at `to` when the first push arrives."""
+    moved: list[str] = []
+
+    def hook(remote: FakeRemote) -> None:
+        if not moved:
+            moved.append(to)
+            remote.set_ref(RELEASE_REF, to)
+
+    return hook
+
+
+def test_a_release_branch_that_moves_during_the_push_is_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    tip = _older_release(checkout, checkout.first)
+    other = _older_release(checkout, checkout.first, tip)
+    wire = _serving(monkeypatch, checkout, tip, before_push=_move_once(other))
+
+    result = _publish(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.endswith("attempts: 2\n")
+    commit = _commit_of(result)
+    assert checkout.rig().parents(commit) == [other, checkout.head]
+    assert [push.accepted for push in wire.remote.push_log] == [False, True]
+
+
+def test_a_release_branch_that_moves_out_of_the_history_is_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    tip = _older_release(checkout, checkout.first)
+    foreign = _older_release(checkout, _side_commit(checkout), tip)
+    wire = _serving(monkeypatch, checkout, tip, before_push=_move_once(foreign))
+
+    result = _publish(checkout)
+
+    assert result.exit_code == 2, result.output
+    assert "not in the history of this release" in result.stderr
+    assert [push.accepted for push in wire.remote.push_log] == [False]
+    assert wire.remote.refs[RELEASE_REF] == foreign
+
+
+def test_a_push_the_remote_refuses_is_an_error_and_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+    wire = _serving(monkeypatch, checkout, tags={_tag_refs()[0]: checkout.first})
+
+    result = _publish(checkout)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith("error: git push ")
+    assert "Traceback" not in result.output
+    assert [push.accepted for push in wire.remote.push_log] == [False]
+    assert RELEASE_REF not in wire.remote.refs

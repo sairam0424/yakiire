@@ -1,4 +1,4 @@
-"""`market release plan`: what the next release would hold. Nothing is pushed or tagged.
+"""`market release plan` and `publish`: what the next release would hold, and its release.
 
 The release is built from the commit of HEAD, while the index is read from the checkout. So a
 checkout that is not that commit is refused first: the plugin folders of HEAD and of the checkout
@@ -10,8 +10,18 @@ private ref of this repository. The release branch is the fixed `refs/heads/rele
 configuration that names another is refused before the remote is asked, because publishing and
 syncing use that branch.
 
-Exit codes: 0 the plan is printed, 2 a usage error or a refusal (a conflict with a tag or with the
-previous release is one).
+`publish` makes that plan and hands it to the publisher of the library, which creates the missing
+tags and the release commit and pushes them in one fast-forward only call, with the git credential
+of the user or job. No refspec is built here and nothing is forced. A commit that the release
+branch holds already is not released again. With `--dry-run` the plan is printed and nothing else
+happens.
+
+The author of the release commit is the one the two git author variables state. With both unset it
+is a fixed name of the tool; one variable alone, or an unusable value, is refused before the remote
+is asked.
+
+Exit codes: 0 the plan is printed or the release is pushed, 2 a usage error or a refusal (a
+conflict with a tag or with the previous release, and a push the remote refuses, are ones).
 
 Nothing of `yakiire.market` is imported at module level, so loading the command group stays cheap.
 """
@@ -19,28 +29,33 @@ Nothing of `yakiire.market` is imported at module level, so loading the command 
 import os
 import tempfile
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final
 
 import typer
 
 from yakiire.core.errors import YakiireError
-from yakiire.marketcli import common, indexing, ports
+from yakiire.marketcli import common, identity, indexing, ports
 
 if TYPE_CHECKING:
     from yakiire.market.config_model import MarketConfig
-    from yakiire.market.git_port import TreeEntry
+    from yakiire.market.git_port import Identity, TreeEntry
     from yakiire.market.gitexec import GitExec
     from yakiire.market.gitrunner import SubprocessGit
     from yakiire.market.index import MarketIndex
     from yakiire.market.ports import Ports
     from yakiire.market.release import ReleasePlan
+    from yakiire.market.release_retry import ReleaseResult
     from yakiire.market.remote_port import GitRun, RemoteGit
 
 DEFAULT_REMOTE: Final = "origin"
 PREVIOUS_REF: Final = "refs/yakiire/previous-release"
 MAX_INPUT_BYTES: Final = 4_194_304
 REGULAR_MODES: Final = frozenset({"100644", "100755"})
+RELEASE_AUTHOR: Final = "yakiire release"
+RELEASE_EMAIL: Final = "release@yakiire.invalid"
+NOTHING_PUSHED: Final = "nothing was pushed: this commit is released already"
 
 Root = Annotated[Path, typer.Option("--root", help="The folder of the marketplace repository.")]
 Remote = Annotated[
@@ -48,6 +63,9 @@ Remote = Annotated[
 ]
 DryRun = Annotated[
     bool, typer.Option("--dry-run", help="Push nothing; a plan never pushes, with or without.")
+]
+PublishDryRun = Annotated[
+    bool, typer.Option("--dry-run", help="Print the plan; tag nothing and push nothing.")
 ]
 
 
@@ -176,7 +194,18 @@ def _marketplace_bytes(root: Path, cfg: "MarketConfig", head: "MarketIndex") -> 
     return marketplace_to_bytes(render_marketplace_json(head, cfg, retired.entries))
 
 
-def _plan(root: Path, remote_name: str) -> "ReleasePlan":
+@dataclass(frozen=True, slots=True)
+class _Planned:
+    """A plan, the ports it was made over, and the remote tip when that releases this commit."""
+
+    release: "ReleasePlan"
+    git: "SubprocessGit"
+    run: "GitExec"
+    remote: "RemoteGit"
+    released_as: str | None
+
+
+def _plan(root: Path, remote_name: str) -> _Planned:
     """The plan of the next release of the checkout `root`; nothing is pushed or tagged."""
     from yakiire.market.index_read import read_release_index
     from yakiire.market.release import plan_release
@@ -197,15 +226,18 @@ def _plan(root: Path, remote_name: str) -> "ReleasePlan":
     _require_same_inputs(root, git, commit, listing, head)
     marketplace = _marketplace_bytes(root, cfg, head)
 
-    remote = _remote(_git_run(root))
+    run = _git_run(root)
+    remote = _remote(run)
     tip = remote.remote_head(remote_name, RELEASE_REF)
     previous = None
     if tip is not None:
         remote.fetch(remote_name, f"{RELEASE_REF}:{PREVIOUS_REF}")
         previous = read_release_index(git, tip)
-    return plan_release(
+    release = plan_release(
         previous, head, git, marketplace_bytes=marketplace, previous_release_commit=tip
     )
+    released_as = tip if previous is not None and previous.source_commit == commit else None
+    return _Planned(release, git, run, remote, released_as)
 
 
 def _render(plan: "ReleasePlan") -> str:
@@ -229,14 +261,63 @@ def _render(plan: "ReleasePlan") -> str:
     return "\n".join(_shown(line) for line in lines)
 
 
+def _release_identity() -> "Identity":
+    """The author of the release commit: the one the environment states, or the fixed one."""
+    stated = (identity.NAME_VARIABLE, identity.EMAIL_VARIABLE)
+    if any(name in os.environ for name in stated):
+        return identity.identity_from_env()
+    from yakiire.market.git_port import Identity
+
+    return Identity(RELEASE_AUTHOR, RELEASE_EMAIL)
+
+
+def _outcome(result: "ReleaseResult") -> str:
+    """What `publish` did, as text."""
+    lines = [f"release commit: {result.release_commit}"]
+    if result.noop:
+        lines.append(NOTHING_PUSHED)
+    else:
+        lines.append(f"created tags: {', '.join(result.created_tags) or 'none'}")
+        lines.append(f"attempts: {result.attempts}")
+    return "\n".join(_shown(line) for line in lines)
+
+
 @common.guard
 def plan(root: Root = Path("."), remote: Remote = DEFAULT_REMOTE, dry_run: DryRun = False) -> None:
     """Print what the next release would hold. Nothing is pushed or tagged."""
-    typer.echo(_render(_plan(root, remote)))
+    typer.echo(_render(_plan(root, remote).release))
+
+
+@common.guard
+def publish(
+    root: Root = Path("."), remote: Remote = DEFAULT_REMOTE, dry_run: PublishDryRun = False
+) -> None:
+    """Tag the new versions and push them with the release branch."""
+    # Resolved first, so an unusable author is refused before any process starts.
+    author = None if dry_run else _release_identity()
+    planned = _plan(root, remote)
+    typer.echo(_render(planned.release))
+    if author is None:
+        return
+    if planned.released_as is not None:
+        typer.echo(f"release commit: {planned.released_as}\n{NOTHING_PUSHED}")
+        return
+    from yakiire.market.release_retry import publish_release
+
+    result = publish_release(
+        planned.release,
+        planned.git,
+        planned.remote,
+        identity=author,
+        remote_name=remote,
+        run=planned.run,
+    )
+    typer.echo(_outcome(result))
 
 
 def register(app: typer.Typer) -> None:
-    """Add `release plan` to the `market` group."""
+    """Add `release plan` and `release publish` to the `market` group."""
     release = typer.Typer(help="The releases of the marketplace.", no_args_is_help=True)
     release.command("plan")(plan)
+    release.command("publish")(publish)
     app.add_typer(release, name="release")
