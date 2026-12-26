@@ -5,16 +5,18 @@ commands. The listening module is imported inside the command, so importing this
 server library.
 
 A start creates the token files it needs (mode 0600), prints shell lines that load the ingest token
-from its file into a variable (never the token itself), and serves until Ctrl-C or SIGTERM. Then it
-stops accepting, stops the writer and exits 0. `--no-token` opens ingest only and warns on every
-start; the read API keeps its own token.
+from its file into a variable (never the token itself), and serves until Ctrl-C, SIGTERM or SIGHUP
+(an ignored SIGHUP, as under `nohup`, stays ignored). Then it stops accepting, stops the writer and
+exits 0. `--no-token` opens ingest only and warns on every start; the read API keeps its own token.
 
 `--spool-dir` drains the hook spool at the start and then every `_DRAIN_EVERY_SECONDS`, and only
 with consent: no opt-out in the environment and an `identity.json` with `enabled` true, asked again
 before every drain. Nothing else of that file is read here; its endpoint in particular is not.
+A stop asked for during a drain is acted on between two of its batches. A folder that is not there
+yet is said once; a `--spool-dir` that is no folder is refused.
 
-Exit codes are those of the pipeline commands: 2 for a host, port, token file, option or folder
-that cannot be used, 1 for a failure while running.
+Exit codes are those of the pipeline commands: 2 for a host, port, token file, database, option or
+folder that cannot be used, 1 for a failure while running, a busy database included.
 
 PROPOSALS (spec silent): the drain interval, and `--rollup-every` as a whole number with s, m or h.
 
@@ -27,31 +29,30 @@ import os
 import re
 import shlex
 import signal
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, Annotated, Final
 
 import typer
 
+from yakiire.core.clock import SystemClock
 from yakiire.core.errors import ConfigError
 from yakiire.core.exitcodes import ExitCode
 from yakiire.core.terminal import printable
-from yakiire.telemetry.cli_pipeline import (
-    PipelinePaths,
-    _drain,
-    _existing_names,
-    mapped_errors,
-    paths,
-)
+from yakiire.telemetry.cli_pipeline import PipelinePaths, _existing_names, mapped_errors, paths
 from yakiire.telemetry.drain import _DEFAULT_MAX_BATCH as DRAIN_MAX_BATCH
+from yakiire.telemetry.drain import DrainSummary, drain_spool
 from yakiire.telemetry.inv_write import read_install_identity
 from yakiire.telemetry.options import HomeOption
 from yakiire.telemetry.otel_env import _AUTH_SCHEME, _HEADERS_KEY, _TOKEN_REFERENCE
+from yakiire.telemetry.pipeline_types import DecodeResult, IngestSummary, StoreBusy
 from yakiire.telemetry.privacy import opt_out_reason
+from yakiire.telemetry.pseudonym import load_or_create_key
 from yakiire.telemetry.receiver_body import BodyStream
 from yakiire.telemetry.receiver_guard import (
     API_TOKEN_NAME,
@@ -65,6 +66,7 @@ from yakiire.telemetry.receiver_guard import (
 from yakiire.telemetry.receiver_routes import ApiAccess, Reply, RouterConfig, handle
 from yakiire.telemetry.receiver_writer import ReceiverWriter
 from yakiire.telemetry.rollup import ROLLUP_EVERY_HOURS
+from yakiire.telemetry.store import TelemetryStore, open_store
 
 if TYPE_CHECKING:
     from yakiire.telemetry.receiver import LocalServer
@@ -82,6 +84,8 @@ _POLL_SECONDS: Final[float] = 0.1
 #: The variable `_TOKEN_REFERENCE` of `otel-env` expands.
 _SHELL_VARIABLE: Final[str] = _TOKEN_REFERENCE.strip("${}")
 _READY: Final[str] = "serving; stop with Ctrl-C or SIGTERM"
+_PRIMARY_CODE_MASK: Final[int] = 0xFF
+_BUSY_CODES: Final[frozenset[int]] = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
 
 def _interval_ms(text: str) -> int:
@@ -102,7 +106,10 @@ def _stop_requests() -> Iterator[list[int]]:
     def note(number: int, frame: FrameType | None) -> None:
         received.append(number)
 
-    earlier = {number: signal.signal(number, note) for number in (signal.SIGINT, signal.SIGTERM)}
+    numbers = [signal.SIGINT, signal.SIGTERM]
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # `nohup` keeps the server running
+        numbers.append(signal.SIGHUP)
+    earlier = {number: signal.signal(number, note) for number in numbers}
     try:
         yield received
     finally:
@@ -141,12 +148,43 @@ def _header_lines(token_file: Path) -> list[str]:
     ]
 
 
+class _DrainStopped(Exception):
+    """A stop was asked for, so the drain takes no further batch."""
+
+
+class _StoppableStore(TelemetryStore):
+    """A store that takes no batch once a stop was asked for.
+
+    The drain saves its offsets after each batch, so the next run goes on from there.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, *, key: bytes, stop: list[int]) -> None:
+        super().__init__(conn, pseudonym_key=key, clock=SystemClock())
+        self._stop = stop
+
+    def ingest(self, result: DecodeResult, *, channel: str) -> IngestSummary:
+        if self._stop:
+            raise _DrainStopped
+        return super().ingest(result, channel=channel)
+
+
+def _drain_until_stopped(where: PipelinePaths, folder: Path, stop: list[int]) -> DrainSummary:
+    """What `telemetry ingest --spool` does, ending early when a stop is asked for."""
+    key = load_or_create_key(where.telemetry_dir)
+    with closing(open_store(where.db)) as conn:
+        store = _StoppableStore(conn, key=key, stop=stop)
+        return drain_spool(
+            folder, where.drain_state, store, clock=SystemClock(), max_batch=DRAIN_MAX_BATCH
+        )
+
+
 class _SpoolDrain:
     """The drain of one spool folder; it asks for consent before every run."""
 
-    def __init__(self, where: PipelinePaths, folder: Path) -> None:
+    def __init__(self, where: PipelinePaths, folder: Path, stop: list[int]) -> None:
         self._where = where
         self._folder = folder
+        self._stop = stop
         self._said: str | None = None
         self._due = 0.0
 
@@ -162,12 +200,18 @@ class _SpoolDrain:
             return
         self._said = None
         try:
-            document, text = _drain(self._where, self._folder, DRAIN_MAX_BATCH)
+            done = _drain_until_stopped(self._where, self._folder, self._stop)
+        except _DrainStopped:
+            return
         except Exception as exc:  # the server goes on; the next run tries again
             typer.echo(f"spool drain failed: {type(exc).__name__}", err=True)
             return
-        if document["lines_read"]:
-            typer.echo(text)
+        if done.lines_read:
+            typer.echo(
+                f"drained spool: files {done.files}, lines {done.lines_read}, "
+                f"accepted {done.accepted}, duplicate {done.duplicate}, "
+                f"rejected {done.rejected}, pending partial bytes {done.pending_partial_bytes}"
+            )
 
     def _refusal(self) -> str | None:
         reason = opt_out_reason(os.environ)
@@ -176,6 +220,25 @@ class _SpoolDrain:
         if read_install_identity(self._where.telemetry_dir) is None:
             return "identity.json does not enable telemetry"
         return None
+
+
+def _check_spool_dir(folder: Path) -> None:
+    """Refuse a folder that is none; say so when it is not there yet (the hook may make it)."""
+    if not folder.exists():
+        typer.echo(f"the spool folder does not exist yet: {printable(str(folder))}", err=True)
+    elif not folder.is_dir():
+        raise ConfigError(f"--spool-dir is not a directory: {folder}")
+
+
+def _start(writer: ReceiverWriter) -> None:
+    """Start the writer; a database it cannot open is a typed error and not a traceback."""
+    try:
+        writer.start()
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", None)  # not set on an error of the module itself
+        if code is not None and code & _PRIMARY_CODE_MASK in _BUSY_CODES:
+            raise StoreBusy("the telemetry database is busy") from exc
+        raise ConfigError(f"cannot open the telemetry database: {type(exc).__name__}") from exc
 
 
 def serve_command(
@@ -214,6 +277,8 @@ def serve_command(
     with mapped_errors("serve"), _stop_requests() as stop:
         resolve_bind_host(host)  # a bad host is refused before anything is made
         every_ms = None if no_rollup else _interval_ms(rollup_every)
+        if spool_dir is not None:
+            _check_spool_dir(spool_dir)
         where = paths(home)
         ingest, ingest_file = _ingest_token(where.telemetry_dir, token_file, no_token)
         access = (
@@ -235,7 +300,7 @@ def serve_command(
                 server,
                 writer,
                 announce=lambda: _announce(server.server_port, ingest_file, where, api),
-                drain=None if spool_dir is None else _SpoolDrain(where, spool_dir),
+                drain=None if spool_dir is None else _SpoolDrain(where, spool_dir, stop),
                 stop=stop,
             )
         finally:
@@ -251,7 +316,7 @@ def _run(
     stop: list[int],
 ) -> None:
     """Serve until a stop is asked for; then close the port first and the writer after it."""
-    writer.start()
+    _start(writer)
     try:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

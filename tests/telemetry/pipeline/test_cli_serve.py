@@ -438,3 +438,214 @@ def test_registration_binds_serve_once(tmp_path: Path) -> None:
     assert [command.name for command in target.registered_commands] == ["serve"]
     with pytest.raises(ValueError, match="serve"):
         register_serve_command(target)
+
+
+# --- stopping: during a drain, and with SIGHUP --------------------------------------------------
+
+
+def driver(prelude: str) -> str:
+    """The driver with `prelude` run before the command."""
+    return _DRIVER.replace("\napp()\n", f"\n{prelude}\napp()\n")
+
+
+def run_driver(prelude: str, home: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    """A start of the driver with `prelude` that is expected to end by itself."""
+    return subprocess.run(
+        [sys.executable, "-c", driver(prelude), "serve", "--home", str(home), *options],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        env=environment(),
+        check=False,
+    )
+
+
+@contextmanager
+def started(logs: Path, prelude: str, home: Path, *options: str) -> Iterator[Served]:
+    """A server started with `prelude`; unlike `serving` it does not wait for the ready line."""
+    out_file, err_file = logs / "stdout.txt", logs / "stderr.txt"
+    with out_file.open("wb") as out, err_file.open("wb") as err:
+        process = subprocess.Popen(
+            [sys.executable, "-c", driver(prelude), "serve", "--home", str(home), *options],
+            stdout=out,
+            stderr=err,
+            env=environment(),
+            cwd=logs,
+        )
+    try:
+        yield Served(process, out_file, err_file)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(TIMEOUT)
+
+
+def test_a_stop_during_a_drain_is_acted_on_between_batches(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    spool = spooled(home, identity=True)
+    lines = 3000
+    with spool.open("ab") as handle:
+        handle.writelines(line_of(envelope(number)) for number in range(2, lines + 1))
+    state = home / "telemetry" / STATE_FILE_NAME
+    one_line_batches = "cli_serve.DRAIN_MAX_BATCH = 1"
+
+    with started(
+        tmp_path, one_line_batches, home, "--port", "0", "--spool-dir", str(spool.parent)
+    ) as served:
+        wait_until(state.exists)  # the first drain has committed a batch
+        assert served.stop() == 0
+
+    assert 0 < batches(home) < lines
+    assert "Traceback" not in served.err
+    assert "spool drain failed" not in served.err
+
+
+def test_sighup_stops_the_server_like_sigterm(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+
+    with serving(tmp_path, home) as served:
+        credential = token_of(home, "collector.token")
+        assert request(served.port, "POST", "/v1/logs", credential=credential) == 200
+        assert served.stop(signal.SIGHUP) == 0
+
+    assert batches(home) == 1
+    assert "Traceback" not in served.err
+
+
+def test_an_ignored_sighup_stays_ignored(tmp_path: Path) -> None:
+    ignore = "import signal\nsignal.signal(signal.SIGHUP, signal.SIG_IGN)"  # what nohup does
+
+    with started(tmp_path, ignore, tmp_path / "home", "--port", "0") as served:
+        wait_until(lambda: READY in served.out)
+        served.process.send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        assert served.process.poll() is None
+        assert served.stop() == 0
+
+
+# --- a start that cannot work -------------------------------------------------------------------
+
+
+def test_a_spool_dir_that_is_a_file_is_exit_2_and_makes_nothing(tmp_path: Path) -> None:
+    wrong = tmp_path / "day.jsonl"
+    wrong.write_bytes(b"")
+    home = tmp_path / "home"
+
+    assert_refused(run_serve(home, "--spool-dir", str(wrong)), "--spool-dir is not a directory")
+
+    assert not home.exists()
+
+
+def test_a_spool_dir_that_is_not_there_yet_is_said_once(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    spool = spooled(home, identity=True)
+    later = tmp_path / "later"
+
+    with serving(tmp_path, home, "--spool-dir", str(later)) as served:
+        time.sleep(0.5)  # several drain ticks
+        assert served.err.count("the spool folder does not exist yet") == 1
+        later.mkdir()
+        (later / "day.jsonl").write_bytes(spool.read_bytes())
+        wait_until(lambda: "drained spool" in served.out)
+        assert served.stop() == 0
+
+    assert batches(home) == 1
+
+
+def test_a_file_that_is_no_database_is_exit_2_without_a_traceback(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    db_path(home).parent.mkdir(parents=True)
+    db_path(home).write_bytes(b"this is not a database\n" * 100)
+
+    done = run_serve(home)
+
+    assert_refused(done, "cannot open the telemetry database: DatabaseError")
+
+
+def test_a_locked_database_is_exit_1_without_a_traceback(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    db_path(home).parent.mkdir(parents=True)
+
+    with closing(sqlite3.connect(db_path(home))) as holder:
+        holder.execute("CREATE TABLE held (x)")
+        holder.commit()
+        holder.execute("BEGIN EXCLUSIVE")
+        done = run_serve(home)
+
+    assert done.returncode == 1, done.stderr
+    assert "the database is busy" in done.stderr
+    assert "Traceback" not in done.stderr
+
+
+# --- what the options reach ---------------------------------------------------------------------
+
+_SEE_INTERVAL = """
+class Seen(cli_serve.ReceiverWriter):
+    def __init__(self, db_path, telemetry_dir, *, rollup_every_ms):
+        print("rollup_every_ms", rollup_every_ms, flush=True)
+        super().__init__(db_path, telemetry_dir, rollup_every_ms=rollup_every_ms)
+
+
+cli_serve.ReceiverWriter = Seen
+"""
+_SEE_PORT = """
+from yakiire.telemetry import receiver
+
+
+class Seen(receiver.LocalServer):
+    def __init__(self, router, *, port, host):
+        print("port asked", port, flush=True)
+        super().__init__(router, port=0, host=host)  # the real default may be taken here
+
+
+receiver.LocalServer = Seen
+"""
+_STOPS_BY_ITSELF = """
+import threading
+from yakiire.telemetry import receiver
+
+
+class Stops(receiver.LocalServer):
+    def serve_forever(self, poll_interval=0.5):
+        threading.Timer(0.5, self.shutdown).start()
+        super().serve_forever(0.05)
+
+
+receiver.LocalServer = Stops
+"""
+
+
+@pytest.mark.parametrize(
+    ("options", "interval"),
+    [
+        ((), "10800000"),
+        (("--rollup-every", "30m"), "1800000"),
+        (("--no-rollup",), "None"),
+        (("--no-rollup", "--rollup-every", "30m"), "None"),
+    ],
+    ids=["default-3h", "30m", "no-rollup", "no-rollup-wins"],
+)
+def test_the_rollup_interval_reaches_the_writer(
+    tmp_path: Path, options: tuple[str, ...], interval: str
+) -> None:
+    with started(tmp_path, _SEE_INTERVAL, tmp_path / "home", "--port", "0", *options) as served:
+        wait_until(lambda: READY in served.out)
+        assert served.stop() == 0
+
+    assert f"rollup_every_ms {interval}\n" in served.out
+
+
+def test_the_default_port_is_the_otlp_http_port(tmp_path: Path) -> None:
+    with started(tmp_path, _SEE_PORT, tmp_path / "home") as served:
+        wait_until(lambda: READY in served.out)
+        assert served.stop() == 0
+
+    assert "port asked 4318\n" in served.out
+
+
+def test_a_server_that_stops_by_itself_is_exit_1(tmp_path: Path) -> None:
+    done = run_driver(_STOPS_BY_ITSELF, tmp_path / "home", "--port", "0")
+
+    assert done.returncode == 1, done.stderr
+    assert "the server stopped by itself" in done.stderr
+    assert "Traceback" not in done.stderr
