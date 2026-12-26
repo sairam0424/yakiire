@@ -13,6 +13,10 @@ before it is part of a path or an argv. A version is the plugin's own `plugin.js
 else the entry's; a local release has no SHA fallback, so no version at all is
 `E_MARKETPLACE_INVALID`. The caps below are proposals, labelled as such. The file is read
 through `core.safeio` (no link, no pipe, bounded).
+
+Only the plugin folder is gated, so what an entry or the catalog adds around it matters: an MCP
+server declared in an entry is the MCP ban, the catalog keys that let a dependency come from
+elsewhere or move the sources are refused, and the dependencies of `plugin.json` are planned.
 """
 
 import itertools
@@ -188,18 +192,20 @@ def _metadata(value: object, plugin: str) -> tuple[str | None, str | None, tuple
     return tier, area, tuple(_text(owner, f"{where}.owners", MAX_TEXT_CHARS) for owner in listed)
 
 
-def _manifest_version(folder: Path, plugin: str) -> str | None:
+def _manifest(folder: Path, plugin: str) -> tuple[str | None, tuple[PluginDependency, ...]]:
+    """The version and the dependencies of the plugin's `plugin.json`, none without the file."""
     path = folder / MANIFEST_FILE
     try:
         os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
-        return None
+        return None, ()
     except OSError as exc:
         raise _invalid(f"plugin {plugin!r}: plugin.json cannot be read", plugin=plugin) from exc
     document = _read_json(path, f"plugin {plugin!r} plugin.json", MAX_MANIFEST_BYTES)
     if not isinstance(document, dict):
         raise _invalid(f"plugin {plugin!r}: plugin.json is not an object", plugin=plugin)
-    return _version(document.get("version"), f"plugin {plugin!r} plugin.json version")
+    version = _version(document.get("version"), f"plugin {plugin!r} plugin.json version")
+    return version, _dependencies(document.get("dependencies"), plugin)
 
 
 def _check_size(entry: dict[str, object]) -> None:
@@ -288,17 +294,48 @@ def _dependencies(value: object, plugin: str) -> tuple[PluginDependency, ...]:
     return tuple(_dependency(item, plugin) for item in value)
 
 
+def _merged_dependencies(
+    listed: tuple[PluginDependency, ...], manifest: tuple[PluginDependency, ...], plugin: str
+) -> tuple[PluginDependency, ...]:
+    """The entry's dependencies as written when `plugin.json` names none, else both: one per
+    (name, marketplace), the `plugin.json` version range winning. Claude installs what
+    `plugin.json` names by itself, so each one has to be planned and gated."""
+    if not manifest:
+        return listed
+    merged: dict[tuple[str, str | None], PluginDependency] = {}
+    for dep in (*listed, *manifest):
+        key = (dep.name, dep.marketplace)
+        if dep.version_range is not None or key not in merged:
+            merged[key] = dep
+    if len(merged) > MAX_DEPENDENCIES:
+        raise _invalid(f"plugin {plugin!r} dependencies is not a short list", plugin=plugin)
+    return tuple(merged.values())
+
+
+def _refuse_entry_mcp(entry: dict[str, object], plugin: str) -> None:
+    """An MCP server declared inline in the entry is the MCP ban, like one in the folder."""
+    if "mcpServers" not in entry:
+        return
+    raise install_error(
+        "E_MCP_IN_PLUGIN",
+        f"plugin {plugin!r} installs MCP servers (BAN-4 {CATALOG_FILE})",
+        {"plugin": plugin, "surfaces": ({"id": "BAN-4", "path": CATALOG_FILE},)},
+    )
+
+
 def _plugin(entry: object, root: Path) -> CatalogPlugin:
     if not isinstance(entry, dict):
         raise _invalid("a plugin entry is not an object")
     _check_size(entry)
     name = _kebab(entry.get("name"), "plugin name")
+    _refuse_entry_mcp(entry, name)
     source = entry.get("source")
     rel = _relative_source(source, name)
     folder = _source_folder(root, rel, name, source)
     tier, area, owners = _metadata(entry.get("metadata"), name)
     listed = _version(entry.get("version"), f"plugin {name!r} version")
-    version = _manifest_version(folder, name) or listed
+    manifest_version, manifest_dependencies = _manifest(folder, name)
+    version = manifest_version or listed
     if version is None:
         raise _invalid(
             f"plugin {name!r} has no version in plugin.json or in its entry (no SHA fallback)",
@@ -314,13 +351,29 @@ def _plugin(entry: object, root: Path) -> CatalogPlugin:
         area=area,
         owners=owners,
         skills=_skills(root, folder, name),
-        dependencies=_dependencies(entry.get("dependencies"), name),
+        dependencies=_merged_dependencies(
+            _dependencies(entry.get("dependencies"), name), manifest_dependencies, name
+        ),
     )
+
+
+def _refuse_widening_keys(document: dict[str, object]) -> None:
+    """Two catalog keys change what Claude reads: one lets a dependency come from another
+    marketplace, the other moves every relative source."""
+    metadata = document.get("metadata")
+    if "allowCrossMarketplaceDependenciesOn" in document:
+        key = "allowCrossMarketplaceDependenciesOn"
+    elif isinstance(metadata, dict) and "pluginRoot" in metadata:
+        key = "metadata.pluginRoot"
+    else:
+        return
+    raise _invalid(f"marketplace.json: the key {key} is not allowed", key=key, reason="catalog_key")
 
 
 def _parse(document: object, root: Path, hasher: SkillHasher) -> Catalog:
     if not isinstance(document, dict):
         raise _invalid("marketplace.json is not a JSON object")
+    _refuse_widening_keys(document)
     name = _kebab(document.get("name"), "marketplace name")
     owner = document.get("owner")
     if not isinstance(owner, dict):
