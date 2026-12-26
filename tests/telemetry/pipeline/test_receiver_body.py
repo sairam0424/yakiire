@@ -80,6 +80,29 @@ def test_short_reads_are_joined() -> None:
     assert body.read_body(headers(("Content-Length", "5")), Trickle(b"hello")) == b"hello"
 
 
+class Pairs:
+    """Two bytes at a time: a one-byte object is cached by Python and would hide the cost."""
+
+    def __init__(self, data: bytes) -> None:
+        self._inner = io.BytesIO(data)
+
+    def read(self, size: int) -> bytes:
+        return self._inner.read(min(size, 2))
+
+
+def test_tiny_reads_are_not_kept_as_one_object_each() -> None:
+    data = bytes(MIB)
+    stream, request = Pairs(data), sized(data)
+    tracemalloc.start()
+    try:
+        wire = body.read_body(request, stream)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert wire == data
+    assert peak < 4 * len(data)
+
+
 def test_a_body_shorter_than_its_length_is_400() -> None:
     assert refused(headers(("Content-Length", "10")), b"short") == 400
 

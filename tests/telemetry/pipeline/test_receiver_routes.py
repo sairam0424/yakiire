@@ -327,3 +327,73 @@ def test_an_unexpected_failure_reports_only_its_class(server: Server) -> None:
     assert (reply.status, reply.route) == (503, "logs")
     assert b"private" not in reply.body
     assert server.reports == ["logs failed: OSError"]
+
+
+def test_a_report_that_raises_still_answers_503(server: Server) -> None:
+    def report(what: str) -> None:
+        raise OSError("very-private-detail")
+
+    headers = headers_of(
+        {
+            "Host": HOST,
+            "Authorization": f"{SCHEME} {server.ingest.decode('ascii')}",
+            "Content-Type": JSON,
+            "Content-Length": "2",
+        }
+    )
+    reply = handle("POST", "/v1/logs", headers, Broken(), replace(server.config, report=report))
+    assert (reply.status, dict(reply.headers)["Retry-After"]) == (503, "5")
+    assert b"private" not in reply.body
+
+
+GET_PATHS = ("/healthz", "/api/v1/skills", "/api/v1/health")
+
+
+@pytest.mark.parametrize("path", GET_PATHS)
+@pytest.mark.parametrize("changes", [{"content_length": "5"}, {"transfer_encoding": "chunked"}])
+def test_a_get_that_declares_a_body_closes_the_connection(
+    server: Server, path: str, changes: dict[str, str]
+) -> None:
+    reply = send(server.config, "GET", path, b"", token=server.api, **changes)
+    assert reply.status == 200
+    assert dict(reply.headers) == expected_headers(reply, Connection="close")
+
+
+@pytest.mark.parametrize("path", GET_PATHS)
+def test_a_get_with_a_length_of_zero_keeps_the_connection(server: Server, path: str) -> None:
+    reply = send(server.config, "GET", path, token=server.api, content_length="0")
+    assert dict(reply.headers) == expected_headers(reply)
+
+
+class Counted(io.BytesIO):
+    reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        return super().read(size)
+
+
+@pytest.mark.parametrize("path", ["/v1/logs", "/v1/metrics", "/v1/traces"])
+@pytest.mark.parametrize(
+    ("authorized", "content_type", "status"),
+    [(False, JSON, 401), (False, "text/plain", 401), (True, "text/plain", 415)],
+)
+def test_a_refusal_on_the_headers_reads_no_byte(
+    server: Server, path: str, authorized: bool, content_type: str, status: int
+) -> None:
+    values: dict[str, str | None] = {
+        "Host": HOST,
+        "Content-Type": content_type,
+        "Content-Length": "2",
+    }
+    if authorized:
+        values["Authorization"] = f"{SCHEME} {server.ingest.decode('ascii')}"
+    stream = Counted(b"{}")
+    reply = handle("POST", path, headers_of(values), stream, server.config)
+    assert (reply.status, stream.reads) == (status, 0)
+
+
+@pytest.mark.parametrize(("segment", "status"), [("al%70ha", 404), ("al%2570ha", 400)])
+def test_the_skill_key_is_percent_decoded_once(server: Server, segment: str, status: int) -> None:
+    reply = send(server.config, "GET", f"/api/v1/skills/{segment}/measures", token=server.api)
+    assert reply.status == status

@@ -82,12 +82,11 @@ def _is_gzip(headers: RequestHeaders) -> bool:
 
 
 def _read_exactly(stream: BodyStream, length: int) -> bytes:
-    parts: list[bytes] = []
-    remaining = length
-    while remaining:
-        chunk = stream.read(min(remaining, _CHUNK))
+    # One buffer, not a list of chunks: a sender of tiny pieces would cost an object per piece.
+    wire = bytearray()
+    while len(wire) < length:
+        chunk = stream.read(min(length - len(wire), _CHUNK))
         if not chunk:
             raise RequestRefused(STATUS_BAD_REQUEST, "the body is shorter than Content-Length")
-        parts.append(chunk)
-        remaining -= len(chunk)
-    return b"".join(parts)
+        wire += chunk
+    return bytes(wire)

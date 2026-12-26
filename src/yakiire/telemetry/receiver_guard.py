@@ -16,6 +16,7 @@ here is loaded by `import yakiire`.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import os
 import secrets
@@ -122,22 +123,30 @@ def _ensure_folder(folder: Path) -> None:
 
 
 def _create_token(path: Path) -> None:
-    """Write a fresh token to `path` unless any entry, a link included, is already there."""
+    """Put a fresh token at `path` unless any entry, a link included, is already there.
+
+    The token is written to a file of its own and linked to `path` once it is on disk, so the name
+    never holds a part of a token, whatever stops this call. A link does not replace an entry.
+    """
+    if os.path.lexists(path):
+        return  # nothing to write, also in a folder that takes no new file
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        fd = os.open(path, flags, _FILE_MODE)
-    except FileExistsError:
-        return
-    except OSError:
-        raise ConfigError(f"{path.name}: cannot be created") from None
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     data = (secrets.token_urlsafe(_TOKEN_BYTES) + "\n").encode("ascii")
     try:
-        with os.fdopen(fd, "wb") as handle:
+        with os.fdopen(os.open(temporary, flags, _FILE_MODE), "wb") as handle:
             os.fchmod(handle.fileno(), _FILE_MODE)  # exactly 0600 under any umask
             handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(temporary, path)
+    except FileExistsError:
+        return  # made by another start since the check above
     except OSError:
-        path.unlink(missing_ok=True)  # this call made it; a half file would block every start
-        raise ConfigError(f"{path.name}: cannot be written") from None
+        raise ConfigError(f"{path.name}: cannot be created") from None
+    finally:
+        with contextlib.suppress(OSError):  # it must not hide what stopped the call
+            temporary.unlink()
 
 
 def check_bearer(headers: RequestHeaders, token: bytes) -> None:

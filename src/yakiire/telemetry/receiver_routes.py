@@ -13,7 +13,8 @@ The order is: Host and Origin (every request), route, method, token, media type,
 `ingest_token=None` (`--no-token`) switches the token off on `/v1/` only.
 
 `handle` does not raise for a request: a server fault answers 503 and reports the error class name.
-An answer of 400 or more says `Connection: close`, because its body may not have been read.
+An answer of 400 or more says `Connection: close`, because its body may not have been read. So
+does the answer to a GET that declares a body, which is never read.
 
 No networking import and no socket, so a status code is a plain int. Nothing here is loaded by
 `import yakiire`.
@@ -21,10 +22,11 @@ No networking import and no socket, so a status code is a plain int. Nothing her
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final, Protocol
 
 from yakiire.core.clock import Clock, SystemClock, format_utc_ms
@@ -154,18 +156,30 @@ def handle(
         if route in _INGEST_ROUTES:
             return _receive(route, headers, stream, config)
         if route == ROUTE_HEALTHZ:
-            return _reply(STATUS_OK, healthz_payload(), route)
-        return _read_api(route, raw_key, query, headers, config)
+            answer = _reply(STATUS_OK, healthz_payload(), route)
+        else:
+            answer = _read_api(route, raw_key, query, headers, config)
+        return _closing_if_a_body_is_left(answer, headers)
     except (RequestRefused, OtlpDecodeError) as refused:
         return _refusal(refused.status, str(refused), route)
     except Exception as exc:  # a server fault: retryable, and only its class name is reported
-        config.report(f"{route} failed: {type(exc).__name__}")
+        with contextlib.suppress(Exception):  # the answer matters more than the report
+            config.report(f"{route} failed: {type(exc).__name__}")
         return _refusal(
             STATUS_UNAVAILABLE,
             "the server cannot answer now",
             route,
             retry_after=FAULT_RETRY_SECONDS,
         )
+
+
+def _closing_if_a_body_is_left(answer: Reply, headers: RequestHeaders) -> Reply:
+    """`answer` to a GET, which reads no body: a declared one must not stay on the connection."""
+    lengths = header_values(headers, "Content-Length")
+    declared = header_values(headers, "Transfer-Encoding") or any(v != "0" for v in lengths)
+    if not declared or answer.status != STATUS_OK:  # a refusal closes already
+        return answer
+    return replace(answer, headers=(*answer.headers, ("Connection", "close")))
 
 
 def _match(path: str, *, with_api: bool) -> tuple[str, str]:

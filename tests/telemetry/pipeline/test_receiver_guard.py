@@ -251,6 +251,72 @@ def test_a_folder_that_cannot_be_made_is_a_config_error(tmp_path: Path) -> None:
         guard.load_or_create_token(tmp_path / "blocker" / "telemetry", "api.token")
 
 
+def test_a_telemetry_folder_that_is_a_file_is_a_config_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        guard.load_or_create_token(private_file(tmp_path / "blocker", b"x"), "api.token")
+
+
+@pytest.mark.parametrize(
+    ("stop", "raised"),
+    [(OSError("disk full"), ConfigError), (KeyboardInterrupt(), KeyboardInterrupt)],
+)
+def test_a_stop_between_create_and_write_leaves_nothing_behind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: BaseException,
+    raised: type[BaseException],
+) -> None:
+    def fail(fd: int, mode: int) -> None:
+        raise stop
+
+    monkeypatch.setattr(os, "fchmod", fail)
+    with pytest.raises(raised):
+        guard.load_or_create_token(tmp_path, "api.token")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_token_name_appears_only_when_the_file_is_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final = tmp_path / "api.token"
+    present: list[bool] = []
+    real_fsync = os.fsync
+
+    def fsync(fd: int) -> None:
+        present.append(final.exists())
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    token = guard.load_or_create_token(tmp_path, "api.token")
+    assert present == [False]
+    assert list(tmp_path.iterdir()) == [final]
+    assert (final.read_bytes(), mode_of(final)) == (token + b"\n", 0o600)
+
+
+def test_a_token_that_appears_while_ours_is_written_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final = tmp_path / "api.token"
+    theirs = secrets.token_urlsafe(32).encode("ascii")
+
+    def fsync(fd: int) -> None:
+        private_file(final, theirs + b"\n")
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert guard.load_or_create_token(tmp_path, "api.token") == theirs
+    assert list(tmp_path.iterdir()) == [final]
+
+
+def test_an_existing_token_loads_from_a_folder_that_takes_no_new_file(tmp_path: Path) -> None:
+    folder = tmp_path / "telemetry"
+    token = guard.load_or_create_token(folder, "api.token")
+    folder.chmod(0o500)
+    try:
+        assert guard.load_or_create_token(folder, "api.token") == token
+    finally:
+        folder.chmod(0o700)
+
+
 # --- bearer -------------------------------------------------------------------------------------
 
 
