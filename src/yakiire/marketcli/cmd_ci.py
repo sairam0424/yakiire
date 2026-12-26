@@ -21,7 +21,8 @@ if TYPE_CHECKING:
     from yakiire.market.ci_model import CiEvent, ValidatorOutcomeLike
 
 STDOUT: Final = "-"
-# The report is written into a checkout that a pull request controls, so a link is never followed.
+# The report is written into a checkout that a pull request controls, so no link of it is followed:
+# the file itself is opened without following one, and `_leaves_checkout` judges its folders.
 _WRITE_FLAGS: Final = (
     os.O_WRONLY
     | os.O_CREAT
@@ -55,6 +56,15 @@ def _claude_validator(
     from yakiire.core.lint.claude_validate import run_validate
 
     return run_validate(path, claude_bin=claude_bin, timeout_s=timeout_s)
+
+
+def _leaves_checkout(target: str, root: Path) -> bool:
+    """True when `target` is named inside the checkout but a linked folder takes it elsewhere."""
+    if not Path(os.path.abspath(target)).is_relative_to(os.path.abspath(root)):
+        return False
+    # `realpath` and not `resolve`: on Python 3.12 the latter raises on a loop of links.
+    folder = Path(os.path.realpath(os.path.dirname(target) or os.curdir))
+    return not folder.is_relative_to(os.path.realpath(root))
 
 
 def _emit(target: str, text: str) -> None:
@@ -115,6 +125,7 @@ def ci(
     from yakiire.market import ci as engine
     from yakiire.market import events_in
     from yakiire.market.ci_model import CiEvent, CiOptions, ClaudeMode, PullContext
+    from yakiire.market.gh_port import is_repo_slug
     from yakiire.market.git_port import HEAD_REF, validate_ref
     from yakiire.market.report import render_summary_md, render_text, report_to_json
 
@@ -132,6 +143,9 @@ def ci(
     for ref in (base, head):
         if ref is not None:
             validate_ref(ref)
+    for target in (report, summary_md):
+        if target not in (None, STDOUT) and _leaves_checkout(target, root):
+            common.usage(f"cannot write {target}: a link in its path leaves the checkout")
     options = CiOptions(
         jobs=jobs, all_plugins=all_plugins, offline=offline, strict_skips=strict_skips
     )
@@ -139,9 +153,12 @@ def ci(
     git = ports.open_git(root)
     judging, head_cfg = engine.load_ci_config(root, base=resolved.base, git=git)
     pull = None
-    if resolved.repo and resolved.pr and resolved.pr_author and resolved.head != HEAD_REF:
+    # The event reader accepts owner names (with `_`, say) that the pull context refuses. No
+    # GitHub client would use the context here, so such a run goes on without one.
+    repo = resolved.repo if resolved.repo and is_repo_slug(resolved.repo) else None
+    if repo and resolved.pr and resolved.pr_author and resolved.head != HEAD_REF:
         pull = PullContext(
-            repo=resolved.repo,
+            repo=repo,
             number=resolved.pr,
             head_sha=resolved.head,
             author=resolved.pr_author,

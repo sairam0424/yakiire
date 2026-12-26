@@ -5,21 +5,26 @@ head tree of a pull-request world with its repository as `.git`. No test starts 
 validator is replaced for every test by a recorder of what it was given. What is pinned:
 
 - the exit code is the one of the report: 0 clean, 1 an error finding, 2 a refusal;
-- the event, the base and the head come from the flags and the payload; a pull request, a merge
-  group or a push with no base is refused before git is asked anything, and so is
-  `pull_request_target`;
+- the event, the base and the head come from the flags and the payload, and every flag is handed
+  on; a pull request, a merge group or a push with no base is refused before git is asked
+  anything, and so is `pull_request_target`;
+- a bad value on a checkout that is otherwise clean is refused with its own message;
+- a linked worktree is a checkout too;
 - a run with a base is judged by the base configuration, and the marketplace is generated from the
   head one;
 - no GitHub client is given, so the checks that need it are skips, and errors under
   `--strict-skips`;
 - the MCP finder and the Claude validator are the real ones of the core, handed to the engine;
-- a report is never written through a link of the checkout.
+- a report named inside the checkout is never written through a link of it, file or folder;
+- a repository name the pull request context refuses is run without that context.
 
-Mutation check: an empty event read, the refusal of a missing base removed, a head configuration or
-`strict_skips` not handed on, no MCP finder and an exit code of 0 each turn a test red.
+Mutation check: an empty event read, the refusal of a missing base or of a bad ref removed, a head
+configuration or a flag not handed on, no MCP finder, no worktree folder for git and an exit code of
+0 each turn a test red.
 """
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Final
@@ -55,6 +60,7 @@ GITHUB_SKIPS: Final = [
     ["MK-018", "not-applicable"],
     ["MK-021", "not-applicable"],
 ]
+COLOUR: Final = re.compile(r"\x1b\[[0-9;]*m")
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +113,30 @@ def _pull_request(world: PrWorld, folder: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("GITHUB_REPOSITORY", "acme/skills")
 
 
+def _plain(text: str) -> str:
+    """Standard error on one line, with no colour and no frame of the usage panel."""
+    return re.sub(r"[\u2502\s]+", " ", COLOUR.sub("", text)).strip()
+
+
+def _messages(document: str, check_id: str) -> list[str]:
+    checks = json.loads(document)["checks"]
+    return [item["message"] for item in checks if item["id"] == check_id]
+
+
+def _loosened_world(tmp_path: Path) -> PrWorld:
+    """A head that loosens its own config, says something new in it and adds hooks."""
+    config = (injections.MIN_ROOT / CONFIG).read_text(encoding="utf-8")
+    forbidden = "approvals: 1, allow_code_components: false}"
+    described = 'description: "Acme agent skills"'
+    assert forbidden in config and described in config
+    loosened = config.replace(forbidden, "approvals: 1, allow_code_components: true}")
+    loosened = loosened.replace(described, 'description: "Said at head"')
+    return injections.clean_world(
+        tmp_path,
+        {CONFIG: loosened.encode(), f"{DATA_PLUGIN}/hooks/hooks.json": b'{"hooks": {}}\n'},
+    )
+
+
 def _errors(document: str) -> list[tuple[str, str | None]]:
     checks = json.loads(document)["checks"]
     return [(item["id"], item["plugin"]) for item in checks if item["severity"] == "error"]
@@ -149,16 +179,7 @@ def test_market_min_exits_1_and_prints_its_findings_and_a_markdown_summary(
 def test_the_workflow_line_is_judged_by_the_base_config_and_generates_from_the_head_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, validated: list[str]
 ) -> None:
-    config = (injections.MIN_ROOT / CONFIG).read_text(encoding="utf-8")
-    forbidden = "approvals: 1, allow_code_components: false}"
-    described = 'description: "Acme agent skills"'
-    assert forbidden in config and described in config
-    loosened = config.replace(forbidden, "approvals: 1, allow_code_components: true}")
-    loosened = loosened.replace(described, 'description: "Said at head"')
-    world = injections.clean_world(
-        tmp_path,
-        {CONFIG: loosened.encode(), f"{DATA_PLUGIN}/hooks/hooks.json": b'{"hooks": {}}\n'},
-    )
+    world = _loosened_world(tmp_path)
     monkeypatch.chdir(_checkout(world, monkeypatch))
     _pull_request(world, tmp_path, monkeypatch)
 
@@ -219,35 +240,149 @@ def test_an_mcp_file_in_a_plugin_is_an_error(
     assert (mcp.CHECK_ID, "data-analyst") in _errors(result.stdout)
 
 
+def test_the_base_and_head_flags_choose_what_is_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = _loosened_world(tmp_path)
+    root = _checkout(world, monkeypatch)
+    # The checkout sits on the base, so a `--head` that is dropped judges no change at all.
+    (root / ".git" / "HEAD").write_text(f"{world.base}\n", encoding="ascii")
+    refs = ("--base", world.base, "--head", world.head)
+
+    result = _ci("--root", str(root), "--event", "local", *refs, *NEVER, "--report", "-")
+
+    assert result.exit_code == 1, result.output
+    assert (code.CHECK_ID, "data-analyst") in _errors(result.stdout)
+    report = json.loads(result.stdout)
+    assert (report["base"], report["head"]) == (world.base, world.head)
+
+
+def test_all_checks_the_plugins_the_change_did_not_touch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = injections.clean_world(tmp_path, {"docs/notes.txt": b"no plugin changed\n"})
+    root = _checkout(world, monkeypatch)
+    total = len(list(root.glob("plugins/**/.claude-plugin/plugin.json")))
+    args = ("--root", str(root), "--base", world.base, "--head", world.head, *NEVER)
+
+    assert total > 1
+    assert _ci(*args).stdout.endswith(" 0 plugins checked\n")
+    assert _ci(*args, "--all").stdout.endswith(f" {total} plugins checked\n")
+
+
+def test_offline_and_pr_are_handed_to_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = injections.clean_world(tmp_path)
+    root = _checkout(world, monkeypatch)
+    _pull_request(world, tmp_path, monkeypatch)
+    args = ("--root", str(root), *NEVER, "--report", "-")
+
+    online = _ci(*args)
+    offline = _ci(*args, "--offline", "--pr", "9")
+
+    assert _messages(online.stdout, "MK-017") == ["no-github-access"]
+    assert _messages(offline.stdout, "MK-017") == ["offline"]
+    assert (json.loads(online.stdout)["pr"], json.loads(offline.stdout)["pr"]) == (7, 9)
+
+
+def test_a_linked_worktree_is_a_checkout_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = injections.clean_world(tmp_path)
+    linked = tmp_path / "linked"
+    shutil.copytree(world.root, linked)
+    # What `git worktree add` leaves behind; the process runner of the tests refuses that verb.
+    admin = world.repo.git_dir / "worktrees" / "linked"
+    admin.mkdir(parents=True)
+    (admin / "HEAD").write_text(f"{world.head}\n", encoding="ascii")
+    (admin / "commondir").write_text("../..\n", encoding="ascii")
+    (admin / "gitdir").write_text(f"{linked / '.git'}\n", encoding="utf-8")
+    (linked / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", world.repo.env["HOME"])
+    assert (linked / ".git").is_file()
+
+    result = _ci("--root", str(linked), "--all", *NEVER, "--report", "-")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert _errors(result.stdout) == []
+
+
+@pytest.mark.parametrize("repository", ["mona_acme/skills", "old-name-/skills"])
+def test_an_owner_the_pull_context_refuses_is_run_without_one(
+    repository: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = injections.clean_world(tmp_path)
+    root = _checkout(world, monkeypatch)
+    _pull_request(world, tmp_path, monkeypatch)
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+
+    result = _ci("--root", str(root), "--all", *NEVER, "--report", "-")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert json.loads(result.stdout)["pr"] is None
+    assert ["MK-018", "missing-capability"] in _skips(result.stdout)
+
+
 @pytest.mark.parametrize(
-    "bad",
+    ("bad", "said"),
     [
-        ("--event", "nightly"),
-        ("--jobs", "0"),
-        ("--pr", "0"),
-        ("--base=-x",),
-        ("--head", "two words"),
-        ("--claude-validate", "sometimes"),
+        (("--event", "nightly"), "--event must be one of pull_request, merge_group, push, local"),
+        (("--jobs", "0"), "error: --jobs must be a whole number from 1 to 16"),
+        (("--pr", "0"), "greater than or equal to 1"),
+        (("--base=-x",), "error: ref refused"),
+        (("--head", "two words"), "error: ref refused"),
+        (("--claude-validate", "sometimes"), "'sometimes' is not one of"),
     ],
 )
-def test_a_bad_value_is_a_usage_error_with_no_traceback(bad: tuple[str, ...]) -> None:
-    result = _ci("--root", str(injections.MIN_ROOT), *bad)
+def test_a_bad_value_is_a_usage_error_with_no_traceback(
+    bad: tuple[str, ...], said: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = injections.clean_world(tmp_path)
+    root = _checkout(world, monkeypatch)
+    _pull_request(world, tmp_path, monkeypatch)
+    valid = ("--root", str(root), *NEVER)
+    assert _ci(*valid).exit_code == 0
 
-    assert result.exit_code == 2
+    result = _ci(*valid, *bad)
+
+    assert result.exit_code == 2, result.output
     assert isinstance(result.exception, SystemExit)
+    assert said in _plain(result.stderr)
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize("option", ["--report", "--summary-md"])
-def test_nothing_is_written_through_a_link_of_the_checkout(
-    option: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_report_goes_into_a_real_folder_of_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _checkout(injections.clean_world(tmp_path), monkeypatch)
-    outside = tmp_path / "outside.txt"
-    outside.write_text("kept\n", encoding="utf-8")
-    (root / "out.txt").symlink_to(outside)
+    (root / "reports").mkdir()
+    monkeypatch.chdir(root)
 
-    result = _ci("--root", str(root), *NEVER, option, str(root / "out.txt"))
+    result = _ci(*NEVER, "--report", "reports/ci.json")
+
+    assert result.exit_code == 0, result.output
+    document = (root / "reports" / "ci.json").read_text(encoding="utf-8")
+    assert json.loads(document)["event"] == "local"
+
+
+@pytest.mark.parametrize("link", ["file", "folder", "loop"])
+@pytest.mark.parametrize("option", ["--report", "--summary-md"])
+def test_nothing_is_written_through_a_link_of_the_checkout(
+    option: str, link: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _checkout(injections.clean_world(tmp_path), monkeypatch)
+    folder = tmp_path / "outside"
+    folder.mkdir()
+    outside = folder / "out.txt"
+    outside.write_text("kept\n", encoding="utf-8")
+    target = root / "out.txt" if link == "file" else root / "sub" / "out.txt"
+    if link == "file":
+        target.symlink_to(outside)
+    else:
+        target.parent.symlink_to(folder if link == "folder" else target.parent)
+
+    result = _ci("--root", str(root), *NEVER, option, str(target))
 
     assert result.exit_code == 2
     assert result.stderr.startswith("error: cannot write ")
