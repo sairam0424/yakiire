@@ -7,7 +7,8 @@ connection. It is the only module that may import a networking module:
 
 The bounds:
 
-- a fixed number of connections at a time, the slot taken before a thread starts, else 503;
+- a fixed number of connections at a time, the slot taken before a thread starts, else 503, and
+  the accepting thread never waits for a refused sender;
 - one total deadline for the head of a request and one for its body, on the monotonic clock, so a
   sender of one byte at a time cannot hold a slot;
 - a cap on the lines and on the bytes of a head;
@@ -60,6 +61,8 @@ _BUSY_RETRY_SECONDS: Final[int] = 1
 _DRAIN_BYTES: Final[int] = MAX_WIRE_BYTES + _MAX_HEAD_BYTES
 _DRAIN_SECONDS: Final[float] = 0.25
 _DRAIN_CHUNK: Final[int] = 64 * 1024
+#: The refused connections drained at a time, each on a thread of its own.
+_MAX_CLOSERS: Final[int] = 16
 
 _STATUS_BAD_REQUEST: Final[int] = 400
 _STATUS_TIMEOUT: Final[int] = 408
@@ -276,6 +279,7 @@ class LocalServer(http.server.ThreadingHTTPServer):
         self.body_seconds = body_seconds
         self.report = report
         self._slots = threading.BoundedSemaphore(max_in_flight)
+        self._closers = threading.BoundedSemaphore(_MAX_CLOSERS)
         # Above the limit, so a connection over it is accepted and told 503.
         self.request_queue_size = max_in_flight * 2 + 8
         address = resolve_bind_host(host)
@@ -327,9 +331,28 @@ class LocalServer(http.server.ThreadingHTTPServer):
         self.report(f"connection failed: {type(sys.exception()).__name__}")
 
     def _turn_away(self, request: socket.socket | tuple[bytes, socket.socket]) -> None:
-        if isinstance(request, socket.socket):
-            with contextlib.suppress(OSError):
-                request.settimeout(_DRAIN_SECONDS)  # this runs on the accepting thread
-                request.sendall(_busy_wire())
+        """503 for a connection over the limit; this runs on the accepting thread, so no waiting.
+
+        The drain before the close waits for the sender, so it runs on a thread of its own. With all
+        of those busy the connection is closed at once, and its sender may see a reset.
+        """
+        if not isinstance(request, socket.socket):  # a stream server: never
+            return
+        with contextlib.suppress(OSError):
+            request.settimeout(_DRAIN_SECONDS)  # the answer fits the send buffer of a new socket
+            request.sendall(_busy_wire())
         self.note("", ROUTE_UNKNOWN, _STATUS_BUSY)
-        self.shutdown_request(request)
+        if not self._closers.acquire(blocking=False):
+            request.close()
+            return
+        try:
+            threading.Thread(target=self._close_refused, args=(request,), daemon=True).start()
+        except RuntimeError:  # no thread to be had
+            self._closers.release()
+            request.close()
+
+    def _close_refused(self, request: socket.socket) -> None:
+        try:
+            _close_without_reset(request)
+        finally:
+            self._closers.release()
