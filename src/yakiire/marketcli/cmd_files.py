@@ -7,7 +7,7 @@ no link below the folder it starts in. `--check` writes nothing.
 
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Annotated, Final, NoReturn
 
 import typer
@@ -32,7 +32,7 @@ def _read(path: Path, max_bytes: int) -> bytes | None:
 
 def _stale(path: str, command: str) -> NoReturn:
     message = f"error: {path} is missing, unreadable or out of date; run `{command}`"
-    typer.echo(message, err=True)
+    common.echo(message, err=True)
     raise typer.Exit(FAILED_EXIT)
 
 
@@ -57,7 +57,7 @@ def codeowners(
     data = render_codeowners(areas, cfg).encode("utf-8")
     if write:
         replace_generated(root, CODEOWNERS_PATH, data)
-        typer.echo(f"wrote {CODEOWNERS_PATH}")
+        common.echo(f"wrote {CODEOWNERS_PATH}")
         return
     # git keeps a linked folder as a link, so such a tree holds no CODEOWNERS of its own.
     linked = (root / CODEOWNERS_PATH).parent.is_symlink()
@@ -91,28 +91,7 @@ def ruleset_print(
         integration_id=integration_id,
         owner_type=None if owner_type is None else owner_type.value,
     )
-    typer.echo(json.dumps(body, indent=2))
-
-
-def _same_folder(one: Path, other: Path) -> bool:
-    try:
-        return os.path.samefile(one, other)
-    except OSError:
-        return False
-
-
-def _in_checkout(root: Path, target: Path) -> PurePosixPath | None:
-    """Where `target` lies below the checkout `root`, however it is spelled; None when outside.
-
-    The shortest prefix of `target` that leads into the checkout decides, so no link of the
-    checkout is resolved here: each one stays in the result, for the writer to refuse.
-    """
-    for prefix in (*reversed(target.parents), target):
-        real = Path(os.path.realpath(prefix))
-        for folder in (real, *real.parents):
-            if _same_folder(folder, root):
-                return PurePosixPath(real.relative_to(folder), target.relative_to(prefix))
-    return None
+    common.echo_json(json.dumps(body, indent=2))
 
 
 def _write(root: Path, folder: Path, name: str, data: bytes) -> None:
@@ -121,18 +100,20 @@ def _write(root: Path, folder: Path, name: str, data: bytes) -> None:
     """
     from yakiire.market.scaffold_io import replace_generated
 
-    below = _in_checkout(root, Path(os.path.abspath(folder)))
+    # read as written, so that the path that is judged is the path that is written
+    folder = Path(os.path.abspath(folder))
+    below = common.in_checkout(root, folder)
     if below is not None:
         rel = str(below / name)
         replace_generated(root, rel, data)
-        typer.echo(f"wrote {rel}")
+        common.echo(f"wrote {rel}")
         return
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as error:
         common.usage(f"cannot write {folder}: {error.strerror}")
     replace_generated(folder, name, data)
-    typer.echo(f"wrote {folder / name}")
+    common.echo(f"wrote {folder / name}")
 
 
 @common.guard

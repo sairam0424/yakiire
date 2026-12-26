@@ -9,6 +9,7 @@ started by the library.
 """
 
 import os
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
 STDOUT: Final = "-"
 # The report is written into a checkout that a pull request controls, so no link of it is followed:
-# the file itself is opened without following one, and `_leaves_checkout` judges its folders.
+# `_emit` writes there without following one, and outside it the file itself is opened so.
 _WRITE_FLAGS: Final = (
     os.O_WRONLY
     | os.O_CREAT
@@ -59,21 +60,32 @@ def _claude_validator(
 
 
 def _leaves_checkout(target: str, root: Path) -> bool:
-    """True when `target` is named inside the checkout but a linked folder takes it elsewhere."""
-    if not Path(os.path.abspath(target)).is_relative_to(os.path.abspath(root)):
+    """True when `target` goes through a link of the checkout: none is followed there."""
+    below = common.in_checkout(root, Path(os.path.abspath(target)))
+    if below is None:
         return False
-    # `realpath` and not `resolve`: on Python 3.12 the latter raises on a loop of links.
-    folder = Path(os.path.realpath(os.path.dirname(target) or os.curdir))
-    return not folder.is_relative_to(os.path.realpath(root))
+    steps = range(1, len(below.parts) + 1)
+    return any(root.joinpath(*below.parts[:step]).is_symlink() for step in steps)
 
 
-def _emit(target: str, text: str) -> None:
-    """Write `text` to standard output for `-`, else to the file `target`."""
+def _emit(target: str, text: str, root: Path, show: Callable[..., None]) -> None:
+    """Write `text` to standard output for `-` (through `show`), else to the file `target`.
+
+    The path is read as written (`..` collapses as text) and, when it is in the checkout, the file
+    is written by the writer that follows no link.
+    """
     if target == STDOUT:
-        typer.echo(text, nl=False)
+        show(text, nl=False)
+        return
+    from yakiire.market.scaffold_io import replace_generated
+
+    path = Path(os.path.abspath(target))
+    below = common.in_checkout(root, path)
+    if below is not None:
+        replace_generated(root, str(below), text.encode("utf-8"))
         return
     try:
-        handle = os.open(target, _WRITE_FLAGS, 0o666)
+        handle = os.open(path, _WRITE_FLAGS, 0o666)
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
             stream.write(text)
     except OSError as error:
@@ -181,12 +193,12 @@ def ci(
     )
 
     if report is not None:
-        _emit(report, report_to_json(result))
+        _emit(report, report_to_json(result), root, common.echo_json)
     if summary_md is not None:
-        _emit(summary_md, render_summary_md(result))
+        _emit(summary_md, render_summary_md(result), root, common.echo)
     # Standard output carries one thing: a document that was sent there, else the findings.
     if STDOUT not in (report, summary_md):
-        typer.echo(render_text(result), nl=False)
+        common.echo(render_text(result), nl=False)
     raise typer.Exit(engine.ci_exit_code(result))
 
 

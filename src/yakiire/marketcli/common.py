@@ -8,8 +8,9 @@ build does not have.
 """
 
 import functools
+import os
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, ClassVar, Final, NoReturn
 
 import typer
@@ -19,9 +20,22 @@ from yakiire.core.errors import YakiireError
 if TYPE_CHECKING:
     from yakiire.market.config_model import MarketConfig
 
-__all__ = ["Unavailable", "guard", "load", "usage"]
+__all__ = [
+    "Unavailable",
+    "echo",
+    "echo_json",
+    "guard",
+    "in_checkout",
+    "inert",
+    "inert_json",
+    "load",
+    "usage",
+]
 
 USAGE_EXIT: Final = 2
+# what a CI runner reads as a command anywhere in a line
+_COMMAND_MARKS: Final = ("##[", "##vso[")
+_ZERO_WIDTH: Final = "\u200b"
 
 
 class Unavailable(YakiireError):
@@ -33,8 +47,63 @@ class Unavailable(YakiireError):
         super().__init__(f"not available in this build: {capability}")
 
 
+def inert(text: str) -> str:
+    """`text` with nothing a CI runner reads as a command.
+
+    GitHub Actions takes a line that starts with `::` (after white space) and `##[` anywhere in a
+    line, Azure Pipelines `##vso[`. A zero width space breaks each one. What is printed can hold a
+    file name or a message that a pull request chose.
+    """
+    for mark in _COMMAND_MARKS:
+        text = text.replace(mark, f"{mark[0]}{_ZERO_WIDTH}{mark[1:]}")
+    return "".join(
+        _ZERO_WIDTH + line if line.lstrip().startswith("::") else line
+        for line in text.splitlines(keepends=True)
+    )
+
+
+def inert_json(document: str) -> str:
+    """The JSON `document` with the same value and no `##` in it.
+
+    `#` stands only inside a string of a JSON document, where `\\u0023` is the same character.
+    """
+    return document.replace("##", "#\\u0023")
+
+
+def echo(text: str, *, err: bool = False, nl: bool = True) -> None:
+    """Print text, made inert. Every text the group prints goes through here."""
+    typer.echo(inert(text), err=err, nl=nl)
+
+
+def echo_json(document: str, *, nl: bool = True) -> None:
+    """Print a JSON document, made inert without changing its value."""
+    typer.echo(inert_json(document), nl=nl)
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def in_checkout(root: Path, target: Path) -> PurePosixPath | None:
+    """Where `target` lies below the checkout `root`, however it is spelled; None when outside.
+
+    Give `target` normalized (`os.path.abspath`) and write to that same path. The shortest prefix
+    that leads into the checkout decides, so no link of the checkout is resolved here: each one
+    stays in the result, for the writer to refuse.
+    """
+    for prefix in (*reversed(target.parents), target):
+        real = Path(os.path.realpath(prefix))
+        for folder in (real, *real.parents):
+            if _same_folder(folder, root):
+                return PurePosixPath(real.relative_to(folder), target.relative_to(prefix))
+    return None
+
+
 def _fail(message: object, code: int) -> NoReturn:
-    typer.echo(f"error: {message}", err=True)
+    echo(f"error: {message}", err=True)
     raise typer.Exit(code)
 
 

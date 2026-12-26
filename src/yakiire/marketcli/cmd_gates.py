@@ -97,7 +97,7 @@ def gates(
     result = evaluate_gates(Tier.CORE, evidence, cfg, now=moment, budget=None)
 
     if as_json:
-        typer.echo(json.dumps(_plain(result)))
+        common.echo_json(json.dumps(_plain(result)))
     else:
         payload = build_graduation_payload(
             result,
@@ -106,7 +106,7 @@ def gates(
             evaluated_at=moment.strftime(STAMP_FORMAT),
         )
         digest = render_evidence_file(payload).sha256
-        typer.echo(render_gate_lines(result, evidence_sha256=digest))
+        common.echo(render_gate_lines(result, evidence_sha256=digest))
     raise typer.Exit(0 if result.passed else 1)
 
 

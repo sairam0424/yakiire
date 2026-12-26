@@ -285,7 +285,7 @@ def _outcome(result: "ReleaseResult") -> str:
 @common.guard
 def plan(root: Root = Path("."), remote: Remote = DEFAULT_REMOTE, dry_run: DryRun = False) -> None:
     """Print what the next release would hold. Nothing is pushed or tagged."""
-    typer.echo(_render(_plan(root, remote).release))
+    common.echo(_render(_plan(root, remote).release))
 
 
 @common.guard
@@ -296,11 +296,11 @@ def publish(
     # Resolved first, so an unusable author is refused before any process starts.
     author = None if dry_run else _release_identity()
     planned = _plan(root, remote)
-    typer.echo(_render(planned.release))
+    common.echo(_render(planned.release))
     if author is None:
         return
     if planned.released_as is not None:
-        typer.echo(f"release commit: {planned.released_as}\n{NOTHING_PUSHED}")
+        common.echo(f"release commit: {planned.released_as}\n{NOTHING_PUSHED}")
         return
     from yakiire.market.release_retry import publish_release
 
@@ -312,7 +312,7 @@ def publish(
         remote_name=remote,
         run=planned.run,
     )
-    typer.echo(_outcome(result))
+    common.echo(_outcome(result))
 
 
 def register(app: typer.Typer) -> None:

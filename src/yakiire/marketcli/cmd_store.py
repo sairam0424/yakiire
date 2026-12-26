@@ -14,6 +14,9 @@ Exit codes: 0 done, 2 a usage error or a refusal. `status` reports the budget an
 Nothing of `yakiire.market` is imported at module level, so loading the command group stays cheap.
 """
 
+import os
+import re
+import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import date, datetime
@@ -46,6 +49,12 @@ Home = Annotated[
         help="The state folder, an absolute path (default: $YAKIIRE_HOME, else ~/.yakiire).",
     ),
 ]
+
+# a partial clone fetches what it lacks while it is read, and an include can say it is one
+_PROGRAM_CONFIG: Final = re.compile(
+    r"\[\s*include(?:if)?\b|\bpartialclone|\bpromisor\b", re.IGNORECASE
+)
+_CONFIG_MAX_BYTES: Final = 1 << 20
 
 
 def _database(home: Path | None) -> Path:
@@ -100,7 +109,8 @@ def status(
 
     with _open(database) as conn:
         report = build_status(conn, cfg, tier=tier)
-    typer.echo(render_status(report, as_json=as_json))
+    show = common.echo_json if as_json else common.echo
+    show(render_status(report, as_json=as_json))
 
 
 def _remote(run: "GitRun") -> "RemoteGit":
@@ -117,11 +127,54 @@ def _temporary_repository(folder: Path) -> tuple["SubprocessGit", "GitExec"]:
     return SubprocessGit(folder), GitExec(folder)
 
 
+def _read_small(path: Path) -> str:
+    """The text of the regular file `path`, refused when it is not one or is too large."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                common.usage("the git configuration of this repository cannot be read")
+            data = stream.read(_CONFIG_MAX_BYTES + 1)
+    except OSError:
+        common.usage("the git configuration of this repository cannot be read")
+    if len(data) > _CONFIG_MAX_BYTES:
+        common.usage("the git configuration of this repository cannot be read")
+    return data.decode("utf-8", errors="replace")
+
+
+def _config_files(root: Path) -> tuple[Path, ...]:
+    """The configuration files git reads for a checkout, a bare repository or a linked worktree."""
+    git_dir = root / ".git"
+    if git_dir.is_file():
+        git_dir = root / _read_small(git_dir).removeprefix("gitdir:").strip()
+    elif not git_dir.is_dir():
+        git_dir = root
+    shared = git_dir
+    if (git_dir / "commondir").is_file():
+        shared = git_dir / _read_small(git_dir / "commondir").strip()
+    return (shared / "config", git_dir / "config.worktree")
+
+
+def _refuse_config_that_runs_programs(root: Path) -> None:
+    """Refuse, before git is started, a repository that can start a program while it is read.
+
+    In a partial clone a missing object is fetched when it is read, and the fetch runs the
+    programs the configuration names. An include can bring those settings in from another file.
+    """
+    for path in _config_files(root):
+        if path.exists() and _PROGRAM_CONFIG.search(_read_small(path)):
+            common.usage(
+                "this repository is a partial clone or includes other configuration, which can "
+                "start a program when it is read; use a full clone, or --remote"
+            )
+
+
 def _from_path(database: Path, root: Path, ref: str, now: str) -> tuple["SyncResult", ...]:
     from yakiire.core.ids import new_ulid
     from yakiire.market.gitexec import GitExec
     from yakiire.market.sync_source import sync_releases
 
+    _refuse_config_that_runs_programs(root)
     git = ports.open_git(root)
     # Asked before the database is opened: a folder without the release creates none.
     git.rev_parse(ref)
@@ -192,7 +245,7 @@ def sync(
         results = _from_remote(_database(home), remote, release_ref, now)
     else:
         common.usage("give --path or --remote, exactly one of the two")
-    typer.echo(_summary(results))
+    common.echo(_summary(results))
 
 
 def _day(text: str | None) -> date | None:
@@ -274,7 +327,7 @@ def score(
                 now=moment,
                 new_id=new_ulid,
             )
-    typer.echo(_score_lines(evidence.plugin, monday, scored))
+    common.echo(_score_lines(evidence.plugin, monday, scored))
 
 
 def register(app: typer.Typer) -> None:

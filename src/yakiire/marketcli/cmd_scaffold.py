@@ -32,7 +32,7 @@ RootOption = Annotated[
 
 def _report(written: Sequence[str]) -> None:
     for name in written:
-        typer.echo(f"wrote {name}")
+        common.echo(f"wrote {name}")
 
 
 @common.guard

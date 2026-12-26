@@ -175,9 +175,9 @@ def _target(to: str | None, targets: tuple[str, ...]) -> str:
 
 
 def _report(commit: str, branch: str) -> None:
-    typer.echo(f"commit: {commit}")
-    typer.echo(f"branch: {branch}")
-    typer.echo(f"run: git branch {branch} {commit}")
+    common.echo(f"commit: {commit}")
+    common.echo(f"branch: {branch}")
+    common.echo(f"run: git branch {branch} {commit}")
 
 
 @common.guard
@@ -218,7 +218,7 @@ def graduate(
     result = evaluate_gates(Tier.CORE, evidence, head.cfg, now=head.now)
     if not result.passed:
         failed = ", ".join(row.id for row in result.rows if not row.passed)
-        typer.echo(f"error: the graduation gates did not pass: {failed}", err=True)
+        common.echo(f"error: the graduation gates did not pass: {failed}", err=True)
         raise typer.Exit(1)
     moved = graduate_plugin(
         git=head.git,
