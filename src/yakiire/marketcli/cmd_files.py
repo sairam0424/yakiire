@@ -95,13 +95,11 @@ def ruleset_print(
 
 
 def _write(root: Path, folder: Path, name: str, data: bytes) -> None:
-    """Write `folder/name`. Inside the checkout the write starts at its root, so that a linked
-    `dist` of a pull request cannot take the file somewhere else.
+    """Write `folder/name`, `folder` being normalized. Inside the checkout the write starts at
+    its root, so that a linked `dist` of a pull request cannot take the file somewhere else.
     """
     from yakiire.market.scaffold_io import replace_generated
 
-    # read as written, so that the path that is judged is the path that is written
-    folder = Path(os.path.abspath(folder))
     below = common.in_checkout(root, folder)
     if below is not None:
         rel = str(below / name)
@@ -145,7 +143,9 @@ def index(
     )
     from yakiire.market.snapshot import read_retired_file
 
-    folder = root / DEFAULT_OUT if out is None else out
+    named = root / DEFAULT_OUT if out is None else out
+    # read as written: the path that is judged, the one a check reads and the one written
+    folder = Path(os.path.abspath(named))
     again = "yakiire market index"
     cfg = common.load(root)
     retired = read_retired_file(root, max_bytes=cfg.limits.max_config_bytes)
@@ -155,13 +155,17 @@ def index(
     # A check rebuilds with the commit and the time of the index it judges.
     existing, stored = None, None
     if check:
+        # git keeps a linked folder as a link, so such a tree holds no index of its own
+        for path in (INDEX_PATH, MARKETPLACE_PATH):
+            if common.linked_below(root, folder / path):
+                _stale(str(named / path), again)
         existing = _read(folder / INDEX_PATH, MAX_INDEX_BYTES)
         if existing is None:
-            _stale(str(folder / INDEX_PATH), again)
+            _stale(str(named / INDEX_PATH), again)
         try:
             stored = parse_index(existing)
         except IndexReadError:
-            _stale(str(folder / INDEX_PATH), again)
+            _stale(str(named / INDEX_PATH), again)
 
     built = indexing.build_head_index(
         root,
@@ -178,9 +182,9 @@ def index(
         _write(root, folder, MARKETPLACE_PATH, market_data)
         return
     if existing != index_data:
-        _stale(str(folder / INDEX_PATH), again)
+        _stale(str(named / INDEX_PATH), again)
     if _read(folder / MARKETPLACE_PATH, len(market_data)) != market_data:
-        _stale(str(folder / MARKETPLACE_PATH), again)
+        _stale(str(named / MARKETPLACE_PATH), again)
 
 
 def register(app: typer.Typer) -> None:

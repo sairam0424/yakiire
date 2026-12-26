@@ -4,6 +4,7 @@ Nothing of `yakiire.market` is imported at module level, so loading the command 
 No process is started here: git runs when a library call asks it for something.
 """
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,7 +24,7 @@ def open_git(root: Path) -> "SubprocessGit":
     top = root.absolute()
     git_dir = top / ".git"
     # In a linked worktree `.git` is a file, which cannot be the working folder of a program.
-    return SubprocessGit(git_dir, cwd=None if git_dir.is_dir() else top)
+    return SubprocessGit(git_dir, cwd=None if os.path.isdir(git_dir) else top)
 
 
 def _now() -> datetime:

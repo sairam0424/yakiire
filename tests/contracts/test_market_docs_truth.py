@@ -59,6 +59,8 @@ ADDED: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "score steps write to the database in the state folder (see under the table).",
             "The market command is also an exception to what is said here about sending: it starts "
             "git, and its release and remote sync steps talk to a remote you name.",
+            "Its sync step stores releases in the database of your state folder, and its score "
+            "step stores weekly scores there.",
             "The market command works on a marketplace repository: it writes files and git "
             "objects there when you ask, and its release and remote sync steps run git, which "
             "talks to the remote you name.",
@@ -105,8 +107,10 @@ ADDED: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
             "The marketplace checks refuse submodules under plugins/, custom skills, commands, "
             "agents and workflows paths in plugin.json, case variants of component folders and "
             "the removal or change of a retired entry; they read the frontmatter of skills, "
-            "agents and commands as YAML to find hooks, count frontmatter that cannot be read as "
-            "declaring hooks, and ask GitHub about the CODEOWNERS file of the pull request head.",
+            "agents and commands as YAML to find hooks, and count frontmatter that cannot be "
+            "read as declaring hooks. The check that asks GitHub about the CODEOWNERS file of the "
+            "pull request head is skipped by the market command line, which connects no GitHub "
+            "client yet.",
         ),
     }
 )

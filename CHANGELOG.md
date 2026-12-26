@@ -85,4 +85,4 @@ Found by a review of the scanner and listed in SECURITY.md (sections "What the s
 
 ### Security
 
-- The marketplace checks refuse submodules under plugins/, custom skills, commands, agents and workflows paths in plugin.json, case variants of component folders and the removal or change of a retired entry; they read the frontmatter of skills, agents and commands as YAML to find hooks, count frontmatter that cannot be read as declaring hooks, and ask GitHub about the CODEOWNERS file of the pull request head.
+- The marketplace checks refuse submodules under plugins/, custom skills, commands, agents and workflows paths in plugin.json, case variants of component folders and the removal or change of a retired entry; they read the frontmatter of skills, agents and commands as YAML to find hooks, and count frontmatter that cannot be read as declaring hooks. The check that asks GitHub about the CODEOWNERS file of the pull request head is skipped by the market command line, which connects no GitHub client yet.

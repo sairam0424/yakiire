@@ -3,7 +3,8 @@
 The database is `yakiire.db` in the state folder: `--home`, else `$YAKIIRE_HOME`, else
 `~/.yakiire`. Only `sync` creates it; `status` and `score` refuse when it is missing and create
 nothing. A usage error and a missing capability are refused before the database is opened and
-before a process starts.
+before a process starts, except what `score` can only learn from the database: that it holds no
+release, or other plugins than the one of the signals file.
 
 `sync` reads the release branch of a checkout (`--path`) or fetches it from a remote (`--remote`)
 into a temporary repository that is removed afterwards. `score` has the signals file as its only
@@ -17,6 +18,7 @@ Nothing of `yakiire.market` is imported at module level, so loading the command 
 import os
 import re
 import stat
+import tempfile
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import date, datetime
@@ -50,11 +52,25 @@ Home = Annotated[
     ),
 ]
 
-# a partial clone fetches what it lacks while it is read, and an include can say it is one
-_PROGRAM_CONFIG: Final = re.compile(
-    r"\[\s*include(?:if)?\b|\bpartialclone|\bpromisor\b", re.IGNORECASE
-)
-_CONFIG_MAX_BYTES: Final = 1 << 20
+_OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}")
+# a commit id as a person may type one, whole or abbreviated: git reads either case
+_TYPED_ID: Final = re.compile(r"[0-9a-fA-F]{4,40}")
+# git's syntax of a root ref: such a name, like the namespaces below, belongs to one worktree
+_ROOT_REF: Final = re.compile(r"[A-Z_-]+")
+_PER_WORKTREE: Final = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
+# git keeps these two as files in a reftable repository too
+_FILE_REFS: Final = ("FETCH_HEAD", "MERGE_HEAD")
+# what `HEAD` holds in a reftable repository; a `reftable` folder beside another `HEAD` is unused
+_REFTABLE_HEAD: Final = "ref: refs/heads/.invalid"
+# git compacts a reftable as it grows, so a repository holds few tables
+_TABLES_MAX: Final = 64
+_TABLES_MAX_BYTES: Final = 1 << 26
+_SYMREF: Final = "ref:"
+# git follows a chain of at most four symbolic refs
+_SYMREF_HOPS: Final = 4
+# packed-refs of a large repository is a few mebibytes
+_REF_FILE_MAX_BYTES: Final = 1 << 24
+_UNREADABLE: Final = "the refs or objects of this repository cannot be read"
 
 
 def _database(home: Path | None) -> Path:
@@ -63,13 +79,20 @@ def _database(home: Path | None) -> Path:
 
     if home is not None and not home.is_absolute():
         common.usage("--home must be an absolute path")
-    return db_path(home_dir() if home is None else home)
+    try:
+        return db_path(home_dir() if home is None else home)
+    except RuntimeError as error:  # `~name` of a user that does not exist
+        common.usage(f"the state folder cannot be found: {error}")
 
 
 def _stored(home: Path | None) -> Path:
     """The database of a command that reads releases: it has to be there already."""
     database = _database(home)
-    if not database.is_file():
+    try:
+        found = database.is_file()
+    except OSError:
+        common.usage("the state folder or its database cannot be used")
+    if not found:
         common.usage(FIRST_RUN)
     return database
 
@@ -127,63 +150,210 @@ def _temporary_repository(folder: Path) -> tuple["SubprocessGit", "GitExec"]:
     return SubprocessGit(folder), GitExec(folder)
 
 
-def _read_small(path: Path) -> str:
-    """The text of the regular file `path`, refused when it is not one or is too large."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                common.usage("the git configuration of this repository cannot be read")
-            data = stream.read(_CONFIG_MAX_BYTES + 1)
-    except OSError:
-        common.usage("the git configuration of this repository cannot be read")
-    if len(data) > _CONFIG_MAX_BYTES:
-        common.usage("the git configuration of this repository cannot be read")
-    return data.decode("utf-8", errors="replace")
+def _read_bytes(path: Path) -> bytes | None:
+    """The bytes of the file `path`, None when no file is there (git passes over a folder too).
 
-
-def _config_files(root: Path) -> tuple[Path, ...]:
-    """The configuration files git reads for a checkout, a bare repository or a linked worktree."""
-    git_dir = root / ".git"
-    if git_dir.is_file():
-        git_dir = root / _read_small(git_dir).removeprefix("gitdir:").strip()
-    elif not git_dir.is_dir():
-        git_dir = root
-    shared = git_dir
-    if (git_dir / "commondir").is_file():
-        shared = git_dir / _read_small(git_dir / "commondir").strip()
-    return (shared / "config", git_dir / "config.worktree")
-
-
-def _refuse_config_that_runs_programs(root: Path) -> None:
-    """Refuse, before git is started, a repository that can start a program while it is read.
-
-    In a partial clone a missing object is fetched when it is read, and the fetch runs the
-    programs the configuration names. An include can bring those settings in from another file.
+    A link is followed, as git does. Anything else that cannot be read safely is a refusal: a
+    pipe, a file over the cap, a path that cannot be searched or that holds a NUL byte.
     """
-    for path in _config_files(root):
-        if path.exists() and _PROGRAM_CONFIG.search(_read_small(path)):
-            common.usage(
-                "this repository is a partial clone or includes other configuration, which can "
-                "start a program when it is read; use a full clone, or --remote"
-            )
+    from yakiire.market.safe_io import read_regular_file
+
+    try:
+        if stat.S_ISDIR(os.stat(path).st_mode):
+            return None
+        return read_regular_file(os.path.realpath(path), max_bytes=_REF_FILE_MAX_BYTES)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError):
+        # `UnsafeFile` is a `ValueError`
+        common.usage(_UNREADABLE)
+
+
+def _read_file(path: Path) -> str | None:
+    data = _read_bytes(path)
+    return None if data is None else data.decode("utf-8", errors="replace")
+
+
+def _git_folders(root: Path) -> tuple[Path, Path]:
+    """The git folder of `root` and the folder it shares with other worktrees.
+
+    Only files are read here and no git runs there, so a wrong answer can only make the sync fail.
+    """
+    git_dir = root / ".git"
+    pointer = _read_file(git_dir) if os.path.isfile(git_dir) else None
+    if pointer is not None:
+        git_dir = root / pointer.removeprefix("gitdir: ").rstrip("\r\n")
+    elif not os.path.isdir(git_dir):
+        git_dir = root
+    shared = _read_file(git_dir / "commondir")
+    return git_dir, git_dir if shared is None else git_dir / shared.rstrip("\r\n")
+
+
+def _per_worktree(name: str) -> bool:
+    """Whether the ref `name` belongs to one worktree and is not shared."""
+    return _ROOT_REF.fullmatch(name) is not None or name.startswith(_PER_WORKTREE)
+
+
+def _ref_value(folders: tuple[Path, Path], name: str) -> str | None:
+    """What the ref `name` holds: its loose file, else its line of `packed-refs`."""
+    path = folders[0 if _per_worktree(name) else 1] / name
+    # a link whose text names a ref is how old repositories wrote a symbolic ref
+    if os.path.islink(path) and (link := os.readlink(path)).startswith("refs/"):
+        return f"{_SYMREF} {link}"
+    text = _read_file(path)
+    if text is not None:
+        value = text.strip()
+        # the first word is the id: `FETCH_HEAD` says more after it
+        return value if value.startswith(_SYMREF) else next(iter(value.split()), "")
+    if _ROOT_REF.fullmatch(name):  # never packed
+        return None
+    for line in (_read_file(folders[1] / "packed-refs") or "").splitlines():
+        oid, _, found = line.partition(" ")
+        if found == name:
+            return oid
+    return None
+
+
+def _symref_target(value: str) -> str:
+    """The ref a symbolic ref points at, checked for what matters once it is a path."""
+    target = value.removeprefix(_SYMREF).strip()
+    parts = target.split("/")
+    if parts[0] != "refs" or any(part in ("", ".", "..") for part in parts):
+        common.usage(_UNREADABLE)
+    if not target.isprintable() or "\\" in target:
+        common.usage(_UNREADABLE)
+    return target
+
+
+def _resolve_ref(folders: tuple[Path, Path], ref: str) -> str:
+    """The object id `ref` names, looked for in the order git uses.
+
+    An abbreviated id that names no ref is returned as it is, for git to find among the objects.
+    """
+    typed = _TYPED_ID.fullmatch(ref) is not None
+    if typed and len(ref) == 40:
+        return ref
+    direct = (ref,) if _per_worktree(ref) or ref.startswith("refs/") else ()
+    # git reads a file of that very name before any of these; it is not guessed at
+    itself = "" if direct else _ref_value(folders, ref) or ""
+    if itself.startswith(_SYMREF) or _OBJECT_ID.fullmatch(itself):
+        common.usage(f"{ref} is also a file of the git folder: give --ref its full name (refs/...)")
+    under = (f"refs/{ref}", f"refs/tags/{ref}", f"refs/heads/{ref}", f"refs/remotes/{ref}")
+    for name in (*direct, *under, f"refs/remotes/{ref}/HEAD"):
+        value = _ref_value(folders, name)
+        for _ in range(_SYMREF_HOPS):
+            if value is None or not value.startswith(_SYMREF):
+                break
+            value = _ref_value(folders, _symref_target(value))
+        if value is not None:
+            if _OBJECT_ID.fullmatch(value):
+                return value
+            common.usage(_UNREADABLE)
+    if typed:
+        return ref
+    common.usage(f"no release ref {ref} in this folder")
+
+
+def _configure(scratch: Path, reftable: bool) -> None:
+    """Give our repository in `scratch` its formats; the user's defaults for `init` do not count.
+
+    A configuration that names no object format means SHA-1.
+    """
+    version = 1 if reftable else 0
+    lines = ["[core]", f"\trepositoryformatversion = {version}", "\tbare = true"]
+    if reftable:
+        lines += ["[extensions]", "\trefStorage = reftable"]
+    (scratch / "config").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def _borrow_objects(scratch: Path, objects: str) -> None:
+    """Let the repository in `scratch` read the objects folder `objects`."""
+    # bytes: a folder name of a POSIX system need not be UTF-8
+    (scratch / "objects" / "info" / "alternates").write_bytes(os.fsencode(objects) + b"\n")
+
+
+def _borrow_tables(tables: Path, scratch: Path) -> None:
+    """Copy the reftable `tables` into the repository in `scratch`: git parses it, runs nothing."""
+    listed = _read_file(tables / "tables.list")
+    if listed is None:
+        common.usage(_UNREADABLE)
+    names = tuple(dict.fromkeys(listed.split()))
+    if len(names) > _TABLES_MAX:
+        common.usage(_UNREADABLE)
+    copied = scratch / "reftable"
+    total = 0
+    try:
+        copied.mkdir(exist_ok=True)
+        for name in names:
+            data = _read_bytes(tables / name) if os.path.basename(name) == name else None
+            if data is None or not name.endswith(".ref"):
+                common.usage(_UNREADABLE)
+            total += len(data)
+            if total > _TABLES_MAX_BYTES:
+                common.usage(_UNREADABLE)
+            (copied / name).write_bytes(data)
+        lines = "".join(f"{name}\n" for name in names)
+        (copied / "tables.list").write_text(lines, encoding="utf-8")
+    except OSError as error:
+        common.usage(f"the ref tables cannot be copied: {error.strerror}")
 
 
 def _from_path(database: Path, root: Path, ref: str, now: str) -> tuple["SyncResult", ...]:
+    """Sync from the repository in `root` without running git in it.
+
+    In a partial clone, reading an object can fetch it, and the fetch runs the programs that the
+    configuration of that repository names. So a bare repository of our own borrows the objects
+    and gets the ref: read from its file, or from a copy of the reftable. Nothing of the
+    configuration there is read, and its replace refs are not applied: a release is what its ref
+    and objects hold. With a reftable, a shared symbolic ref that points at a ref of one worktree
+    is read as the main worktree has it.
+    """
     from yakiire.core.ids import new_ulid
-    from yakiire.market.gitexec import GitExec
+    from yakiire.market.errors import GitError
+    from yakiire.market.git_port import validate_ref
     from yakiire.market.sync_source import sync_releases
 
-    _refuse_config_that_runs_programs(root)
-    git = ports.open_git(root)
-    # Asked before the database is opened: a folder without the release creates none.
-    git.rev_parse(ref)
-    top = root.absolute()
-    git_dir = top / ".git"
-    # In a linked worktree `.git` is a file, which cannot be the working folder of a program.
-    run = GitExec(git_dir, cwd=None if git_dir.is_dir() else top)
-    with _open(database) as conn:
-        return sync_releases(conn, git, run, ref=ref, now=now, new_id=new_ulid)
+    validate_ref(ref)  # refused before a file is read or a process starts
+    folders = _git_folders(root)
+    tables = folders[1] / "reftable"
+    reftable = os.path.isfile(tables / "tables.list") and (
+        (_read_file(folders[0] / "HEAD") or "").strip() == _REFTABLE_HEAD
+    )
+    from_tables = reftable and ref not in _FILE_REFS
+    # only the shared tables are copied, so a ref of this worktree would be the main one's
+    own = _per_worktree(ref) or _per_worktree(f"refs/{ref}")
+    if from_tables and folders[0] != folders[1] and own:
+        common.usage(
+            f"{ref} of a linked worktree is not read: give a full name (refs/...) or an id"
+        )
+    wanted = ref if from_tables else _resolve_ref(folders, ref)
+    shared_objects = folders[1] / "objects"
+    # asked first: `realpath` raises for a NUL byte, `isdir` answers False
+    if not os.path.isdir(shared_objects):
+        common.usage(_UNREADABLE)
+    objects = os.path.realpath(shared_objects)
+    # the file of the alternates holds one path a line
+    if "\n" in objects:
+        common.usage("the path of the objects folder of this repository holds a newline")
+    with tempfile.TemporaryDirectory(prefix="yakiire-sync-") as scratch:
+        git, run = _temporary_repository(Path(scratch))
+        run.run(["init", "--bare", "--quiet"])
+        _configure(Path(scratch), reftable)
+        _borrow_objects(Path(scratch), objects)
+        if reftable:
+            _borrow_tables(tables, Path(scratch))
+        # Asked before the database is opened: a folder without the release creates none.
+        try:
+            tip = git.rev_parse(wanted)
+        except GitError:
+            common.usage(f"no commit for {ref} in this folder: the ref or its objects are missing")
+        with _open(database) as conn:
+            try:
+                return sync_releases(conn, git, run, ref=tip, now=now, new_id=new_ulid)
+            except GitError:
+                if os.path.isfile(folders[1] / "shallow"):
+                    common.usage("this checkout is shallow and lacks history that the sync reads")
+                raise
 
 
 def _from_remote(database: Path, url: str, ref: str, now: str) -> tuple["SyncResult", ...]:

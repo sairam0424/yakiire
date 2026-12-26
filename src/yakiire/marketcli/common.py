@@ -8,7 +8,9 @@ build does not have.
 """
 
 import functools
+import json
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, ClassVar, Final, NoReturn
@@ -21,6 +23,7 @@ if TYPE_CHECKING:
     from yakiire.market.config_model import MarketConfig
 
 __all__ = [
+    "HIDDEN",
     "Unavailable",
     "echo",
     "echo_json",
@@ -28,14 +31,22 @@ __all__ = [
     "in_checkout",
     "inert",
     "inert_json",
+    "linked_below",
     "load",
     "usage",
 ]
 
 USAGE_EXIT: Final = 2
-# what a CI runner reads as a command anywhere in a line
-_COMMAND_MARKS: Final = ("##[", "##vso[")
-_ZERO_WIDTH: Final = "\u200b"
+# the first `#` of `##[` and `##vso[`, which a CI runner reads as a command anywhere in a line
+_COMMAND_MARK: Final = re.compile(r"#(?=#(?:vso)?\[)", re.IGNORECASE)
+# The controls but tab and the two line ends, the lone surrogates and the characters that Unicode
+# lets a reader ignore. A runner may skip over one of them inside a command, and the printing
+# library takes out a whole escape sequence after `inert` has read the text.
+HIDDEN: Final = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ud800-\udfff\ufe00-\ufe0f\ufeff\uffa0"
+    r"\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
 
 
 class Unavailable(YakiireError):
@@ -51,27 +62,29 @@ def inert(text: str) -> str:
     """`text` with nothing a CI runner reads as a command.
 
     GitHub Actions takes a line that starts with `::` (after white space) and `##[` anywhere in a
-    line, Azure Pipelines `##vso[`. A zero width space breaks each one. What is printed can hold a
-    file name or a message that a pull request chose.
+    line, Azure Pipelines `##vso[`. A visible mark breaks each one, and a hidden character shows
+    as `?`. What is printed can hold a file name or a message that a pull request chose.
     """
-    for mark in _COMMAND_MARKS:
-        text = text.replace(mark, f"{mark[0]}{_ZERO_WIDTH}{mark[1:]}")
+    shown = _COMMAND_MARK.sub("# ", HIDDEN.sub("?", text))
     return "".join(
-        _ZERO_WIDTH + line if line.lstrip().startswith("::") else line
-        for line in text.splitlines(keepends=True)
+        "| " + line if line.lstrip().startswith("::") else line
+        for line in shown.splitlines(keepends=True)
     )
 
 
 def inert_json(document: str) -> str:
-    """The JSON `document` with the same value and no `##` in it.
+    """The JSON `document` with the same value, no `##` and no hidden character in it.
 
-    `#` stands only inside a string of a JSON document, where `\\u0023` is the same character.
+    Both stand only inside a string of a JSON document, where an escape is the same character.
     """
-    return document.replace("##", "#\\u0023")
+    escaped = HIDDEN.sub(lambda found: json.dumps(found[0])[1:-1], document)
+    return escaped.replace("##", "#\\u0023")
 
 
 def echo(text: str, *, err: bool = False, nl: bool = True) -> None:
-    """Print text, made inert. Every text the group prints goes through here."""
+    """Print text, made inert. Every text a command prints goes through here; the parser's own
+    message about a wrong command line quotes that line and does not.
+    """
     typer.echo(inert(text), err=err, nl=nl)
 
 
@@ -102,6 +115,16 @@ def in_checkout(root: Path, target: Path) -> PurePosixPath | None:
     return None
 
 
+def linked_below(root: Path, target: Path) -> bool:
+    """True when `target` goes through a link of the checkout `root`. Give it normalized."""
+    below = in_checkout(root, target)
+    if below is None:
+        return False
+    steps = range(1, len(below.parts) + 1)
+    # `os.path` answers False for a path it cannot search; the writer or reader then refuses
+    return any(os.path.islink(root.joinpath(*below.parts[:step])) for step in steps)
+
+
 def _fail(message: object, code: int) -> NoReturn:
     echo(f"error: {message}", err=True)
     raise typer.Exit(code)
@@ -116,6 +139,9 @@ def guard[**P, R](command: Callable[P, R]) -> Callable[P, R]:
             return command(*args, **kwargs)
         except YakiireError as error:
             _fail(error, error.exit_code)
+        except (OverflowError, UnicodeError) as error:
+            # a number or a text of the input that cannot be held or written
+            _fail(f"the input cannot be processed: {error}", USAGE_EXIT)
 
     return guarded
 

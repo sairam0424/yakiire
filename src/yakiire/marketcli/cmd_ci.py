@@ -9,6 +9,7 @@ started by the library.
 """
 
 import os
+import warnings
 from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
@@ -57,15 +58,6 @@ def _claude_validator(
     from yakiire.core.lint.claude_validate import run_validate
 
     return run_validate(path, claude_bin=claude_bin, timeout_s=timeout_s)
-
-
-def _leaves_checkout(target: str, root: Path) -> bool:
-    """True when `target` goes through a link of the checkout: none is followed there."""
-    below = common.in_checkout(root, Path(os.path.abspath(target)))
-    if below is None:
-        return False
-    steps = range(1, len(below.parts) + 1)
-    return any(root.joinpath(*below.parts[:step]).is_symlink() for step in steps)
 
 
 def _emit(target: str, text: str, root: Path, show: Callable[..., None]) -> None:
@@ -155,8 +147,12 @@ def ci(
     for ref in (base, head):
         if ref is not None:
             validate_ref(ref)
+    if report == STDOUT and summary_md == STDOUT:
+        common.usage("only one of --report and --summary-md can be standard output")
     for target in (report, summary_md):
-        if target not in (None, STDOUT) and _leaves_checkout(target, root):
+        if target in (None, STDOUT):
+            continue
+        if common.linked_below(root, Path(os.path.abspath(target))):
             common.usage(f"cannot write {target}: a link in its path leaves the checkout")
     options = CiOptions(
         jobs=jobs, all_plugins=all_plugins, offline=offline, strict_skips=strict_skips
@@ -175,22 +171,25 @@ def ci(
             head_sha=resolved.head,
             author=resolved.pr_author,
         )
-    result = engine.run_ci(
-        root,
-        judging,
-        head_cfg=head_cfg,
-        base=resolved.base,
-        head=resolved.head,
-        event=resolved.event,
-        pr=pull,
-        ports=ports.build_ports(git),
-        claude_validate=ClaudeMode(claude_validate.value),
-        github=None,
-        options=options,
-        claude_bin=None,
-        mcp_finder=find_mcp_surfaces,
-        claude_validator=_claude_validator,
-    )
+    # The YAML readers drop a warning of their library with a filter that is not safe across
+    # the check threads; one that gets through quotes lines of a checked file on standard error.
+    with warnings.catch_warnings(action="ignore"):
+        result = engine.run_ci(
+            root,
+            judging,
+            head_cfg=head_cfg,
+            base=resolved.base,
+            head=resolved.head,
+            event=resolved.event,
+            pr=pull,
+            ports=ports.build_ports(git),
+            claude_validate=ClaudeMode(claude_validate.value),
+            github=None,
+            options=options,
+            claude_bin=None,
+            mcp_finder=find_mcp_surfaces,
+            claude_validator=_claude_validator,
+        )
 
     if report is not None:
         _emit(report, report_to_json(result), root, common.echo_json)

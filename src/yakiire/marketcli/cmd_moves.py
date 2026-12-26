@@ -9,7 +9,8 @@ from the checkout, and the evidence of `graduate` and `demote` holds the hash of
 disk. So both refuse a plugin folder that is not the one of HEAD, before any object is written:
 an edited, missing or extra file (an ignored one too), link or execute bit.
 
-What needs no git is refused first: the usage with the text of `--reason` and `--replaced-by`,
+What needs no git is refused first: the usage with the shape of `--area` and the text of
+`--reason` and `--replaced-by`,
 `--open-pr`, `--to always-on`, the missing signals file and the missing identity, in that order.
 Exit codes: 0 the commit is written, 1 a graduation gate failed, 2 a usage error or a refusal
 (`--auto` with no fired trigger is one).
@@ -78,7 +79,7 @@ def _at_head(root: Path, plugin: str) -> _Head:
     top = root.absolute()
     git_dir = top / ".git"
     # In a linked worktree `.git` is a file, which cannot be the working folder of a program.
-    editor = GitTreeEditor(GitExec(git_dir, cwd=None if git_dir.is_dir() else top))
+    editor = GitTreeEditor(GitExec(git_dir, cwd=None if os.path.isdir(git_dir) else top))
     return _Head(git, editor, commit, cfg, record, built.clock().replace(microsecond=0))
 
 
@@ -255,6 +256,11 @@ def demote(
         common.usage("--area is needed with --to domain")
     if target != "domain" and area is not None:
         common.usage(AREA_ONLY)
+    if area is not None:
+        from yakiire.market.layout import AREA_NAME_MAX, MK_KEBAB
+
+        if len(area) > AREA_NAME_MAX or not MK_KEBAB.fullmatch(area):
+            common.usage("a domain folder needs a kebab-case area")
     if reason is not None:
         from yakiire.market.evidence_write import REASON_MAX_CHARS
 
