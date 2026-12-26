@@ -121,6 +121,11 @@ class OpResult:
     installed_sha256: str | None = None
     error_code: str | None = None
     notes: tuple[str, ...] = ()
+    # Set by an adapter that asks its agent for the plugin list after a native install, update or
+    # repair: `listed` is False when the list did not confirm the plugin, and `read_from` is the
+    # folder the agent says it loads in place. Both stay None for every other op.
+    read_from: Path | None = None
+    listed: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
