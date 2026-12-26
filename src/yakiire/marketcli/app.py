@@ -4,7 +4,7 @@ from typing import Final
 
 import typer
 
-from yakiire.marketcli import cmd_ci, cmd_files, cmd_gates, cmd_scaffold
+from yakiire.marketcli import cmd_ci, cmd_files, cmd_gates, cmd_moves, cmd_scaffold
 
 __all__ = ["MARKET_HELP", "market_app"]
 
@@ -17,3 +17,4 @@ cmd_scaffold.register(market_app)
 cmd_ci.register(market_app)
 cmd_files.register(market_app)
 cmd_gates.register(market_app)
+cmd_moves.register(market_app)
