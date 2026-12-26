@@ -16,7 +16,9 @@ The bounds:
   runs, because both hide the headers after them;
 - a head whose Content-Type is message/* is 400 as well: the library's parser reads what follows
   as a message of its own, which looks the same as a head that ends early;
-- a request line of two words (HTTP/0.9) is 400.
+- a request line of two words (HTTP/0.9) is 400;
+- a server made on the main thread leaves SIGPIPE ignored, so a sender that leaves before its
+  answer, or a closed log pipe, cannot end the process.
 
 The router gets the target exactly as the request line had it. The server's report may fail, as it
 does on a closed standard error; the line is then lost and nothing else changes.
@@ -35,6 +37,7 @@ import contextlib
 import errno
 import http.server
 import io
+import signal
 import socket
 import socketserver
 import sys
@@ -270,6 +273,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """Nothing: see `log_error`."""
 
 
+def _ignore_broken_pipes() -> None:
+    """A write to a closed socket or pipe is an error to handle, not a signal that ends us.
+
+    The command line sets SIGPIPE back to the system default so that `yakiire ... | head` ends
+    quietly; under it a sender that leaves before its answer kills the server. Only the main
+    thread may change this, which is where the commands make their server. It stays ignored
+    after the server closes: threads still answering would be killed while the writer drains.
+    """
+    if hasattr(signal, "SIGPIPE") and threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+
+
 class LocalServer(http.server.ThreadingHTTPServer):
     """A bounded HTTP server on a loopback address; `router` answers each request.
 
@@ -305,6 +320,7 @@ class LocalServer(http.server.ThreadingHTTPServer):
             if error.errno != errno.EADDRINUSE:
                 raise
             raise ConfigError(f"port {port} on {address} is already in use (EADDRINUSE)") from None
+        _ignore_broken_pipes()
 
     def server_bind(self) -> None:
         """Bind without the name lookup of `HTTPServer.server_bind` (`socket.getfqdn`)."""
