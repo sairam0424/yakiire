@@ -165,7 +165,8 @@ def test_the_file_that_token_create_writes_loads(
         b"\n",
         b"a" * 31,
         b"a" * 31 + b"\n",
-        b"a" * 31 + b"\n\n",  # only one newline is stripped, the other is not a token character
+        b"a" * 31 + b"\n\n",
+        b"a" * 32 + b"\n\n",  # one newline is stripped, the other is not a token character
         b"a" * 40 + b"\r\n",
         b"a" * 20 + b" " + b"a" * 20,
         "é".encode() * 40,
@@ -177,6 +178,7 @@ def test_the_file_that_token_create_writes_loads(
         "31",
         "31-newline",
         "31-two",
+        "32-two",
         "crlf",
         "space",
         "non-ascii",
