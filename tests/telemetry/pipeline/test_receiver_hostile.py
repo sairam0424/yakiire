@@ -15,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,14 +25,19 @@ from tests.telemetry.pipeline.test_receiver_http import (
     LOOPBACK,
     SCHEME,
     TIMEOUT,
+    Recorder,
     Stack,
     connect,
     drip,
     exchange,
     read_all,
     receiving,
+    reply,
     request,
+    serving,
 )
+from yakiire.telemetry.receiver import MAX_IN_FLIGHT
+from yakiire.telemetry.receiver_routes import Reply
 
 #: More than the server holds: sixteen slots by default, two here.
 FLOOD = 300
@@ -211,3 +217,107 @@ def test_no_token_raw_id_or_body_text_reaches_the_output_or_a_file_of_the_home(
     out, err = capsys.readouterr()
     assert err.count("yakiire receiver: ") == len(sends)
     assert not [value for value in secret if value in out + err]
+
+
+@pytest.mark.parametrize(
+    "hiding",
+    ["X-A: 1\r\rOrigin: https://x.example", "Content-Type: message/rfc822\r\n\rOrigin: https://x"],
+    ids=["text left over", "parts left over"],
+)
+def test_a_bare_cr_that_hides_the_rest_of_the_head_is_400(hiding: str) -> None:
+    recorder = Recorder()
+    with serving(recorder, header_seconds=1.0) as server:
+        # The parser ends the head at the bare CR and records no defect: no guard sees Origin.
+        answer = exchange(server, request(server, "GET", "/healthz", hiding))
+    assert answer.startswith(b"HTTP/1.1 400 ")
+    assert b"\r\nConnection: close\r\n" in answer
+    assert recorder.seen == []
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [b"GET /healthz\r\n", b"GET /healthz\r\n\r\n"],
+    ids=["line only", "line and blank line"],
+)
+def test_a_two_word_request_line_is_400(sent: bytes) -> None:
+    recorder = Recorder()
+    lines: list[str] = []
+    with serving(recorder, header_seconds=1.0, report=lines.append) as server:
+        answer = exchange(server, sent)
+    assert answer.startswith(b"HTTP/1.1 400 ")
+    assert recorder.seen == []
+    assert lines == ["OTHER unknown 400"]
+
+
+def closed_pipe(line: str) -> None:
+    """A report to a standard error that nobody reads any more."""
+    raise BrokenPipeError
+
+
+def test_a_report_that_fails_neither_stops_the_server_nor_keeps_a_refused_socket() -> None:
+    inside, leave = threading.Event(), threading.Event()
+
+    def slow(method: str, target: str, headers: Any, stream: Any) -> Reply:
+        inside.set()
+        leave.wait(TIMEOUT)
+        return reply()
+
+    with (
+        serving(slow, max_in_flight=1, report=closed_pipe) as server,
+        connect(server) as first,
+    ):
+        first.sendall(request(server, "GET", "/healthz"))
+        assert inside.wait(TIMEOUT)
+        for _ in range(2):  # the second shows that the server still accepts
+            # `exchange` reads to the close, so a socket that is kept open fails here.
+            answer = exchange(server, request(server, "GET", "/healthz"))
+            assert answer.startswith(b"HTTP/1.1 503 ")
+        leave.set()
+        assert read_all(first).startswith(b"HTTP/1.1 200 ")
+
+
+def test_a_fault_of_the_router_is_answered_when_the_report_fails_too() -> None:
+    def broken(method: str, target: str, headers: Any, stream: Any) -> Reply:
+        raise RuntimeError
+
+    with serving(broken, report=closed_pipe) as server:
+        answer = exchange(server, request(server, "GET", "/healthz"))
+    assert answer.startswith(b"HTTP/1.1 500 ")
+
+
+def test_the_slots_that_drain_refused_connections_come_back() -> None:
+    inside, leave = threading.Event(), threading.Event()
+
+    def slow(method: str, target: str, headers: Any, stream: Any) -> Reply:
+        inside.set()
+        leave.wait(TIMEOUT)
+        return reply()
+
+    with serving(slow, max_in_flight=1) as server, connect(server) as first:
+        first.sendall(request(server, "GET", "/healthz"))
+        assert inside.wait(TIMEOUT)
+        for _ in range(3):  # 24 refusals, more than the 16 that are drained at a time
+            for _ in range(8):
+                with connect(server) as conn:
+                    assert read_all(conn).startswith(b"HTTP/1.1 503 ")
+            time.sleep(0.4)  # longer than one drain takes
+        # Never read by the server: closing on this body without a drain resets the sender.
+        sent = request(server, "POST", "/v1/logs", body=b"x" * 1_000_000)
+        refused = exchange(server, sent)
+        leave.set()
+    assert refused.startswith(b"HTTP/1.1 503 ")
+    assert b"\r\nRetry-After: " in refused
+
+
+def test_the_listen_queue_is_longer_than_the_default_limit() -> None:
+    with serving(Recorder()) as server:
+        assert server.request_queue_size > MAX_IN_FLIGHT
+
+
+def test_a_path_with_extra_leading_slashes_is_not_a_route(tmp_path: Path) -> None:
+    logs = json.dumps(t2_body()).encode()
+    with receiving(tmp_path) as stack:
+        for path in ("//v1/logs", "///v1/logs"):
+            sent = request(stack.server, "POST", path, auth_line(stack), body=logs)
+            assert exchange(stack.server, sent).startswith(b"HTTP/1.1 404 ")
+        assert stack.batches() == 0

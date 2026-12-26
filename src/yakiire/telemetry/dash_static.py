@@ -17,6 +17,7 @@ No networking import and no socket, so a status code is a plain int. Nothing her
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 import stat
@@ -50,6 +51,8 @@ DASH_ROUTE: Final[str] = "dash"
 #: The bytes of all pages together that are read into memory.
 MAX_SITE_BYTES: Final[int] = 64 * 1024 * 1024
 _PREFIX_BYTES: Final[int] = 24
+#: Why a page or the skill folder is left out: nothing there, a link, or not a folder.
+_ABSENT: Final[frozenset[int]] = frozenset({errno.ENOENT, errno.ELOOP, errno.ENOTDIR})
 
 _STATUS_OK: Final[int] = 200
 _STATUS_NOT_FOUND: Final[int] = 404
@@ -84,11 +87,16 @@ def _folder(path: str | Path, parent: int | None = None) -> Iterator[int]:
 
 
 def _read_page(folder: int, leaf: str, limit: int) -> bytes | None:
-    """At most `limit` bytes of the regular file `leaf`; None when there is no such file."""
+    """At most `limit` bytes of the regular file `leaf`; None when there is no such file.
+
+    OSError for an entry that is there and cannot be opened or read.
+    """
     try:
         descriptor = os.open(leaf, _PAGE_FLAGS, dir_fd=folder)
-    except OSError:  # missing, a link, or not readable
-        return None
+    except OSError as error:
+        if error.errno in _ABSENT:
+            return None
+        raise
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             return None
@@ -104,8 +112,10 @@ def _candidates(root: int) -> Iterator[tuple[int, str, str]]:
     yield root, HEALTH_FILE, HEALTH_FILE
     try:
         opened = os.open(SKILLS_DIR, _DIR_FLAGS, dir_fd=root)
-    except OSError:  # no skill page: missing, a link, or not a folder
-        return
+    except OSError as error:
+        if error.errno in _ABSENT:  # no skill page
+            return
+        raise
     try:
         for leaf in sorted(os.listdir(opened)):
             yield opened, leaf, f"{SKILLS_DIR}/{leaf}"
@@ -117,7 +127,8 @@ def load_site(folder: Path, *, max_bytes: int = MAX_SITE_BYTES) -> Mapping[str, 
     """The pages of the built site in `folder`, by name, such as `skills/alpha.html`.
 
     ConfigError when `folder` is not a folder (a link to one included), holds no `index.html` that
-    is a regular file, or holds more than `max_bytes` of pages.
+    is a regular file, holds more than `max_bytes` of pages, or holds a page or a skill folder
+    that may not be read: none is left out in silence.
     """
     shown = printable(str(folder))
     pages: dict[str, bytes] = {}
@@ -136,7 +147,9 @@ def load_site(folder: Path, *, max_bytes: int = MAX_SITE_BYTES) -> Mapping[str, 
                     raise ConfigError(f"{shown}: the pages are over {max_bytes} bytes together")
                 pages[name] = data
     except OSError:
-        raise ConfigError(f"{shown}: cannot be read as a folder (a link is refused)") from None
+        raise ConfigError(
+            f"{shown}: cannot be read as a folder with readable pages (a link is refused)"
+        ) from None
     if INDEX_FILE not in pages:
         raise ConfigError(
             f"{shown}: no {INDEX_FILE} to serve (write the site with `dash build --out` first)"

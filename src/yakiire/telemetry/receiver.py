@@ -12,8 +12,15 @@ The bounds:
 - one total deadline for the head of a request and one for its body, on the monotonic clock, so a
   sender of one byte at a time cannot hold a slot;
 - a cap on the lines and on the bytes of a head;
-- a head with a malformed line is 400 before the router runs, because such a line hides the headers
-  after it.
+- a head with a malformed line, or with a bare CR that ends it early, is 400 before the router
+  runs, because both hide the headers after them;
+- a request line of two words (HTTP/0.9) is 400.
+
+The router gets the target exactly as the request line had it. The server's report may fail, as it
+does on a closed standard error; the line is then lost and nothing else changes.
+
+One limit of the bind: a port that a wildcard listener already holds is not detected where the
+system lets a loopback bind succeed beside it (macOS does), because SO_REUSEADDR stays on.
 
 Nothing from a request is printed or echoed: a log line holds the method (a known one, else OTHER),
 the label the router chose and the status, and a fault is named by its class only. Nothing here is
@@ -212,11 +219,18 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
 
     def parse_request(self) -> bool:
-        if not super().parse_request():
-            return False
-        if self.headers.defects:  # a malformed line hides every header after it
+        words = str(self.raw_requestline, "iso-8859-1").split()  # as the library splits it
+        if len(words) == 2:  # HTTP/0.9: on some versions the library makes no header list
             self.send_error(_STATUS_BAD_REQUEST)
             return False
+        if not super().parse_request():
+            return False
+        # A malformed line hides every header after it, and so does a bare CR, which records no
+        # defect: the rest of the head is then left as a payload.
+        if self.headers.defects or self.headers.get_payload():
+            self.send_error(_STATUS_BAD_REQUEST)
+            return False
+        self.path = words[1]  # as sent: the library folds leading slashes into one
         return True
 
     def _serve(self) -> None:
@@ -277,7 +291,7 @@ class LocalServer(http.server.ThreadingHTTPServer):
         self.router = router
         self.header_seconds = header_seconds
         self.body_seconds = body_seconds
-        self.report = report
+        self._report = report
         self._slots = threading.BoundedSemaphore(max_in_flight)
         self._closers = threading.BoundedSemaphore(_MAX_CLOSERS)
         # Above the limit, so a connection over it is accepted and told 503.
@@ -295,6 +309,11 @@ class LocalServer(http.server.ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name = str(self.server_address[0])
         self.server_port = int(self.server_address[1])
+
+    def report(self, line: str) -> None:
+        """One line of the log. This runs on the accepting thread too, so it never raises."""
+        with contextlib.suppress(Exception):  # a closed standard error must not stop the server
+            self._report(line)
 
     def note(self, method: str, route: str, status: int) -> None:
         """The log line of one answer."""

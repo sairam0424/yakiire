@@ -340,3 +340,25 @@ def test_the_message_of_a_refusal_shows_a_hostile_folder_name_escaped(tmp_path: 
     with pytest.raises(ConfigError) as refused:
         dash_static.load_site(tmp_path / "a\x1b[2Jb")
     assert "\x1b" not in str(refused.value)
+
+
+def test_a_path_with_extra_leading_slashes_is_404(tmp_path: Path) -> None:
+    with serving(write_site(tmp_path)) as served:
+        for target in (f"//{served.prefix}/index.html", f"///{served.prefix}/"):
+            answer = fetch(served, target)
+            assert answer.status == 404, target.count("/")
+            assert INDEX not in answer.raw
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads what has no mode bits")
+@pytest.mark.parametrize("locked", ["health.html", "skills", "skills/alpha.html"])
+def test_a_page_or_folder_that_may_not_be_read_is_refused(tmp_path: Path, locked: str) -> None:
+    site = write_site(tmp_path)
+    target = site / locked
+    mode = target.stat().st_mode
+    target.chmod(0)
+    try:
+        with pytest.raises(ConfigError):
+            dash_static.load_site(site)
+    finally:
+        target.chmod(mode)
