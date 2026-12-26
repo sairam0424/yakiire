@@ -98,7 +98,7 @@ def _git_run(root: Path) -> "GitExec":
     top = root.absolute()
     git_dir = top / ".git"
     # In a linked worktree `.git` is a file, which cannot be the working folder of a program.
-    return GitExec(git_dir, cwd=None if git_dir.is_dir() else top)
+    return GitExec(git_dir, cwd=None if os.path.isdir(git_dir) else top)
 
 
 def _require_same_plugins(
@@ -231,7 +231,9 @@ def _plan(root: Path, remote_name: str) -> _Planned:
     tip = remote.remote_head(remote_name, RELEASE_REF)
     previous = None
     if tip is not None:
-        remote.fetch(remote_name, f"{RELEASE_REF}:{PREVIOUS_REF}")
+        # one local name per tip: git refuses a fetch into a ref that holds another history, and
+        # the branch may have been rewritten or the remote changed since the last run
+        remote.fetch(remote_name, f"{RELEASE_REF}:{PREVIOUS_REF}-{tip}")
         previous = read_release_index(git, tip)
     release = plan_release(
         previous, head, git, marketplace_bytes=marketplace, previous_release_commit=tip

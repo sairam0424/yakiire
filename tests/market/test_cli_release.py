@@ -36,6 +36,7 @@ from tests.market import oracles
 from tests.market.support import fixtures, gitrepo, prworld, releaserig
 from tests.market.support.fakeremote import FakeRemote, ancestry_of
 from yakiire.market.config_load import load_config
+from yakiire.market.errors import GitError
 from yakiire.market.evidence_write import render_evidence_file
 from yakiire.market.gitexec import GitExec
 from yakiire.market.gitrunner import SubprocessGit
@@ -252,9 +253,37 @@ def test_a_later_release_reads_the_previous_index_and_plans_what_changed(
         ascii("  old\x1btool"),
     ]
     assert "\x1b" not in result.output
-    assert wire.remote.fetched == {PREVIOUS_REF: tip}
+    assert wire.remote.fetched == {f"{PREVIOUS_REF}-{tip}": tip}
     assert wire.remote.push_log == ()
     assert checkout.tags() == []
+
+
+def test_a_release_branch_that_was_rewritten_is_planned_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git refuses a fetch into a local ref that holds another history."""
+    checkout = _checkout(tmp_path, monkeypatch)
+    head = _head_index(checkout)
+    rig = checkout.rig()
+    first = rig.foreign_release(checkout.first, head, None)
+    rewritten = rig.foreign_release(checkout.first, replace(head, plugins=head.plugins[1:]), None)
+    assert first != rewritten
+
+    def written_as_git_does(local_ref: str, commit: str) -> None:
+        held = checkout.repo.git_dir / local_ref
+        if held.is_file() and held.read_text(encoding="ascii").strip() != commit:
+            raise GitError("fetch", 1, "rejected, not a fast forward")
+        gitrepo.write_ref(checkout.repo, local_ref, commit)
+
+    remote = FakeRemote({RELEASE_REF: first}, on_fetch=written_as_git_does)
+    monkeypatch.setattr(cmd_release, "_remote", lambda run: remote)
+    assert _plan(checkout).exit_code == 0
+    remote.set_ref(RELEASE_REF, rewritten)
+
+    again = _plan(checkout)
+
+    assert again.exit_code == 0, again.output
+    assert f"previous release: {rewritten}" in again.stdout
 
 
 def test_dry_run_prints_the_same_plan_and_pushes_nothing(
@@ -589,7 +618,7 @@ def test_a_later_release_is_pushed_on_top_of_the_previous_one(
     assert result.exit_code == 0, result.output
     commit = _commit_of(result)
     assert checkout.rig().parents(commit) == [tip, checkout.head]
-    assert wire.remote.fetched == {PREVIOUS_REF: tip}
+    assert wire.remote.fetched == {f"{PREVIOUS_REF}-{tip}": tip}
     assert wire.remote.refs[RELEASE_REF] == commit
     assert [push.remote for push in wire.remote.push_log] == ["upstream"]
     assert checkout.tags() == [_tag_names()[0]]
