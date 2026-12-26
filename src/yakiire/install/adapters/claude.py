@@ -19,6 +19,7 @@ from typing import Final, Literal
 
 from yakiire.install.adapters.base import DirectoryApplier
 from yakiire.install.adapters.skills_dir import SkillsDirAdapter
+from yakiire.install.apply_report import detail_notes
 from yakiire.install.errors import InstallError, install_error, scrub_text
 from yakiire.install.roots import Roots
 from yakiire.install.runner import (
@@ -100,7 +101,8 @@ class ListedPlugin:
     """One row of `claude plugin list --json`; `cc-plugin-*@builtin` rows are marked.
 
     `read_from` is the folder Claude Code loads the plugin from in place (`readFromFolder`), None
-    when the row names none. `readable` is False when that key holds anything else.
+    when the row names none. `project_path` is the row's `projectPath`, None when it names none.
+    `readable` is False when either key holds anything else.
     """
 
     id: str
@@ -111,6 +113,12 @@ class ListedPlugin:
     builtin: bool
     read_from: Path | None = None
     readable: bool = True
+    project_path: Path | None = None
+
+
+def same_folder(first: Path, second: Path) -> bool:
+    """True when both paths name one folder once every link is resolved."""
+    return os.path.realpath(first) == os.path.realpath(second)
 
 
 def read_small_regular(path: Path, limit: int) -> bytes | None:
@@ -230,9 +238,9 @@ def parse_installed_plugins(path: Path) -> tuple[RegisteredPlugin, ...]:
     return read_installed_plugins(path).plugins
 
 
-def _read_from(value: object) -> tuple[Path | None, bool]:
-    """`readFromFolder` as (folder, readable): absent, null or false name no folder; any other
-    value that is not an absolute path is unreadable, never "no folder"."""
+def _named_folder(value: object) -> tuple[Path | None, bool]:
+    """`readFromFolder` or `projectPath` as (folder, readable): absent, null or false name no
+    folder; any other value that is not an absolute path is unreadable, never "no folder"."""
     if value is None or value is False:
         return None, True
     folder = _absolute(value)
@@ -250,7 +258,8 @@ def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
             continue
         version = row.get("version")
         scope = row.get("scope")
-        read_from, readable = _read_from(row.get("readFromFolder"))
+        read_from, from_readable = _named_folder(row.get("readFromFolder"))
+        project_path, project_readable = _named_folder(row.get("projectPath"))
         rows.append(
             ListedPlugin(
                 row["id"],
@@ -260,7 +269,8 @@ def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
                 _absolute(row.get("installPath")),
                 row["id"].endswith(f"@{BUILTIN_MARKETPLACE}"),
                 read_from,
-                readable,
+                from_readable and project_readable,
+                project_path,
             )
         )
     return tuple(rows)
@@ -277,6 +287,16 @@ class _Listing:
     notes: tuple[str, ...] = ()
     listed: bool | None = None
     read_from: Path | None = None
+
+
+def _of_project(rows: tuple[ListedPlugin, ...], project: Path | None) -> tuple[ListedPlugin, ...]:
+    """The rows that can speak for `project` (None: not a project op): a row that names another
+    project says nothing about this one; a row that names none still counts."""
+    if project is None:
+        return rows
+    return tuple(
+        row for row in rows if row.project_path is None or same_folder(row.project_path, project)
+    )
 
 
 def _listing_of(rows: tuple[ListedPlugin, ...], key: str, scope: str) -> _Listing:
@@ -352,7 +372,8 @@ class ClaudeAdapter(SkillsDirAdapter):
         try:
             done = self._apply_native(op)
         except InstallError as error:
-            return OpResult(op, False, error_code=error.code, notes=(error.message,))
+            notes = (*detail_notes(error.details), error.message)  # the report reads the reason
+            return OpResult(op, False, error_code=error.code, notes=notes)
         return OpResult(op, True, notes=done.notes, read_from=done.read_from, listed=done.listed)
 
     def registry_read(self, roots: Roots) -> RegistryRead:
@@ -401,4 +422,6 @@ class ClaudeAdapter(SkillsDirAdapter):
             text = self._run(op, LIST_ARGV)
         except InstallError:
             return _Listing(("unlisted",), listed=False)
-        return _listing_of(parse_plugin_list(text), key, CLAUDE_SCOPES[op.scope])
+        project = op.scope_root if op.scope == "project" else None
+        rows = _of_project(parse_plugin_list(text), project)
+        return _listing_of(rows, key, CLAUDE_SCOPES[op.scope])
