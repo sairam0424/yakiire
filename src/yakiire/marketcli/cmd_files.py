@@ -59,7 +59,9 @@ def codeowners(
         replace_generated(root, CODEOWNERS_PATH, data)
         typer.echo(f"wrote {CODEOWNERS_PATH}")
         return
-    committed = _read(root / CODEOWNERS_PATH, len(data))
+    # git keeps a linked folder as a link, so such a tree holds no CODEOWNERS of its own.
+    linked = (root / CODEOWNERS_PATH).parent.is_symlink()
+    committed = None if linked else _read(root / CODEOWNERS_PATH, len(data))
     # A byte that is not UTF-8 becomes a replacement character, so it can only be a difference.
     if committed is None or not codeowners_matches(committed.decode(errors="replace"), areas, cfg):
         _stale(CODEOWNERS_PATH, "yakiire market codeowners --write")
@@ -92,16 +94,36 @@ def ruleset_print(
     typer.echo(json.dumps(body, indent=2))
 
 
+def _same_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def _in_checkout(root: Path, target: Path) -> PurePosixPath | None:
+    """Where `target` lies below the checkout `root`, however it is spelled; None when outside.
+
+    The shortest prefix of `target` that leads into the checkout decides, so no link of the
+    checkout is resolved here: each one stays in the result, for the writer to refuse.
+    """
+    for prefix in (*reversed(target.parents), target):
+        real = Path(os.path.realpath(prefix))
+        for folder in (real, *real.parents):
+            if _same_folder(folder, root):
+                return PurePosixPath(real.relative_to(folder), target.relative_to(prefix))
+    return None
+
+
 def _write(root: Path, folder: Path, name: str, data: bytes) -> None:
     """Write `folder/name`. Inside the checkout the write starts at its root, so that a linked
     `dist` of a pull request cannot take the file somewhere else.
     """
     from yakiire.market.scaffold_io import replace_generated
 
-    top = Path(os.path.abspath(root))
-    target = Path(os.path.abspath(folder))
-    if target.is_relative_to(top):
-        rel = str(PurePosixPath(target.relative_to(top).as_posix()) / name)
+    below = _in_checkout(root, Path(os.path.abspath(folder)))
+    if below is not None:
+        rel = str(below / name)
         replace_generated(root, rel, data)
         typer.echo(f"wrote {rel}")
         return

@@ -4,18 +4,21 @@ The checkout of the index tests is the head tree of a clean pull-request world w
 as `.git`, so git, the hasher, the skill reader and the scanner are the real ones. Only the clock
 of the command ports is replaced. What is pinned:
 
-- `codeowners --write` then `--check` is clean, a missing or edited file is exit 1, and both flags
-  or none is exit 2 with nothing written;
+- `codeowners --write` then `--check` is clean, a missing or edited file is exit 1, so is a
+  `.github` that is a link, and both flags or none is exit 2 with nothing written;
 - `ruleset print` prints JSON, with the merge queue only when it is asked for;
 - `index` writes both files, with the head commit, the clock, the graduation files and the renames
-  of the retired list;
-- `index --check` rebuilds with the commit and the time of the existing index, writes nothing, and
-  is exit 1 for a missing or unreadable file and for any difference in either file;
+  of the retired list; a retired list that cannot be read is exit 2 with nothing written;
+- `index --check` rebuilds with the commit and the time of the existing index, judges the folder
+  of `--out`, writes nothing, and is exit 1 for a missing or unreadable file and for any
+  difference in either file;
 - a `--ref` other than HEAD is refused before anything is written or read from git;
-- no link of the checkout takes a written file, or the graduation files, somewhere else.
+- no link of the checkout takes a written file, or the graduation files, somewhere else, also when
+  `--out` reaches the checkout through another path.
 
-Mutation check: a `--check` that exits 0 on a difference, that compares only one of the two files
-or that reads the clock, a dropped `--merge-queue` and an accepted `--ref` each turn a test red.
+Mutation check: a `--check` that exits 0 on a difference, that compares only one of the two files,
+that reads the clock or HEAD, or that ignores `--out`, an ignored retired list error, a dropped
+`--merge-queue` and an accepted `--ref` each turn a test red.
 """
 
 import json
@@ -354,3 +357,111 @@ def test_index_reads_no_graduation_file_through_a_link(
     assert result.exit_code == 2, result.output
     assert "is a link" in result.stderr or "cannot be read" in result.stderr
     assert not (root / "dist").exists()
+
+
+def test_index_check_rebuilds_with_the_commit_of_the_existing_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = injections.clean_world(tmp_path)
+    root = _checkout(world, monkeypatch)
+    _clock(monkeypatch, FIRST)
+    assert _market("index", "--root", str(root)).exit_code == 0
+    assert world.base != world.head
+    (root / ".git" / "HEAD").write_text(f"{world.base}\n", encoding="ascii")
+    before = _tree(root / "dist")
+
+    result = _market("index", "--root", str(root), "--check")
+
+    assert (result.exit_code, result.stderr) == (0, ""), result.output
+    assert _tree(root / "dist") == before
+
+
+def test_index_check_judges_the_folder_given_with_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _checkout(injections.clean_world(tmp_path), monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    args = ("index", "--root", str(root), "--out", str(elsewhere))
+    assert _market(*args).exit_code == 0
+
+    clean = _market(*args, "--check")
+    _append(elsewhere / ".claude-plugin" / "marketplace.json", "\n")
+    edited = _market(*args, "--check")
+
+    assert (clean.exit_code, clean.stderr) == (0, ""), clean.output
+    assert edited.exit_code == 1, edited.output
+    assert not (root / "dist").exists()
+
+
+def test_index_refuses_a_broken_retired_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _checkout(injections.clean_world(tmp_path), monkeypatch)
+    (root / "retired.yaml").write_text(": [", encoding="utf-8")
+
+    result = _market("index", "--root", str(root))
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith("error: retired.yaml")
+    assert not (root / "dist").exists()
+
+
+def test_codeowners_check_fails_when_the_github_folder_is_a_link(tmp_path: Path) -> None:
+    root = prworld.copy_fixture(tmp_path / "market", injections.CLEAN_FIXTURE)
+    assert _market("codeowners", "--root", str(root), "--write").exit_code == 0
+    (root / ".github").rename(root / "docs-gh")
+    (root / ".github").symlink_to("docs-gh")
+
+    result = _market("codeowners", "--root", str(root), "--check")
+
+    assert result.exit_code == 1, result.output
+    assert CODEOWNERS in result.stderr
+
+
+@pytest.mark.parametrize("through", ["", "sub"])
+def test_index_follows_no_linked_dist_when_out_is_spelled_through_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, through: str
+) -> None:
+    root = _checkout(injections.clean_world(tmp_path), monkeypatch)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder = root / through
+    folder.mkdir(exist_ok=True)
+    (folder / "dist").symlink_to(outside)
+    alias = tmp_path / "alias"
+    alias.symlink_to(folder)
+
+    result = _market("index", "--root", str(root), "--out", str(alias / "dist"))
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith("error: ")
+    assert list(outside.iterdir()) == []
+
+
+def test_index_writes_into_the_checkout_when_out_is_spelled_through_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _checkout(injections.clean_world(tmp_path), monkeypatch)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root)
+
+    result = _market("index", "--root", str(root), "--out", str(alias / "dist"))
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"wrote {INDEX}\nwrote {MARKETPLACE}\n"
+    assert (root / INDEX).is_file()
+    assert (root / MARKETPLACE).is_file()
+
+
+def test_index_follows_no_linked_dist_that_points_back_into_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _checkout(injections.clean_world(tmp_path), monkeypatch)
+    (root / "sub").mkdir()
+    (root / "dist").symlink_to(root / "sub")
+
+    result = _market("index", "--root", str(root))
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith("error: ")
+    assert list((root / "sub").iterdir()) == []
