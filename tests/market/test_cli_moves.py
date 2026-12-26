@@ -343,6 +343,7 @@ MOVES: Final = (
         {"GIT_AUTHOR_EMAIL": EMAIL},
         {"GIT_AUTHOR_NAME": AUTHOR, "GIT_AUTHOR_EMAIL": "  "},
         {"GIT_AUTHOR_NAME": "Ada <x>", "GIT_AUTHOR_EMAIL": EMAIL},
+        {"GIT_AUTHOR_NAME": "Ada\nLovelace", "GIT_AUTHOR_EMAIL": EMAIL},
     ],
 )
 def test_no_move_is_written_without_an_identity(
