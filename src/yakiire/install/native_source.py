@@ -15,7 +15,7 @@ import json
 import os
 import stat
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -114,22 +114,31 @@ class _Market:
             self.jail.replace(self.parked_rel(plugin), self.plugin_rel(plugin))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Published:
-    """One publish that can still be undone: `keep` it or `restore` what was there before."""
+    """One publish that can still be undone: `keep` it or `restore` what was there before.
+
+    Either call spends the handle. A later `restore` would delete the published folder with no
+    parked copy left to put back, so it raises before it touches anything.
+    """
 
     market: _Market
     plugin: str
     had_folder: bool
     had_manifest: bool
     before: Entries
+    spent: bool = field(default=False, init=False)
 
     def keep(self) -> None:
         """Drop the parked previous copy."""
+        self.spent = True
         self.market.jail.rmtree(self.market.parked_rel(self.plugin))
 
     def restore(self) -> None:
         """Put the previous folder and entry back; a new plugin loses both."""
+        if self.spent:
+            raise RuntimeError("this publish was already kept or restored: nothing was removed")
+        self.spent = True
         self.market.put_back(self.plugin, had_folder=self.had_folder)
         others = {n: v for n, v in self.market.entries().items() if n != self.plugin}
         old = {n: v for n, v in self.before.items() if n == self.plugin and self.had_folder}

@@ -37,6 +37,13 @@ halted) and the plugin is treated by what the op was:
 - an UPDATE or REPAIR keeps the plugin (an uninstall would take away what the user had before),
   marks the stored row drifted and warns `W_UNSCANNED` that the registered copy is unverified.
 
+THE PUBLISHED FOLDER (lead-1). With `ctx.native_root` set, a native install, update or repair runs
+under the publish lock (`native_apply`): the gated tree is published BEFORE the CLI call (a publish
+that fails fails the op with no CLI call), the verify also gets `result.read_from`, `result.listed`
+and the published folder, and the new copy is kept only once the op is recorded. Every other exit
+restores the previous one. After a recorded native remove a plugin with no live native row left is
+unpublished. A dry run publishes nothing.
+
 `MemberCandidate.member_hashes` holds hashes without skill names, so no name-to-hash map is built
 here: the recorder's own `native_skills` callback reads the verified folder (`row.target_path`).
 
@@ -83,6 +90,7 @@ from pathlib import Path
 from typing import Final, Literal, Protocol
 
 from yakiire.core.ids import UlidGenerator
+from yakiire.install import native_apply
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
 from yakiire.install.adapters.claude import RegistryRead
 from yakiire.install.apply_report import (
@@ -185,6 +193,7 @@ class ApplyContext:
     exclude_writer: ExcludeWriter | None = None
     hooks: ApplyHooks = NO_HOOKS
     options: ApplyOptions = field(default_factory=ApplyOptions)
+    native_root: Path | None = None  # the published plugin folder (`native_source`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,6 +430,24 @@ def _run_op(
     if op.op in PASSIVE_OPS:
         return _passive(op, ctx)
     adapter = adapters[op.agent]
+    native_root = ctx.native_root if op.mode == "native" else None
+    if native_root is not None and op.op in VERIFIED_OPS:
+        return _published_native(op, adapter, ctx, native_root)
+    step = _changed(op, adapter, ctx, folders)
+    if native_root is None or op.op != "remove" or step.outcome.status != "applied":
+        return step
+    note = native_apply.unpublish_unused(native_root, op, ctx.store.installs)
+    return step if note is None else _noted(step, note)
+
+
+def _changed(
+    op: PlannedOp,
+    adapter: AgentAdapter,
+    ctx: ApplyContext,
+    folders: frozenset[Path],
+    published: Path | None = None,
+) -> _Step:
+    """The adapter call of one op, then the verify (native) and the record."""
     try:
         _require_listed_folder(op, folders)
         if op.op == "remove" and ctx.before_remove is not None:
@@ -431,7 +458,7 @@ def _run_op(
     if not result.ok:
         return _failed_result(op, result, ctx)
     if op.mode == "native" and op.op in VERIFIED_OPS:
-        return _verified_native(op, result, adapter, ctx)
+        return _verified_native(op, result, adapter, ctx, published)
     return _applied(op, result, adapter, ctx)
 
 
@@ -460,6 +487,30 @@ def _withdraw(op: PlannedOp, hook: Callable[[PlannedOp], None]) -> None:
             "nothing was deleted",
             {"reason": REASON_WITHDRAW_FAILED, "item": _item_of(op), "error": type(error).__name__},
         ) from error
+
+
+def _published_native(
+    op: PlannedOp, adapter: AgentAdapter, ctx: ApplyContext, native_root: Path
+) -> _Step:
+    """A native change under the publish lock: publish, CLI, verify, record, keep or restore."""
+    try:
+        return native_apply.change_published(
+            native_root,
+            op,
+            ctx.tokens[key_of(op)],
+            lambda published: _changed(op, adapter, ctx, frozenset(), published),
+            lambda step: step.outcome.status == "applied",
+            _noted,
+        )
+    except InstallError as error:
+        return _Step(OpOutcome(op, "failed", error=error))
+
+
+def _noted(step: _Step, note: str) -> _Step:
+    """`step` with one more note on its result (made when the op failed without one)."""
+    result = step.outcome.result or OpResult(step.outcome.op, False)
+    noted = replace(result, notes=(*result.notes, note))
+    return replace(step, outcome=replace(step.outcome, result=noted))
 
 
 def _passive(op: PlannedOp, ctx: ApplyContext) -> _Step:
@@ -576,15 +627,29 @@ def _error_of(op: PlannedOp, result: OpResult) -> InstallError:
 
 
 def _verified_native(
-    op: PlannedOp, result: OpResult, adapter: AgentAdapter, ctx: ApplyContext
+    op: PlannedOp,
+    result: OpResult,
+    adapter: AgentAdapter,
+    ctx: ApplyContext,
+    published: Path | None,
 ) -> _Step:
-    """Hash the folder the registry names after the CLI ran; record it, or fail closed (D-2)."""
+    """Hash the folder that runs after the CLI; record it, or fail closed (D-2, lead-1).
+
+    With a `published` folder the plugin list is heard too (`read_from`, `listed`). Without one
+    (no `ctx.native_root`) only the folder the registry names is checked.
+    """
     if ctx.registry_for is None:  # unreachable: the preflight refused a native op without it
         raise ValueError("a native install, update or repair needs ctx.registry_for to verify it")
     registry = ctx.registry_for(ctx.roots)
     try:
         verdict = verify_native(
-            op, ctx.tokens[key_of(op)], registry, policy=ctx.options.native_policy
+            op,
+            ctx.tokens[key_of(op)],
+            registry,
+            policy=ctx.options.native_policy,
+            read_from=None if published is None else result.read_from,
+            listed=None if published is None else result.listed,
+            published=published,
         )
     except InstallError as error:
         if op.op == "install":

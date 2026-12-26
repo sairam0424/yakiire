@@ -430,7 +430,10 @@ class InstallRecorder:
             previous = self._store.find_install(item)
             made = self._store.upsert_install(item)
             saved.append(made)
-            if made.mode != "symlink":  # a link row's target_path is the link, not the shared dir
+            # A link row's target_path is the link, not the shared dir. The native rows of a
+            # plugin share the published folder: one scope's install must not rewrite the hash
+            # another scope recorded.
+            if made.mode not in ("symlink", "native"):
                 self._store.swap_installed_sha(made.target_path, made.installed_sha256)
             attrs: dict[str, object] = {"op": op}
             if op == "update" and previous is not None and previous.version != made.version:
