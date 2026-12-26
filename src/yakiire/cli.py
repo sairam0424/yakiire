@@ -31,7 +31,9 @@ app = typer.Typer(
     help=(
         "Find out which Claude Code skills you actually use, and which you never do. "
         "Reads your own session files; nothing leaves the machine unless you pass --skillspector "
-        "to scan skill or scan plugin, which may send hashes to OSV."
+        "to scan skill or scan plugin, which may send hashes to OSV. The market command is the "
+        "exception: it writes to a marketplace repository, and its release and sync steps can "
+        "run git against a remote you name."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -267,6 +269,25 @@ class _DeferredGroup(TyperGroup):
 # two merges touch the same section, the integration lane resolves by union.
 #
 # [wave 2 market (S02)] begin
+
+
+class _DeferredMarket(_DeferredGroup):
+    """The `market` group, built from `yakiire.marketcli.app` when it is first needed."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.marketcli.app import market_app
+
+        return market_app
+
+
+# The one line the group shows in the root `--help`. A copy of `marketcli.app.MARKET_HELP`, because
+# reading that one would import the package; a test keeps the copy equal to the original.
+_MARKET_SUMMARY: Final = (
+    "Manage a skills marketplace repository: scaffold, check, graduate and release plugins."
+)
+
+app.add_typer(typer.Typer(cls=_DeferredMarket, short_help=_MARKET_SUMMARY), name="market")
+
 # [wave 2 market (S02)] end
 #
 # [wave 2 install (S03)] begin
