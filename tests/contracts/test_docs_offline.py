@@ -8,7 +8,9 @@ the networking modules in the security package and in the base files of the plan
 at the rest of the package, and nothing tied the sentences to anything: the sentence in the README
 could be dropped and the suite stayed green. Here every module of the package is parsed (never run)
 and none may import a networking module, the two facts about `socket` are checked in a fresh
-interpreter, and the sentences are looked for where a reader meets them.
+interpreter, and the sentences are looked for where a reader meets them. The one exception is
+`telemetry/receiver.py`, which listens on this machine while a server the user starts runs: it
+imports `http.server`, `socket` and `socketserver`, and no other networking module.
 """
 
 import ast
@@ -43,16 +45,19 @@ NETWORK_MODULES: Final = frozenset(
         "websockets",
     }
 )
+RECEIVER: Final = "telemetry/receiver.py"
+RECEIVER_IMPORTS: Final = frozenset({"http.server", "socket", "socketserver"})
 MINIMUM_MODULES: Final = 40
 README_PARAGRAPH: Final = "yakiire reads the session files"
 README_SENTENCE: Final = "yakiire opens no connection of its own."
 SECURITY_BULLET: Final = "- No yakiire source file imports a networking library"
 SECURITY_SENTENCES: Final = (
-    "No yakiire source file imports a networking library or opens a connection "
+    "No yakiire source file imports a networking library, except the module that listens on "
+    "this machine while a server you start runs, and none opens a connection "
     "(`urllib.parse` is imported to split and decode URLs, and makes no connection).",
     "Every command does import the standard library's `socket` module as a side effect of "
-    "importing `multiprocessing` (used for large histories); no socket is ever created, and the "
-    "hook does not import it.",
+    "importing `multiprocessing` (used for large histories); no socket is created unless you "
+    "start a server, and the hook does not import it.",
 )
 LOADED_MODULES: Final = "import sys; import {module}; print('socket' in sys.modules)"
 
@@ -95,6 +100,7 @@ def test_no_module_of_the_package_imports_a_networking_module() -> None:
     found = {
         relative_source(path): networking(imported_modules(parse_source(path))) for path in files
     }
+    assert found.pop(RECEIVER) == RECEIVER_IMPORTS
     assert {path: names for path, names in found.items() if names} == {}
 
 
@@ -130,3 +136,17 @@ def test_the_check_finds_a_networking_import_in_each_spelling_and_leaves_the_res
     source: str, expected: set[str]
 ) -> None:
     assert networking(imported_modules(ast.parse(source))) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from http import client",
+        "import urllib.request",
+        "import ssl",
+        "from http.server import HTTPServer",
+    ],
+    ids=["from http", "urllib.request", "ssl", "from http.server"],
+)
+def test_the_exception_of_the_receiver_covers_its_three_imports_and_no_other(source: str) -> None:
+    assert networking(imported_modules(ast.parse(source))) - RECEIVER_IMPORTS

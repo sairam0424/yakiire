@@ -478,7 +478,38 @@ T10: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10)
+# Tranche T11 (26 December 2026): wave 11 of segment 2 builds the loopback receiver. The docs test
+# refuses every networking import in the package, so the listener could not exist. The owner
+# answered "Yes, add it" in the session on 26 December 2026, after being told that this weakens the
+# check for one file: telemetry/receiver.py alone may import http.server, socket and socketserver,
+# and two SECURITY sentences say that one local listener exists and nothing connects out. The base
+# is main as merged with PR #53.
+# Second answer the same day, "Yes, add the row": telemetry/store.py, after the serve command was
+# shown to lose records it had answered with 200.
+T11: Final = Tranche(
+    name="T11",
+    base="6267382e39e5483122ce9d9e18f746012de8878c",
+    src=MappingProxyType(
+        {
+            "src/yakiire/telemetry/store.py": (
+                "OD23: owner-approved 26 December 2026, tranche T11, wave 11: "
+                "store.py opens no descriptor on a database file that is already 0600, because "
+                "closing one drops SQLite's locks and serve lost acknowledged records"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/test_docs_offline.py": (
+                "OD21: owner-approved 26 December 2026, tranche T11, wave 11: "
+                "telemetry/receiver.py alone may import http.server, socket and socketserver, "
+                "and the two SECURITY sentences say so"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))
