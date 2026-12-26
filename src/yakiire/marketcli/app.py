@@ -1,0 +1,16 @@
+"""The `market` command group. Each `cmd_*` module adds its own commands through `register`."""
+
+from typing import Final
+
+import typer
+
+from yakiire.marketcli import cmd_scaffold
+
+__all__ = ["MARKET_HELP", "market_app"]
+
+MARKET_HELP: Final = (
+    "Manage a skills marketplace repository: scaffold, check, graduate and release plugins."
+)
+
+market_app = typer.Typer(help=MARKET_HELP, no_args_is_help=True)
+cmd_scaffold.register(market_app)
