@@ -43,7 +43,8 @@ REVIEWS_ARGV: Final = (
     "--",
     "repos/acme/market/pulls/7/reviews?per_page=100",
 )
-CODEOWNERS_ARGV: Final = ("api", "--", "repos/acme/market/codeowners/errors")
+HEAD_SHA: Final = "a" * 40
+CODEOWNERS_ARGV: Final = ("api", "--", f"repos/acme/market/codeowners/errors?ref={HEAD_SHA}")
 TOKEN: Final = "".join(("gh", "p_", "Canary", "X" * 30))
 BASE_ENV: Final = {"HOME": "/nonexistent-home", "LANG": "C"}
 MAX_WAIT: Final = 60.0
@@ -98,7 +99,7 @@ def test_the_review_call_has_exactly_this_argument_list() -> None:
 
 def test_the_codeowners_call_has_exactly_this_argument_list() -> None:
     runner = fakegh.FakeGhRunner([fakegh.ok_reply(json.dumps({"errors": []}))])
-    assert _make(runner).codeowners_errors(REPO) == ()
+    assert _make(runner).codeowners_errors(REPO, HEAD_SHA) == ()
     assert [call.args for call in runner.calls] == [CODEOWNERS_ARGV]
 
 
@@ -222,7 +223,7 @@ def test_codeowners_errors_become_one_short_line_each() -> None:
     }
     body = json.dumps({"errors": [entry, {**entry, "line": 9, "message": "Invalid pattern"}]})
     runner = fakegh.FakeGhRunner([fakegh.ok_reply(body)])
-    assert _make(runner).codeowners_errors(REPO) == (
+    assert _make(runner).codeowners_errors(REPO, HEAD_SHA) == (
         ".github/CODEOWNERS:3: Unknown owner on line 3",
         ".github/CODEOWNERS:9: Invalid pattern",
     )
@@ -247,7 +248,7 @@ CODEOWNERS_MALFORMED: Final[dict[str, str]] = {
 def test_a_malformed_codeowners_answer_is_an_unexpected_shape(stdout: str) -> None:
     runner = fakegh.FakeGhRunner([fakegh.ok_reply(stdout)])
     with pytest.raises(GitHubApiError, match="unexpected response shape"):
-        _make(runner).codeowners_errors(REPO)
+        _make(runner).codeowners_errors(REPO, HEAD_SHA)
 
 
 def test_two_runs_of_one_script_give_the_same_answer_and_the_same_calls() -> None:
@@ -380,7 +381,7 @@ def test_another_failure_says_the_exit_status_and_keeps_the_first_line_as_detail
 def test_a_failure_with_no_error_text_falls_back_to_the_output_text() -> None:
     runner = fakegh.FakeGhRunner([fakegh.failed_reply(1, "   ", "gh: from stdout")])
     with pytest.raises(GhCallFailed) as caught:
-        _make(runner).codeowners_errors(REPO)
+        _make(runner).codeowners_errors(REPO, HEAD_SHA)
     assert caught.value.detail == "gh: from stdout"
 
 
@@ -409,7 +410,7 @@ def test_the_token_reaches_the_runner_only_in_the_environment_mapping() -> None:
     runner = fakegh.FakeGhRunner([EMPTY_PAGE, fakegh.ok_reply(json.dumps({"errors": []}))])
     github = _make(runner)
     github.list_reviews(REPO, PULL)
-    github.codeowners_errors(REPO)
+    github.codeowners_errors(REPO, HEAD_SHA)
     assert len(runner.calls) == 2
     for call in runner.calls:
         assert call.env["GH_TOKEN"] == TOKEN
@@ -474,7 +475,7 @@ def test_a_repository_that_is_not_a_slug_is_refused_before_any_call(repo: str) -
     with pytest.raises(GitHubApiError, match="owner/name"):
         _make(runner).list_reviews(repo, PULL)
     with pytest.raises(GitHubApiError, match="owner/name"):
-        _make(runner).codeowners_errors(repo)
+        _make(runner).codeowners_errors(repo, HEAD_SHA)
     assert runner.calls == []
 
 
@@ -525,7 +526,7 @@ def test_the_fake_port_returns_what_it_was_given_and_records_the_calls() -> None
     review = Review("alice", "approved", "a" * 40, datetime(2026, 1, 2, tzinfo=UTC))
     github = fakegh.FakeGitHub(reviews=[review], codeowners=["CODEOWNERS:1: x"])
     assert github.list_reviews(REPO, PULL) == (review,)
-    assert github.codeowners_errors(REPO) == ("CODEOWNERS:1: x",)
+    assert github.codeowners_errors(REPO, HEAD_SHA) == ("CODEOWNERS:1: x",)
     assert (github.review_calls, github.codeowners_calls) == ([(REPO, PULL)], [REPO])
 
 
@@ -535,7 +536,7 @@ def test_the_fake_port_raises_the_exception_it_was_given() -> None:
     with pytest.raises(GitHubRateLimited) as first:
         github.list_reviews(REPO, PULL)
     with pytest.raises(GitHubRateLimited) as second:
-        github.codeowners_errors(REPO)
+        github.codeowners_errors(REPO, HEAD_SHA)
     assert first.value is limited
     assert second.value is limited
 

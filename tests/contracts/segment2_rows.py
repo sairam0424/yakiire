@@ -393,7 +393,72 @@ T8: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8)
+# Tranche T9 (25 December 2026): the HIGH and MEDIUM findings of the stream-close security read of
+# the marketplace code (the report is REVIEW-S02.md of the planning folder). A plugin could carry
+# hooks or scripts past the check that forbids code, a submodule was published unread, a retired
+# name could be reused and the CODEOWNERS check asked about the wrong commit. The fixes edit seven
+# existing source files and four existing test files. The owner saw this exact list, including the
+# test double in tests/market/support/, and answered "Yes, all 11 rows (Recommended)" in the
+# session on 25 December 2026. The base is main as merged with PR #51.
+T9: Final = Tranche(
+    name="T9",
+    base="2545e27666efbb6bfd2de0af50d1b007aaeda1e1",
+    src=MappingProxyType(
+        {
+            "src/yakiire/market/checks/codeowners_api.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding D1: MK-017 passes "
+                "the pull request head commit"
+            ),
+            "src/yakiire/market/checks/layout.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding A1: MK-002 reports "
+                "every submodule entry under plugins/ at the judged head"
+            ),
+            "src/yakiire/market/checks/retire.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding B2: MK-023 refuses a "
+                "removed or changed retired entry and warns when the base list does not parse"
+            ),
+            "src/yakiire/market/discover.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, findings C1 to C4: hooks are "
+                "read from the loaded frontmatter and in commands, unreadable frontmatter is "
+                "named, and custom paths and case variants of component folders are reported"
+            ),
+            "src/yakiire/market/gh_port.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding D1: the CODEOWNERS "
+                "errors call takes a required ref"
+            ),
+            "src/yakiire/market/github.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding D1: the CODEOWNERS "
+                "errors call carries the checked head commit"
+            ),
+            "src/yakiire/market/release.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding A1: release planning "
+                "refuses a source commit with a submodule under plugins/"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/market/support/fakegh.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding D1: the fake GitHub "
+                "port takes and records the ref (a test double the owner named)"
+            ),
+            "tests/market/test_ci_model_contract.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding D1: the structural "
+                "fake of the GitHub port takes the ref"
+            ),
+            "tests/market/test_github_port.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding D1: the pinned "
+                "CODEOWNERS argv and the calls carry the ref"
+            ),
+            "tests/market/test_mk_015_023.py": (
+                "OD19: owner-approved 25 December 2026, tranche T9, finding B2: an unreadable "
+                "base retired list now also gives the MK-023 warning"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))

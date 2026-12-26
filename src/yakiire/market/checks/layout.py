@@ -6,7 +6,10 @@ Four small checks over the records of the selected plugins and the layout scan o
   scan, a plugin whose folder name is not its `plugin.json` name, and a domain plugin whose area
   has no `AREA.yaml`.
 - MK-002 (`SymlinkCheck`): every link and every special file inside a plugin. The folder hash
-  skips both, so one left in place would hide content from the hash.
+  skips both, so one left in place would hide content from the hash. Also every submodule entry
+  (gitlink) under `plugins/` in the tree of the judged head (`ctx.head`), whatever the run
+  selected: its content is never read, hashed or scanned. With no git runner there is no tree to
+  list and nothing is added; a git error ends the run.
 - MK-006 (`SkillsCheck`): a plugin has at least one `skills/<s>/SKILL.md`, and every folder below
   `skills/` has a `SKILL.md` that is a regular file (`skill-unreadable` issues, and the empty case).
 - MK-012 (`HashCapsCheck`): the folder hash was refused, or a configured limit is exceeded; the
@@ -30,6 +33,7 @@ from yakiire.market.checks.issues import (
     unique_findings,
 )
 from yakiire.market.ci_model import CheckContext
+from yakiire.market.gitlinks import plugin_gitlinks
 from yakiire.market.models import DiscoveryIssue, PluginRecord, Tier
 from yakiire.market.report import CheckFinding, Severity, finding
 
@@ -77,8 +81,25 @@ class LayoutCheck:
         return unique_findings(found)
 
 
+def _gitlink_findings(ctx: CheckContext) -> tuple[CheckFinding, ...]:
+    git = ctx.ports.git
+    if git is None:
+        return ()
+    return tuple(
+        finding(
+            "MK-002",
+            Severity.ERROR,
+            "a submodule (gitlink) under plugins/: its content is never read, hashed or scanned",
+            plugin=None,
+            path=path,
+            fix="Remove the submodule and commit the files as regular files.",
+        )
+        for path in plugin_gitlinks(git.ls_tree(ctx.head))
+    )
+
+
 class SymlinkCheck:
-    """MK-002: no symlink and no special file inside a plugin."""
+    """MK-002: no symlink and no special file inside a plugin, no gitlink under plugins/."""
 
     id = "MK-002"
     name = "no-symlinks"
@@ -101,6 +122,7 @@ class SymlinkCheck:
                     )
                 )
         found.extend(scan_findings(ctx, self.id))
+        found.extend(_gitlink_findings(ctx))
         return unique_findings(found)
 
 

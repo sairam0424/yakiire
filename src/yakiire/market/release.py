@@ -1,9 +1,9 @@
 """Plan a release: new versions, their tags, tier moves and retirements (S02 5.9, OD-W2-30).
 
 `plan_release(prev, head, git, ...)` is pure planning. It reads two `MarketIndex` values and asks
-git two questions (`rev_parse` of the source commit, `tag_commit` of each new tag) and writes
-nothing: no tag, no blob, no commit. The release step that acts on a plan comes later and gets the
-same plan again if it is interrupted, so planning twice gives equal plans.
+git three questions (`rev_parse` of the source commit, `ls_tree` of it, `tag_commit` of each new
+tag) and writes nothing: no tag, no blob, no commit. The release step that acts on a plan comes
+later and gets the same plan again if it is interrupted, so planning twice gives equal plans.
 
 What a plan holds:
 
@@ -26,6 +26,10 @@ Two refusals happen at plan time and not at release time (OD-W2-30, a strengthen
 not resolve to itself raises `ReleasePlanError`. `previous_release_commit` must be `None` exactly
 when `prev` is `None`; the first release has no parent release and every later one needs it.
 
+A `source_commit` whose tree holds a submodule entry (gitlink) under `plugins/` also raises
+`ReleasePlanError`: the content of a gitlink is never read, hashed or scanned, and a release tree
+built on the commit would carry the entry (MK-002 refuses it on the pull request and names it).
+
 Messages name a plugin, a version, a tag or a field, never a hash, a file text or a path.
 
 PROPOSALS where the spec is silent: (c) the marketplace bytes, the previous release commit and the
@@ -44,6 +48,7 @@ from typing import Final
 
 from yakiire.market.errors import MarketError, ReleaseConflict, VersionContentConflict
 from yakiire.market.git_port import GitRunner
+from yakiire.market.gitlinks import plugin_gitlinks
 from yakiire.market.index import IndexPlugin, MarketIndex, index_sha256, index_to_bytes
 from yakiire.market.index_read import release_message
 
@@ -189,6 +194,10 @@ def plan_release(
     _check_contents(previous, head)
     if git.rev_parse(head.source_commit) != head.source_commit:
         raise ReleasePlanError("source_commit does not resolve to itself")
+    if plugin_gitlinks(git.ls_tree(head.source_commit)):
+        raise ReleasePlanError(
+            "source_commit holds a submodule (gitlink) under plugins/; remove it and release again"
+        )
     new_plugins = sorted(
         (plugin for plugin in head.plugins if not _is_released(previous, plugin)),
         key=lambda plugin: (plugin.name, plugin.version),

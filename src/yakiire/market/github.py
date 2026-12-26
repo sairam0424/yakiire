@@ -11,8 +11,9 @@ argument rules of `core.proc`; `-H`, `-f`, `--hostname` and `--include` are neve
 
 - `list_reviews`: `api --paginate --slurp -- repos/<repo>/pulls/<n>/reviews?per_page=100`. The
   output is a JSON array of pages; the pages are joined in order, so the reviews stay oldest first.
-- `codeowners_errors`: `api -- repos/<repo>/codeowners/errors`, an object with an `errors` list,
-  each entry turned into one `path:line: message` line.
+- `codeowners_errors`: `api -- repos/<repo>/codeowners/errors?ref=<commit>`, an object with an
+  `errors` list, each entry turned into one `path:line: message` line. The commit is 40 lower-case
+  hex digits; anything else is refused before any call, so no other text reaches the query.
 
 Rate limits: a failed call whose output mentions `HTTP 429`, or `HTTP 403` with "rate limit", is
 a rate limit. The wait comes from a `retry-after: N` line or from `x-ratelimit-reset` minus the
@@ -69,6 +70,7 @@ TOKEN_MASK: Final = "***"
 SHAPE_MESSAGE: Final = "unexpected response shape"
 
 _MK_REPO: Final = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")
+_MK_COMMIT: Final = re.compile(r"[0-9a-f]{40}")
 _MK_HTTP_429: Final = re.compile(r"\bHTTP 429\b")
 _MK_HTTP_403: Final = re.compile(r"\bHTTP 403\b")
 _MK_RETRY_AFTER: Final = re.compile(r"\bretry-after:\s*(\d{1,9})\b", re.IGNORECASE)
@@ -126,6 +128,11 @@ def _shape_error() -> GitHubApiError:
 def _require_repo(repo: str) -> None:
     if not isinstance(repo, str) or _MK_REPO.fullmatch(repo) is None or not is_repo_slug(repo):
         raise GitHubApiError("repository is not an owner/name slug")
+
+
+def _require_commit(ref: str) -> None:
+    if not isinstance(ref, str) or _MK_COMMIT.fullmatch(ref) is None:
+        raise GitHubApiError("commit id must be 40 lower-case hex digits")
 
 
 def _require_number(number: int) -> None:
@@ -275,11 +282,12 @@ class GhCliGitHub:
         endpoint = f"repos/{repo}/pulls/{number}/reviews?per_page=100"
         return _parse_reviews(self._call(("api", "--paginate", "--slurp", "--", endpoint)))
 
-    def codeowners_errors(self, repo: str) -> tuple[str, ...]:
-        """The errors GitHub reports for the CODEOWNERS file of `repo`, one line each."""
+    def codeowners_errors(self, repo: str, ref: str) -> tuple[str, ...]:
+        """The errors in the CODEOWNERS file of `repo` at commit `ref`, one line each."""
         _require_repo(repo)
-        text = self._call(("api", "--", f"repos/{repo}/codeowners/errors"))
-        return _parse_codeowners_errors(text)
+        _require_commit(ref)
+        endpoint = f"repos/{repo}/codeowners/errors?ref={ref}"
+        return _parse_codeowners_errors(self._call(("api", "--", endpoint)))
 
     def _run(self, args: tuple[str, ...]) -> GhReply:
         env = MappingProxyType({**self._env, TOKEN_ENV_KEY: self._token})

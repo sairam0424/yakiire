@@ -6,7 +6,9 @@ lists (`ctx.retired` at head, `ctx.base_retired` at the base):
 - a plugin with change `deleted` needs an entry of the same name in `ctx.retired`;
 - an entry in `ctx.retired` that the base list does not have needs a deleted plugin of that name in
   `ctx.changes`, so a name cannot be retired without the plugin going away in the same change;
-- a `retired.yaml` that does not parse is an error.
+- every entry of the base list is in `ctx.retired` unchanged: it is never removed and never edited,
+  so that a retired name cannot be freed by one change and reused by the next;
+- a `retired.yaml` that does not parse at head is an error.
 
 Names are compared ignoring case, like MK-005. A moved plugin is not deleted: `detect_changes`
 reports a move once, at the new path. The head-only question "a retired name is still present" is
@@ -14,10 +16,11 @@ MK-005 and is not asked here.
 
 With no base the check reports nothing and adds no skipped entry (every plugin is added then).
 
-PROPOSALS where the unit text is silent: when `retired.yaml` does not parse at head the entries
-are unknown, so only the parse error is reported and the two comparisons wait for a file that
-parses; when the base list could not be read, which entries are new is unknown, so the second
-comparison is skipped and the first one still runs.
+When `retired.yaml` does not parse at head the entries are unknown, so only the parse error is
+reported and the comparisons wait for a file that parses. When the list at the base does not parse,
+which entries are new, removed or changed is unknown: the first comparison still runs and one
+warning says what was not checked. It is a warning, not an error, because an error would also stop
+the change that repairs the file.
 
 This module is pure: it reads nothing from disk.
 """
@@ -81,8 +84,47 @@ def _entry_without_deletion(ctx: CheckContext) -> tuple[CheckFinding, ...]:
     )
 
 
+def _tombstone(entry: RetiredEntry, head_names: frozenset[str]) -> CheckFinding:
+    """The error for a base entry that head does not have as it was."""
+    message = (
+        f"{RETIRED_FILE} changes the entry for {entry.name}; an entry is never edited"
+        if entry.name.casefold() in head_names
+        else f"{RETIRED_FILE} no longer has the entry for {entry.name}; "
+        "a retired name is never reused"
+    )
+    return finding(
+        CHECK_ID,
+        Severity.ERROR,
+        message,
+        plugin=entry.name,
+        path=RETIRED_FILE,
+        fix=f"Restore the entry for {entry.name} in {RETIRED_FILE} exactly as it is at the base.",
+    )
+
+
+def _removed_or_changed(ctx: CheckContext) -> tuple[CheckFinding, ...]:
+    if ctx.base_retired is None:
+        return ()
+    if ctx.base_retired.error is not None:
+        return (
+            finding(
+                CHECK_ID,
+                Severity.WARN,
+                f"{RETIRED_FILE} at the base does not parse, "
+                "so removed or changed entries cannot be checked",
+                path=RETIRED_FILE,
+                fix="Check by hand that no earlier entry is removed or changed.",
+            ),
+        )
+    kept = frozenset(ctx.retired.entries)
+    head_names = _folded(ctx.retired.entries)
+    return tuple(
+        _tombstone(entry, head_names) for entry in ctx.base_retired.entries if entry not in kept
+    )
+
+
 class RetireCheck:
-    """MK-023: deletions and `retired.yaml` entries must come together, judged against the base."""
+    """MK-023: a deletion comes with its `retired.yaml` entry, and an entry stays for good."""
 
     id = CHECK_ID
     name = "retired-diff"
@@ -100,4 +142,10 @@ class RetireCheck:
                     fix=f"Make {RETIRED_FILE} a valid yakiire.market.retired/1 file.",
                 ),
             )
-        return unique_findings((*_deleted_without_entry(ctx), *_entry_without_deletion(ctx)))
+        return unique_findings(
+            (
+                *_deleted_without_entry(ctx),
+                *_entry_without_deletion(ctx),
+                *_removed_or_changed(ctx),
+            )
+        )

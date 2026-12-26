@@ -304,7 +304,10 @@ def test_an_unreadable_base_list_skips_only_the_new_entry_comparison() -> None:
     ctx = _retire_context(
         head=_retired_text("ghost"), base="schema: nope\n", changes=(_change("old-thing"),)
     )
-    assert [item.path for item in RetireCheck().run(ctx)] == ["plugins/core/old-thing"]
+    assert [item.path for item in RetireCheck().run(ctx)] == [
+        "plugins/core/old-thing",
+        "retired.yaml",
+    ]
 
 
 def test_with_no_base_nothing_is_reported_and_nothing_is_skipped() -> None:

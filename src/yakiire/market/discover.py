@@ -35,7 +35,15 @@ What is read of a plugin:
   not UTF-8 costs nothing), its own folder hash, whether it has a `scripts/` folder, and its listing
   size.
 - the code components, from the names in the plugin root, the parsed manifest and the heads (at
-  most 64 KiB) of each SKILL.md and each `agents/*.md`.
+  most 256 KiB) of each SKILL.md, each `agents/*.md` and each `commands/**/*.md` (the suffix of a
+  command file in any letter case). Such a file counts for frontmatter hooks when its YAML mapping
+  has a `hooks` key or its block cannot be read (`frontmatter_hooks_state`), which includes a block
+  that does not close within the head. In a tier that forbids code, a file whose block cannot be
+  read is also a `layout-invalid` issue at that file (`surfaces`).
+- the names in the plugin root are compared casefolded for those components, and an entry that is
+  a component folder in another letter case is a `layout-invalid` issue in every tier.
+- a `skills`, `commands`, `agents` or `workflows` key in the parsed manifest is a `layout-invalid`
+  issue at plugin.json in every tier: only the default folders are read (`surfaces`).
 
 A folder inside a plugin that cannot be listed is read as empty here: the folder hasher walks the
 same tree and refuses it as `unlistable`, and that refusal is the one report of it.
@@ -74,13 +82,15 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal
 
 from yakiire.core.folderhash import MAX_FILE_BYTES, HashRefused, TreeManifest, tree_manifest
 from yakiire.core.skillfmt.errors import SkillIOError
+from yakiire.core.skillfmt.frontmatter import load_frontmatter
 from yakiire.core.skillfmt.models import Stage1
 from yakiire.core.skillfmt.parser import SKILL_MD, read_stage1
-from yakiire.market.config_model import LimitsSection, MarketConfig
+from yakiire.core.skillfmt.split import split_frontmatter
+from yakiire.market.config_model import LimitsSection, MarketConfig, tier_settings
 from yakiire.market.errors import LayoutError
 from yakiire.market.layout import MK_KEBAB, PLUGIN_NAME_MAX, PLUGINS_DIR
 from yakiire.market.listing import (
@@ -92,19 +102,30 @@ from yakiire.market.listing import (
 )
 from yakiire.market.models import DiscoveryIssue, PluginRecord, SkillRecord, Tier
 from yakiire.market.ports import Ports, TreeManifestLike
+from yakiire.market.surfaces import (
+    case_variant_issues,
+    custom_path_issues,
+    unreadable_frontmatter_issues,
+)
 
-__all__ = ["CoreFolderHasher", "discover_plugins"]
+__all__ = ["CoreFolderHasher", "discover_plugins", "frontmatter_hooks_state"]
 
+_HooksState = Literal["present", "absent", "unreadable"]
+_FENCE: Final = "---"
+_BYTE_ORDER_MARK: Final = "\ufeff"
 _HASH_PREFIX: Final = "sha256:"
 _NAME_BYTES_MAX: Final = 255
 _CHUNK_BYTES: Final = 64 * 1024
-_HEAD_BYTES: Final = 64 * 1024
+# The largest block the splitter accepts is 65,536 bytes after CRLF became LF: on disk at most twice
+# that, plus a byte order mark and both fences. A shorter head would cut off an accepted block.
+_HEAD_BYTES: Final = 256 * 1024
 _MANIFEST_DIR: Final = ".claude-plugin"
 _MANIFEST_FILE: Final = "plugin.json"
 _SKILLS_DIR: Final = "skills"
 _AGENTS_DIR: Final = "agents"
+_COMMANDS_DIR: Final = "commands"
 _SCRIPTS_DIR: Final = "scripts"
-_AGENT_SUFFIX: Final = ".md"
+_MARKDOWN_SUFFIX: Final = ".md"
 _DOMAIN_DIR: Final = "domain"
 _FLAT_TIERS: Final[tuple[tuple[str, Tier], ...]] = (
     ("always-on", Tier.ALWAYS_ON),
@@ -254,7 +275,7 @@ def _count_lines(path: str) -> tuple[int, str]:
 
 
 def _head_text(path: str) -> str:
-    """The first 64 KiB of the regular file `path` as text; empty when it cannot be read."""
+    """The first 256 KiB of the regular file `path` as text; empty when it cannot be read."""
     try:
         fd = os.open(path, _OPEN_FLAGS)
     except OSError:
@@ -267,6 +288,41 @@ def _head_text(path: str) -> str:
         return ""
     finally:
         os.close(fd)
+
+
+# --- frontmatter hooks --------------------------------------------------------------------------
+
+
+def frontmatter_hooks_state(text: str) -> _HooksState:
+    """Whether the frontmatter mapping of `text` has a `hooks` key.
+
+    The block is split and loaded as the lint does it, so the key counts however YAML spells it
+    (indented with its whole block, in a flow mapping, tagged or escaped). A text whose first line
+    is not `---` (after one byte order mark) has no frontmatter: 'absent'. An opened block that
+    does not close, is too large or does not load as a mapping is 'unreadable', never 'absent'.
+    """
+    first, _, rest = text.removeprefix(_BYTE_ORDER_MARK).partition("\n")
+    if first.rstrip() != _FENCE:
+        # a JavaScript reader counts U+FEFF as white space and Python does not: fail closed
+        hidden = first.replace(_BYTE_ORDER_MARK, "").rstrip() == _FENCE
+        return "unreadable" if hidden else "absent"
+    parts = split_frontmatter(f"{_FENCE}\n{rest}")
+    if parts.status != "ok":
+        return "unreadable"
+    mapping = load_frontmatter(parts.fm_text, parts.fm_first_line).mapping
+    if mapping is None:
+        return "unreadable"
+    return "present" if "hooks" in mapping else "absent"
+
+
+def _hooks_state(path: str) -> _HooksState:
+    """How the frontmatter of the file at `path` stands; anything but 'absent' counts as hooks.
+
+    The line test of `listing` and the loaded mapping are both asked: either one is enough.
+    """
+    text = _head_text(path)
+    state = frontmatter_hooks_state(text)
+    return "present" if state == "absent" and frontmatter_has_hooks(text) else state
 
 
 # --- the manifest -------------------------------------------------------------------------------
@@ -504,11 +560,11 @@ def _prefixed(tree: TreeManifestLike | None) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class _SkillRead:
-    """One skill, the issues it raised and whether its SKILL.md declares frontmatter hooks."""
+    """One skill, the issues it raised and how the frontmatter of its SKILL.md stands."""
 
     record: SkillRecord
     issues: tuple[DiscoveryIssue, ...]
-    has_hooks: bool
+    hooks: _HooksState
 
 
 def _skill_file_state(skill_abs: str) -> tuple[str, bool]:
@@ -554,7 +610,8 @@ def _read_skill(
         issues.append(DiscoveryIssue("name-too-long", rel, "skill"))
     problem, has_scripts = _skill_file_state(skill_abs)
     name, description, when_to_use = dir_name, "", None
-    lines, has_hooks = 0, False
+    lines = 0
+    hooks: _HooksState = "absent"
     if problem:
         issues.append(DiscoveryIssue("skill-unreadable", rel, problem))
     else:
@@ -571,7 +628,7 @@ def _read_skill(
         lines, line_problem = _count_lines(skill_md)
         if line_problem:
             issues.append(DiscoveryIssue("skill-unreadable", rel, line_problem))
-        has_hooks = frontmatter_has_hooks(_head_text(skill_md))
+        hooks = _hooks_state(skill_md)
     tree, hash_issues = _hash_of(Path(skill_abs), rel, ports, limits)
     qualified = qualified_name(plugin_label, name)
     record = SkillRecord(
@@ -585,39 +642,70 @@ def _read_skill(
         content_hash=_prefixed(tree),
         listing_chars=listing_chars(qualified, description, when_to_use),
     )
-    return _SkillRead(record, (*issues, *hash_issues), has_hooks)
+    return _SkillRead(record, (*issues, *hash_issues), hooks)
 
 
 # --- plugins ------------------------------------------------------------------------------------
 
 
-def _agent_hook_files(plugin_abs: str) -> list[str]:
-    """The `agents/*.md` files, as `agents/<name>`, whose frontmatter declares hooks."""
+def _agent_states(plugin_abs: str, plugin_rel: str) -> list[tuple[str, _HooksState]]:
+    """The `agents/*.md` files (suffix in any case) by path from the root, each with its state."""
     folder = os.path.join(plugin_abs, _AGENTS_DIR)
     return [
-        f"{_AGENTS_DIR}/{entry.name}"
+        (f"{plugin_rel}/{_AGENTS_DIR}/{entry.name}", _hooks_state(entry.path))
         for entry in _entries(folder)
-        if entry.name.endswith(_AGENT_SUFFIX)
-        and entry.is_file(follow_symlinks=False)
-        and frontmatter_has_hooks(_head_text(entry.path))
+        if entry.name.casefold().endswith(_MARKDOWN_SUFFIX) and entry.is_file(follow_symlinks=False)
     ]
+
+
+def _command_states(plugin_abs: str, plugin_rel: str) -> list[tuple[str, _HooksState]]:
+    """The same for the `.md` files below `commands/`, at any depth.
+
+    Only real folders are entered and only regular files read: a link is never followed (MK-002
+    reports it). The walk keeps its own stack, so a deep tree cannot exhaust the recursion.
+    """
+    found: list[tuple[str, _HooksState]] = []
+    pending = [(os.path.join(plugin_abs, _COMMANDS_DIR), f"{plugin_rel}/{_COMMANDS_DIR}")]
+    while pending:
+        folder, rel = pending.pop()
+        for entry in _entries(folder):
+            child = f"{rel}/{entry.name}"
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((entry.path, child))
+            elif entry.name.casefold().endswith(_MARKDOWN_SUFFIX) and entry.is_file(
+                follow_symlinks=False
+            ):
+                found.append((child, _hooks_state(entry.path)))
+    return found
+
+
+def _frontmatter_states(
+    plugin_abs: str, plugin_rel: str, skills: tuple[_SkillRead, ...]
+) -> tuple[tuple[str, _HooksState], ...]:
+    """Every skill, agent and command file of a plugin with how its frontmatter stands."""
+    return (
+        *((f"{read.record.path}/{SKILL_MD}", read.hooks) for read in skills),
+        *_agent_states(plugin_abs, plugin_rel),
+        *_command_states(plugin_abs, plugin_rel),
+    )
 
 
 def _code_components(
-    plugin_abs: str,
     root_entries: list[os.DirEntry[str]],
     manifest: _Manifest,
-    skills: tuple[_SkillRead, ...],
+    states: tuple[tuple[str, _HooksState], ...],
 ) -> tuple[str, ...]:
     # A link counts as a folder and as a file: it is never followed to find out which it is.
+    # Names are casefolded: a default macOS disk loads `Hooks/` where `hooks/` is looked for.
     dir_names = [
-        entry.name
+        entry.name.casefold()
         for entry in root_entries
         if entry.is_dir(follow_symlinks=False) or entry.is_symlink()
     ]
-    file_names = [entry.name for entry in root_entries if not entry.is_dir(follow_symlinks=False)]
-    hook_files = [f"{read.record.path}/{SKILL_MD}" for read in skills if read.has_hooks]
-    hook_files.extend(_agent_hook_files(plugin_abs))
+    file_names = [
+        entry.name.casefold() for entry in root_entries if not entry.is_dir(follow_symlinks=False)
+    ]
+    hook_files = [path for path, state in states if state != "absent"]
     return detect_code_components(file_names, dir_names, manifest.data, hook_files)
 
 
@@ -642,6 +730,7 @@ def _read_plugin(
         issues.append(DiscoveryIssue("name-too-long", rel, "plugin"))
     manifest = _load_manifest(plugin_abs, rel, cfg.limits.max_config_bytes)
     issues.extend(manifest.issues)
+    issues.extend(custom_path_issues(rel, manifest.data))
     tree, hash_issues = _hash_of(Path(plugin_abs), rel, ports, cfg.limits)
     issues.extend(hash_issues)
     label = manifest.name or placement.name
@@ -651,7 +740,12 @@ def _read_plugin(
     )
     for read in skills:
         issues.extend(read.issues)
+    states = _frontmatter_states(plugin_abs, rel, skills)
+    if not tier_settings(cfg, placement.tier).allow_code_components:
+        unreadable = (path for path, state in states if state == "unreadable")
+        issues.extend(unreadable_frontmatter_issues(unreadable))
     root_entries = _entries(plugin_abs)
+    issues.extend(case_variant_issues(rel, (entry.name for entry in root_entries)))
     has_scripts_dir = any(
         entry.name == _SCRIPTS_DIR and entry.is_dir(follow_symlinks=False) for entry in root_entries
     )
@@ -670,7 +764,7 @@ def _read_plugin(
         content_hash=_prefixed(tree),
         tag=_tag(manifest.name, manifest.version),
         has_scripts=has_scripts_dir or has_executable or any(r.record.has_scripts for r in skills),
-        code_components=_code_components(plugin_abs, root_entries, manifest, skills),
+        code_components=_code_components(root_entries, manifest, states),
         listing_chars=sum(read.record.listing_chars for read in skills),
         skills=tuple(read.record for read in skills),
         symlinks=() if tree is None else tuple(tree.symlinks),
