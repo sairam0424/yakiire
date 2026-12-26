@@ -73,11 +73,13 @@ class Faulty:
         self.committing = threading.Event()
         self.fault: Fault = no_fault
         self.closed = False
+        self.statements: list[str] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._conn, name)
 
     def execute(self, sql: str, parameters: Any = ()) -> sqlite3.Cursor:
+        self.statements.append(sql)
         values = list(parameters.values() if isinstance(parameters, Mapping) else parameters)
         error = self.fault(sql, values)
         if error is not None:
@@ -345,8 +347,17 @@ def test_a_full_queue_is_retryable_and_writes_nothing(build: Build) -> None:
     assert h.sessions() == {"a", "b", "c", "d"}
 
 
-def test_a_held_write_lock_gives_the_busy_answer_and_leaves_no_rows(build: Build) -> None:
+def test_the_busy_timeout_is_half_the_callers_wait(build: Build) -> None:
+    """Pinned here: the lock test below waits too long to notice a timeout that ignores the wait."""
     h = build(wait_seconds=1.0)
+
+    assert "PRAGMA busy_timeout=500" in h.conn.statements
+
+
+def test_a_held_write_lock_gives_the_busy_answer_and_leaves_no_rows(build: Build) -> None:
+    # The busy timeout stops at 5 s, so a 30 s wait leaves room on a slow machine: SQLite adds up
+    # the sleeps it asked for, not the time that passed.
+    h = build(wait_seconds=30.0)
     with contextlib.closing(sqlite3.connect(h.db, isolation_level=None)) as other:
         other.execute("BEGIN IMMEDIATE")
 
@@ -358,7 +369,7 @@ def test_a_held_write_lock_gives_the_busy_answer_and_leaves_no_rows(build: Build
 
 
 def test_a_job_whose_caller_gave_up_before_the_writer_took_it_is_dropped(build: Build) -> None:
-    h = build(wait_seconds=0.5)
+    h = build(wait_seconds=2.0)  # the last request has to commit within this
     h.conn.gate.clear()
     with ThreadPoolExecutor(1) as pool:
         in_hand = pool.submit(h.send, "a")
@@ -456,7 +467,7 @@ def test_a_report_that_raises_leaves_the_writer_alive(build: Build) -> None:
     def broken_report(what: str) -> None:
         raise RuntimeError("the report failed")
 
-    h = build(report=broken_report, wait_seconds=1.0)
+    h = build(report=broken_report)
     h.conn.commit_errors.append(disk_full())
 
     assert h.send("a", "b") == FAULT
