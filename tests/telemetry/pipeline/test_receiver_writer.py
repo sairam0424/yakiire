@@ -436,6 +436,22 @@ def test_a_restarted_writer_counts_the_duplicates_already_stored(build: Build) -
     assert again.writer.submit(resent("s4"), channel="otlp-logs").status == 503
 
 
+def test_rows_committed_before_a_fault_still_count_toward_the_quota(
+    build: Build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(daily_row_quota=10)
+
+    def refuse(path: Path) -> None:
+        raise PermissionError("the mode cannot be changed")
+
+    monkeypatch.setattr("yakiire.telemetry.store.tighten_modes", refuse)
+
+    statuses = [h.send(f"s{n}").status for n in range(20)]
+
+    assert statuses == [503] * 20
+    assert h.count("tel_batch") == 5
+
+
 def test_a_report_that_raises_leaves_the_writer_alive(build: Build) -> None:
     def broken_report(what: str) -> None:
         raise RuntimeError("the report failed")

@@ -68,7 +68,9 @@ STATUS_TOO_LARGE: Final[int] = 413
 STATUS_UNAVAILABLE: Final[int] = 503
 FAULT_RETRY_SECONDS: Final[int] = 5
 QUEUE_CAP_RECORDS: Final[int] = 10_000
-#: Our own number: a ceiling on what one day of requests may add to the database.
+#: Our own number, a bound and not an exact row count: batch rows and records are charged, the
+#: session and alias rows of a record are not (a few each at most), and one request that had to
+#: be split can pass the ceiling by its extra batch rows.
 DAILY_ROW_QUOTA: Final[int] = 2_000_000
 WAIT_SECONDS: Final[float] = 2.0
 ROLLUP_EVERY_MS: Final[int] = ROLLUP_EVERY_HOURS * 3_600_000
@@ -291,7 +293,11 @@ class ReceiverWriter:
         return self._rows
 
     def _ingest(self, store: TelemetryStore, result: DecodeResult, channel: str) -> IngestSummary:
-        summary = store.ingest(result, channel=channel)
+        try:
+            summary = store.ingest(result, channel=channel)
+        except BaseException:
+            self._day = ""  # a fault can come after the commit: count the day again
+            raise
         self._rows += 1 + summary.accepted + summary.duplicate
         return summary
 
