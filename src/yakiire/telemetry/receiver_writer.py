@@ -2,8 +2,8 @@
 
 One `ReceiverWriter` owns the only write connection. Its thread opens the store itself (a sqlite3
 connection belongs to the thread that made it), reads or creates the pseudonym key, then takes one
-request at a time: one request is one `TelemetryStore.ingest` transaction, and the caller is
-answered only after the commit.
+request at a time. A request is one `TelemetryStore.ingest` transaction, unless its records have
+to be split (below): then it commits in parts. The caller is answered only after the last commit.
 
 What a request is answered with (`WriteOutcome`):
 
@@ -19,13 +19,16 @@ still commit; the records are duplicates when the sender retries.
 
 Only an error of the record data (`_RECORD_ERRORS`) splits a request: its records are stored in
 halves until each failing one is alone, which is counted as rejected (`store_refused`). The other
-counts of the request go into one last batch row, so the batch rows add up to the request.
+counts of the request go into one last batch row, so the batch rows add up to the request. A server
+fault on the way answers 503 and leaves the parts already committed; they are duplicates when the
+sender retries.
 
 The same thread runs the rollup every `rollup_every_ms` (None: never), as `telemetry rollup` does.
 
-PROPOSALS (spec silent): the quota counts the batch rows and the new records of a UTC day (read
-from `tel_batch` again after a restart); the writer's busy timeout is at most half the caller's
-wait, so that the busy answer arrives in time.
+PROPOSALS (spec silent): the quota counts, for a UTC day, the batch rows and every record the
+store took, new or already stored, because a duplicate still writes its session and alias rows
+(read from `tel_batch` again after a restart); the writer's busy timeout is at most half the
+caller's wait, so that the busy answer arrives in time.
 
 No network and no process start. What is reported is an error class name, never a message.
 """
@@ -80,7 +83,7 @@ _RECORD_ERRORS: Final[tuple[type[Exception], ...]] = (
     PrivacyViolation,
 )
 _ROWS_OF_DAY_SQL: Final[str] = (
-    "SELECT count(*) + COALESCE(sum(records_accepted), 0) FROM tel_batch"
+    "SELECT count(*) + COALESCE(sum(records_accepted + records_duplicate), 0) FROM tel_batch"
     " WHERE substr(received_at, 1, 10) = ? AND channel IN ('otlp-logs', 'otlp-metrics')"
 )
 
@@ -289,7 +292,7 @@ class ReceiverWriter:
 
     def _ingest(self, store: TelemetryStore, result: DecodeResult, channel: str) -> IngestSummary:
         summary = store.ingest(result, channel=channel)
-        self._rows += 1 + summary.accepted
+        self._rows += 1 + summary.accepted + summary.duplicate
         return summary
 
     def _store(self, store: TelemetryStore, result: DecodeResult, channel: str) -> WriteOutcome:

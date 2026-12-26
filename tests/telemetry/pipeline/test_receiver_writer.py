@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -142,13 +143,13 @@ def build(tmp_path: Path) -> Iterator[Build]:
             return cast(sqlite3.Connection, proxies[-1])
 
         options.setdefault("wait_seconds", 10.0)
+        options.setdefault("report", reports.append)
         writer = ReceiverWriter(
             tmp_path / "yakiire.db",
             tmp_path / "telemetry",
             clock=clock,
             open_connection=open_faulty,
             poll_seconds=0.01,
-            report=reports.append,
             **options,
         )
         harness = Harness(writer, tmp_path, clock, proxies, reports)
@@ -406,6 +407,69 @@ def test_the_daily_row_quota_refuses_survives_a_restart_and_ends_with_the_day(
     assert again.send("c") == FAULT
     h.clock.ms += DAY_MS
     assert again.send("c").status == 200
+
+
+def resent(session: str) -> DecodeResult:
+    """One API request sent again under another session id: a duplicate that adds a session row."""
+    changes = {"event_name": "api_request", "source": "otel", "request_id": "req-1"}
+    return result_of(record(session, **changes))
+
+
+def test_duplicates_count_toward_the_daily_row_quota(build: Build) -> None:
+    h = build(daily_row_quota=10)
+
+    statuses = [h.writer.submit(resent(f"s{n}"), channel="otlp-logs").status for n in range(40)]
+
+    assert statuses == [200] * 5 + [503] * 35
+    assert (h.count("tel_api_request"), h.count("tel_session")) == (1, 5)
+
+
+def test_a_restarted_writer_counts_the_duplicates_already_stored(build: Build) -> None:
+    h = build(daily_row_quota=100)
+    for n in range(3):
+        assert h.writer.submit(resent(f"s{n}"), channel="otlp-logs").status == 200
+    h.writer.stop()
+
+    again = build(daily_row_quota=8, clock=h.clock)
+
+    assert again.writer.submit(resent("s3"), channel="otlp-logs").status == 200
+    assert again.writer.submit(resent("s4"), channel="otlp-logs").status == 503
+
+
+def test_a_report_that_raises_leaves_the_writer_alive(build: Build) -> None:
+    def broken_report(what: str) -> None:
+        raise RuntimeError("the report failed")
+
+    h = build(report=broken_report, wait_seconds=1.0)
+    h.conn.commit_errors.append(disk_full())
+
+    assert h.send("a", "b") == FAULT
+    assert h.send("a", "b") == OK
+
+
+def test_a_job_without_records_takes_one_place_in_the_queue(build: Build) -> None:
+    h = build(queue_cap=1)
+    h.conn.gate.clear()
+    send_metrics = partial(h.writer.submit_metrics, 7, bytes_in=1, content_type=None)
+    with ThreadPoolExecutor(2) as pool:
+        in_hand = pool.submit(h.send, "a")
+        assert h.conn.committing.wait(5)
+        queued = pool.submit(send_metrics)
+        until(lambda: h.writer.pending_records == 1)
+
+        assert send_metrics() == FAULT
+
+        h.conn.gate.set()
+        assert (in_hand.result(5).status, queued.result(5).status) == (200, 200)
+
+
+def test_a_record_error_without_records_is_a_fault_and_writes_nothing(build: Build) -> None:
+    h = build()
+    h.conn.commit_errors.append(ValueError("x"))
+
+    assert h.writer.submit_metrics(7, bytes_in=1, content_type=None) == FAULT
+    assert h.count("tel_batch") == 0
+    assert h.reports == ["write failed: ValueError"]
 
 
 def test_a_metrics_request_is_one_batch_row_that_counts_the_data_points(build: Build) -> None:
