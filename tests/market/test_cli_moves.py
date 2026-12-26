@@ -35,6 +35,7 @@ from typer.testing import CliRunner, Result
 from tests.market import oracles
 from tests.market.support import fixtures, gitrepo, prworld
 from yakiire.core.errors import YakiireError
+from yakiire.core.folderhash import MAX_FILE_BYTES
 from yakiire.market.area import parse_retired
 from yakiire.market.config_hash import config_sha256
 from yakiire.market.config_load import load_config
@@ -551,6 +552,41 @@ def test_a_move_of_an_uncommitted_plugin_folder_writes_no_object(
     result = _run(checkout, *words)
 
     message = f"{MISMATCH}{folder}/{path} {what}{COMMIT_FIRST}"
+    assert (result.exit_code, result.stdout, result.stderr) == (2, "", message)
+    assert _objects(checkout) == objects
+
+
+OVERSIZE: Final = MAX_FILE_BYTES + 1
+UNHASHABLE: Final = "error: the plugin folder cannot be hashed: file_too_large: "
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("big.bin", f"skills/big.bin is {OVERSIZE} bytes"),
+        ("big\t.bin", f"'skills/big\\t.bin is {OVERSIZE} bytes'"),
+    ],
+)
+@pytest.mark.parametrize("command", ["graduate", "demote"])
+def test_a_plugin_folder_that_cannot_be_hashed_is_a_refusal_not_a_failed_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    author: None,
+    command: str,
+    name: str,
+    shown: str,
+) -> None:
+    down = command == "demote"
+    checkout = _checkout(tmp_path, monkeypatch, core=down)
+    folder = checkout.root / (CORE_PLUGIN if down else DOMAIN_PLUGIN)
+    with (folder / "skills" / name).open("wb") as file:
+        file.truncate(OVERSIZE)
+    objects = _objects(checkout)
+
+    words = (*DOWN, "--reason", "r", *DOWN_SIGNALS) if down else ("graduate", *PASSING)
+    result = _run(checkout, *words)
+
+    message = f"{UNHASHABLE}{shown}\n"
     assert (result.exit_code, result.stdout, result.stderr) == (2, "", message)
     assert _objects(checkout) == objects
 

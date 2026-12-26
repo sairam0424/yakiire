@@ -87,13 +87,23 @@ def _blob_id(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
+def _shown(text: str) -> str:
+    """`text` as it is, or escaped when it holds a character that cannot be printed."""
+    return text if text.isprintable() else ascii(text)
+
+
 def _on_disk(folder: Path) -> dict[str, tuple[str, str]]:
     """The mode and blob id of every file and link below `folder`, by relative path."""
-    from yakiire.core.folderhash import MAX_FILE_BYTES, tree_manifest
+    from yakiire.core.folderhash import MAX_FILE_BYTES, HashRefused, tree_manifest
     from yakiire.market.gittree import MoveError
     from yakiire.market.safe_io import UnsafeFile, read_regular_file
 
-    manifest = tree_manifest(folder)
+    try:
+        manifest = tree_manifest(folder)
+    except HashRefused as refusal:
+        # A refusal (exit 2), not the exit 1 of the hasher, which here means a failed gate.
+        why = f"{refusal.reason.value}: {_shown(refusal.detail)}"
+        raise MoveError(f"the plugin folder cannot be hashed: {why}") from None
     try:
         found = {
             entry.rel: (
@@ -132,10 +142,9 @@ def _require_committed(head: _Head, root: Path) -> None:
     found = _on_disk(root / head.record.path)
     for path in sorted(committed.keys() | found.keys()):
         if committed.get(path) != found.get(path):
-            shown = prefix + path
             raise MoveError(
                 "the plugin folder does not match HEAD: "
-                f"{shown if shown.isprintable() else ascii(shown)} "
+                f"{_shown(prefix + path)} "
                 f"{_difference(committed.get(path), found.get(path))}; "
                 "commit the change or remove the file first"
             )
