@@ -86,7 +86,10 @@ def uninstall_argv(plugin: str, marketplace: str, scope: str) -> tuple[str, ...]
 
 @dataclass(frozen=True, slots=True)
 class RegisteredPlugin:
-    """One install of one plugin in `installed_plugins.json` (a plugin may have several)."""
+    """One install of one plugin in `installed_plugins.json` (a plugin may have several).
+
+    `project_path` is the entry's `projectPath`, None when it names no absolute path.
+    """
 
     key: str
     plugin: str
@@ -94,6 +97,7 @@ class RegisteredPlugin:
     scope: str
     install_path: Path
     version: str | None
+    project_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +173,8 @@ def _registered(key: str, names: tuple[str, str], entry: object) -> RegisteredPl
         return None
     if version is not None and not isinstance(version, str):
         return None
-    return RegisteredPlugin(key, names[0], names[1], scope, install_path, version)
+    project = _absolute(entry.get("projectPath"))
+    return RegisteredPlugin(key, names[0], names[1], scope, install_path, version, project)
 
 
 RegistryStatus = Literal["ok", "absent", "unknown_version", "unreadable"]

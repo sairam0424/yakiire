@@ -37,6 +37,12 @@ halted) and the plugin is treated by what the op was:
 - an UPDATE or REPAIR keeps the plugin (an uninstall would take away what the user had before),
   marks the stored row drifted and warns `W_UNSCANNED` that the registered copy is unverified.
 
+An INSTALL never takes over a plugin: with a trusted registry (ok or absent) it fails with
+E_TARGET_NOT_MANAGED `foreign_native_install`, before the publish and any CLI call, when Claude has
+a plugin of that marketplace that no live row names. When it then fails in the CLI or the verify,
+what it added to the registry, a dependency too, is uninstalled (`native_apply`). A dry run does
+not run this check.
+
 THE PUBLISHED FOLDER (lead-1). With `ctx.native_root` set, a native install, update or repair runs
 under the publish lock (`native_apply`): the gated tree is published BEFORE the CLI call (a publish
 that fails fails the op with no CLI call), the verify also gets `result.read_from`, `result.listed`
@@ -92,7 +98,7 @@ from typing import Final, Literal, Protocol
 from yakiire.core.ids import UlidGenerator
 from yakiire.install import native_apply
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
-from yakiire.install.adapters.claude import RegistryRead
+from yakiire.install.adapters.claude import RegisteredPlugin, RegistryRead
 from yakiire.install.apply_report import (
     LOCK_BUSY,
     REASON_RECORD_FAILED,
@@ -430,10 +436,10 @@ def _run_op(
     if op.op in PASSIVE_OPS:
         return _passive(op, ctx)
     adapter = adapters[op.agent]
-    native_root = ctx.native_root if op.mode == "native" else None
-    if native_root is not None and op.op in VERIFIED_OPS:
-        return _published_native(op, adapter, ctx, native_root)
+    if op.mode == "native" and op.op in VERIFIED_OPS:
+        return _published_native(op, adapter, ctx)
     step = _changed(op, adapter, ctx, folders)
+    native_root = ctx.native_root if op.mode == "native" else None
     if native_root is None or op.op != "remove" or step.outcome.status != "applied":
         return step
     note = native_apply.unpublish_unused(native_root, op, ctx.store.installs)
@@ -489,21 +495,45 @@ def _withdraw(op: PlannedOp, hook: Callable[[PlannedOp], None]) -> None:
         ) from error
 
 
-def _published_native(
-    op: PlannedOp, adapter: AgentAdapter, ctx: ApplyContext, native_root: Path
-) -> _Step:
-    """A native change under the publish lock: publish, CLI, verify, record, keep or restore."""
+def _published_native(op: PlannedOp, adapter: AgentAdapter, ctx: ApplyContext) -> _Step:
+    """A native install, update or repair: check, publish, CLI, verify, record, keep or restore.
+
+    With `ctx.native_root` all of it runs under the publish lock, else nothing is published. Only
+    an install is checked against the registry and cleared of what it added when it fails.
+    """
+
+    def check() -> RegistryRead | None:
+        if op.op != "install":
+            return None
+        return native_apply.vetted_registry(op, _registry(ctx), ctx.store.installs())
+
+    def change(published: Path | None, before: RegistryRead | None) -> _Step:
+        step = _changed(op, adapter, ctx, frozenset(), published)
+        if before is None or step.outcome.error is None:  # applied, or placed but not recorded
+            return step
+        added = native_apply.added_by(op, before, _registry(ctx))
+        return _without_added(step, op, adapter, added)
+
     try:
+        if ctx.native_root is None:
+            return change(None, check())
         return native_apply.change_published(
-            native_root,
+            ctx.native_root,
             op,
             ctx.tokens[key_of(op)],
-            lambda published: _changed(op, adapter, ctx, frozenset(), published),
+            check,
+            change,
             lambda step: step.outcome.status == "applied",
             _noted,
         )
     except InstallError as error:
         return _Step(OpOutcome(op, "failed", error=error))
+
+
+def _registry(ctx: ApplyContext) -> RegistryRead:
+    if ctx.registry_for is None:  # unreachable: the preflight refused a native op without it
+        raise ValueError("a native install, update or repair needs ctx.registry_for to verify it")
+    return ctx.registry_for(ctx.roots)
 
 
 def _noted(step: _Step, note: str) -> _Step:
@@ -638,9 +668,7 @@ def _verified_native(
     With a `published` folder the plugin list is heard too (`read_from`, `listed`). Without one
     (no `ctx.native_root`) only the folder the registry names is checked.
     """
-    if ctx.registry_for is None:  # unreachable: the preflight refused a native op without it
-        raise ValueError("a native install, update or repair needs ctx.registry_for to verify it")
-    registry = ctx.registry_for(ctx.roots)
+    registry = _registry(ctx)
     try:
         verdict = verify_native(
             op,
@@ -687,6 +715,33 @@ def _rolled_back(
     return _Step(
         OpOutcome(op, "failed", result=result, error=error), warnings=(*warnings, *remains)
     )
+
+
+def _without_added(
+    step: _Step, op: PlannedOp, adapter: AgentAdapter, added: tuple[RegisteredPlugin, ...]
+) -> _Step:
+    """`step` once the plugins its failed install added are uninstalled (S03 gate-2)."""
+    for entry in added:
+        removal = replace(
+            op,
+            op="remove",
+            name=entry.plugin,
+            plugin=entry.plugin,
+            source_sha256=None,
+            installed_sha256=None,
+        )
+        note = _uninstall(removal, adapter)
+        step = _noted(step, f"{note}:{entry.plugin}")
+        if note != NOTE_ROLLED_BACK:
+            left = PlanWarning(
+                UNSCANNED_WARNING,
+                op.agent,
+                scrub_text(entry.key),
+                f"the failed install added it: run `claude plugin uninstall "
+                f"{scrub_text(entry.key)} -s {entry.scope}`",
+            )
+            step = replace(step, warnings=(*step.warnings, left))
+    return step
 
 
 def _uninstall(removal: PlannedOp, adapter: AgentAdapter) -> str:
