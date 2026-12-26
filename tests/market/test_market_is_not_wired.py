@@ -1,13 +1,14 @@
-"""Nothing in `src/yakiire` outside the market package imports it (contracts C1 and C2).
+"""Only `src/yakiire/marketcli` imports the market package from outside it (contracts C1 and C2).
 
-The commands of this wave stay unregistered: wiring them into the root CLI is a later wave. The
-check reads every file of `src/yakiire` outside `src/yakiire/market`, subfolders included, and
-looks for `yakiire.market` or anything below it among the imports: a plain import, a
+The wiring wave registered the commands, and `src/yakiire/marketcli` is the one package outside
+`src/yakiire/market` that may import it; every other file stays refused. The check reads every
+file of `src/yakiire` outside `src/yakiire/market`, subfolders included, and looks for
+`yakiire.market` or anything below it among the imports: a plain import, a
 `from yakiire import market`, a relative `from . import market`, a function-local or
 `TYPE_CHECKING` import, and `importlib.import_module("yakiire.market")` with a literal.
 
 Mutation check: scanning only the files of the top folder turns the planted subfolder control
-red.
+red, and admitting by a shorter prefix than `marketcli/` turns the planted wiring control red.
 """
 
 from pathlib import Path
@@ -23,6 +24,8 @@ no_network = fixtures.no_network
 pytestmark = pytest.mark.usefixtures("no_network")
 
 MARKET: Final = "yakiire.market"
+# The package that registers the market commands, relative to src/yakiire.
+WIRING: Final = "marketcli/"
 MINIMUM_FILES: Final = 40
 
 
@@ -46,6 +49,12 @@ def importers(folder: Path, root: Path, skip: Path) -> dict[str, list[str]]:
     return {name: names for name, names in found.items() if names}
 
 
+def refused(folder: Path, root: Path, skip: Path) -> dict[str, list[str]]:
+    """The importers, less the files of the package that registers the commands."""
+    found = importers(folder, root, skip)
+    return {name: names for name, names in found.items() if not name.startswith(WIRING)}
+
+
 def test_the_scan_covers_the_package_outside_market() -> None:
     files = scanned_files(SRC / "yakiire", scan.MARKET_DIR)
     assert len(files) >= MINIMUM_FILES
@@ -54,7 +63,7 @@ def test_the_scan_covers_the_package_outside_market() -> None:
 
 
 def test_no_file_outside_market_imports_market() -> None:
-    assert importers(SRC / "yakiire", SRC, scan.MARKET_DIR) == {}
+    assert refused(SRC / "yakiire", SRC, scan.MARKET_DIR) == {}
 
 
 PLANTED_OFFENDERS: Final = {
@@ -95,6 +104,22 @@ def test_every_planted_way_to_import_market_is_found_and_the_look_alikes_are_not
     folder = tmp_path / "yakiire"
     found = importers(folder, tmp_path, folder / "market")
     assert sorted(found) == sorted(PLANTED_OFFENDERS)
+
+
+def test_only_the_wiring_package_is_admitted(tmp_path: Path) -> None:
+    admitted = ("marketcli/app.py", "marketcli/deep/x.py")
+    look_alikes = (
+        "cli.py",
+        "core/marketcli/x.py",
+        "marketcli.py",
+        "marketcli_x/x.py",
+        "marketx/x.py",
+    )
+    _plant(
+        tmp_path, dict.fromkeys((*admitted, *look_alikes), "from yakiire.market import models\n")
+    )
+    folder = tmp_path / "yakiire"
+    assert sorted(refused(folder, tmp_path, folder / "market")) == sorted(look_alikes)
 
 
 def test_a_subfolder_is_scanned_not_only_the_top_folder(tmp_path: Path) -> None:

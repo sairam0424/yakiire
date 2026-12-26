@@ -31,7 +31,9 @@ app = typer.Typer(
     help=(
         "Find out which Claude Code skills you actually use, and which you never do. "
         "Reads your own session files; nothing leaves the machine unless you pass --skillspector "
-        "to scan skill or scan plugin, which may send hashes to OSV."
+        "to scan skill or scan plugin, which may send hashes to OSV. The market command is the "
+        "exception: it writes to a marketplace repository, and its release and sync steps can "
+        "run git against a remote you name."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -176,24 +178,6 @@ app.add_typer(lint_app, name="lint")
 register_scan_commands(scan_app)
 app.command("doctor")(doctor)
 
-# --- wave 2 lane markers (plan rule R-1) -------------------------------------------------------
-# Four lanes each add one registration block here. Every lane has its own section, so that no two
-# merges edit the same lines. A lane edits ONLY its own section, ONLY in its docs-queue step, in
-# the one commit that also carries its README row. Imports in a section stay lazy (IC-13):
-# `import yakiire.cli` must load no heavy module (tests/test_cli_registration.py pins it). Where
-# two merges touch the same section, the integration lane resolves by union.
-#
-# [wave 2 market (S02)] begin
-# [wave 2 market (S02)] end
-#
-# [wave 2 install (S03)] begin
-# [wave 2 install (S03)] end
-#
-# [wave 2 telemetry and dash (S05)] begin
-# [wave 2 telemetry and dash (S05)] end
-#
-# [wave 2 lock and scan baseline (S12)] begin
-
 
 class _DeferredGroup(TyperGroup):
     """A mounted group that imports its commands only when it is run or looked into.
@@ -275,6 +259,44 @@ class _DeferredGroup(TyperGroup):
         self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
     ) -> Any:
         return self._real.make_context(info_name, args, parent=parent, **extra)
+
+
+# --- wave 2 lane markers (plan rule R-1) -------------------------------------------------------
+# Four lanes each add one registration block here. Every lane has its own section, so that no two
+# merges edit the same lines. A lane edits ONLY its own section, ONLY in its docs-queue step, in
+# the one commit that also carries its README row. Imports in a section stay lazy (IC-13):
+# `import yakiire.cli` must load no heavy module (tests/test_cli_registration.py pins it). Where
+# two merges touch the same section, the integration lane resolves by union.
+#
+# [wave 2 market (S02)] begin
+
+
+class _DeferredMarket(_DeferredGroup):
+    """The `market` group, built from `yakiire.marketcli.app` when it is first needed."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.marketcli.app import market_app
+
+        return market_app
+
+
+# The one line the group shows in the root `--help`. A copy of `marketcli.app.MARKET_HELP`, because
+# reading that one would import the package; a test keeps the copy equal to the original.
+_MARKET_SUMMARY: Final = (
+    "Manage a skills marketplace repository: scaffold, check, graduate and release plugins."
+)
+
+app.add_typer(typer.Typer(cls=_DeferredMarket, short_help=_MARKET_SUMMARY), name="market")
+
+# [wave 2 market (S02)] end
+#
+# [wave 2 install (S03)] begin
+# [wave 2 install (S03)] end
+#
+# [wave 2 telemetry and dash (S05)] begin
+# [wave 2 telemetry and dash (S05)] end
+#
+# [wave 2 lock and scan baseline (S12)] begin
 
 
 class _DeferredLock(_DeferredGroup):
