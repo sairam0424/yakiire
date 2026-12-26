@@ -309,9 +309,22 @@ def test_the_slots_that_drain_refused_connections_come_back() -> None:
     assert b"\r\nRetry-After: " in refused
 
 
-def test_the_listen_queue_is_longer_than_the_default_limit() -> None:
+def test_the_listen_queue_is_longer_than_the_default_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backlogs: list[int] = []
+    listen = socket.socket.listen
+
+    def recording(sock: socket.socket, backlog: int) -> None:
+        backlogs.append(backlog)
+        listen(sock, backlog)
+
+    monkeypatch.setattr(socket.socket, "listen", recording)  # the number the system is given
     with serving(Recorder()) as server:
         assert server.request_queue_size > MAX_IN_FLIGHT
+        [given] = backlogs
+
+    assert given > MAX_IN_FLIGHT
 
 
 def test_a_path_with_extra_leading_slashes_is_not_a_route(tmp_path: Path) -> None:

@@ -14,6 +14,8 @@ The bounds:
 - a cap on the lines and on the bytes of a head;
 - a head with a malformed line, or with a bare CR that ends it early, is 400 before the router
   runs, because both hide the headers after them;
+- a head whose Content-Type is message/* is 400 as well: the library's parser reads what follows
+  as a message of its own, which looks the same as a head that ends early;
 - a request line of two words (HTTP/0.9) is 400.
 
 The router gets the target exactly as the request line had it. The server's report may fail, as it
