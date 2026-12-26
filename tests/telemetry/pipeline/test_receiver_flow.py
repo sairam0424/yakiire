@@ -5,7 +5,8 @@
 posted body is T2 with its events moved to two days ago, so they fall in the window the dashboard
 shows. It carries a prompt sentinel and two raw user ids that exist nowhere else, so one of them in
 a file, a log or a served page is a leak. The scans come with proof that they look in the right
-place: the skill name of the same body is found in the database, the log and the pages.
+place: the skill name of the same body is found in the database and the pages, and the log is
+shown to be the server's by its `POST logs 200` line.
 """
 
 from __future__ import annotations
