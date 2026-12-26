@@ -458,7 +458,27 @@ T9: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9)
+# Tranche T10 (26 December 2026): wave 13 of segment 2 registers the marketplace commands. An
+# existing test refuses any import of yakiire.market from a file outside the package, so no
+# command module could exist. The owner answered "Yes, add that row (Recommended)" in the session
+# on 26 December 2026: one test file, and the only change is that src/yakiire/marketcli/ is
+# admitted; every other file stays refused. The base is main as merged with PR #52.
+T10: Final = Tranche(
+    name="T10",
+    base="130740dbc616ad92cf035c3c6e53bdaf66a607d3",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/market/test_market_is_not_wired.py": (
+                "OD20: owner-approved 26 December 2026, tranche T10, wave 13: the check that "
+                "no file outside the marketplace package imports it admits "
+                "src/yakiire/marketcli/ only, so the market commands can be registered"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))
