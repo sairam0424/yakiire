@@ -17,6 +17,9 @@ settings, `check_direct`, `require_gateway_url`, `resolve_token`, then `factory(
 for `call` only then `state_dir_of(roots())` and the call. Every refusal comes before the factory
 exists, so a refused command never builds a client and `roots()` is never called for it.
 
+The settings come from a company file, so every command, `register` too, loads them through
+`_company_settings`, which applies `vet_company_gateway` before anything above uses them.
+
 Output: `call` prints ONE line of compact ASCII JSON (the summary, keys in spec order), so a
 control or bidirectional character in a result is escaped; the result itself is in the file. An
 `isError` result still writes its file and exits 1. `list` and `search` print one line per item
@@ -30,7 +33,8 @@ stream.
 `register --agent A [--scope user|project] [--dry-run]` has no `--force` (CLI.md lists none; the
 library keyword stays for tests). It builds the scope from the injected roots (a project scope
 without a project root is `E_PATH_ESCAPE`), the server entry from the settings (the token is
-only ever a variable NAME, and `env()` is never read), then hands both to `register_agent`.
+only ever a variable NAME, and `env()` is read only when a token file is configured), then hands
+both to `register_agent`.
 stdout is the snippet followed by one `note: <text>` line per note; a Cursor merge puts a first
 line `merged|unchanged|would merge: <path>`. A refused Cursor merge prints the snippet on stdout,
 one `refused: <reason>` line on stderr and exits 1 (PROPOSAL); the file stays as it was.
@@ -67,7 +71,7 @@ from yakiire.install.mcp.gateway import (
 )
 from yakiire.install.mcp.register import RegisterOutcome, register_agent, server_record
 from yakiire.install.mcp.summary import DEFAULT_PREVIEW_CHARS
-from yakiire.install.mcp.token import resolve_token
+from yakiire.install.mcp.token import resolve_token, vet_company_gateway
 from yakiire.install.mcp.tools import DEFAULT_SEARCH_LIMIT, mcp_list, mcp_search, server_names
 from yakiire.install.roots import Roots, Scope, default_roots
 from yakiire.install.runner import CommandRunner, Runner
@@ -169,9 +173,17 @@ def _tool_line(tool: ToolInfo, *, qualified: bool) -> str:
     return f"{head}{_TAB}{printable(tool.description)}" if tool.description else head
 
 
+def _company_settings(deps: McpCliDeps) -> McpSettings:
+    """The loaded settings, refused unless the company file's choices are allowed. The
+    environment is read only for a token file, whose folder is under the yakiire home."""
+    settings = deps.load_settings()
+    vet_company_gateway(settings, _empty_env() if settings.token_file is None else deps.env())
+    return settings
+
+
 def _open_client(deps: McpCliDeps) -> GatewayClient:
     """Settings, URL, token, then the client: the refusals of a network command that has no file."""
-    settings = deps.load_settings()
+    settings = _company_settings(deps)
     url = require_gateway_url(settings)
     resolved = resolve_token(settings, deps.env())
     return deps.factory(url, resolved.token)
@@ -193,7 +205,7 @@ class _CallRequest:
 
 def _run_call(deps: McpCliDeps, request: _CallRequest) -> None:
     args = parse_args(request.args_json, request.args_file, request.pairs)
-    settings = deps.load_settings()
+    settings = _company_settings(deps)
     summary: McpCallSummary = deps.run(
         run_mcp_call(
             settings,
@@ -300,7 +312,7 @@ def _report_lines(outcome: RegisterOutcome, *, dry_run: bool) -> list[str]:
 def _run_register(deps: McpCliDeps, agent_value: str, scope_value: str, dry_run: bool) -> None:
     agent = _parse_agent(agent_value)
     scope = _parse_scope(scope_value)
-    server = server_record(deps.load_settings())
+    server = server_record(_company_settings(deps))
     roots = deps.roots()
     outcome = register_agent(
         agent, deps.runner(), server, _scope_ref(roots, scope), roots, dry_run=dry_run
