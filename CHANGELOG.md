@@ -81,3 +81,7 @@ Found by a review of the scanner and listed in SECURITY.md (sections "What the s
 - an invisible character that the scan does not list and a look-alike letter that the table of the scan does not hold hide a phrase from the injection rules; the listed look-alikes (lowercase letters of the Cyrillic, Greek and Armenian alphabets and capital letters of the Cyrillic and Greek ones) do not, but a word of another language written in capitals can fold into an English word (the Russian word for he becomes oh), and the injection rules read phrases of several words;
 - a download whose pipe is followed by a blank line, a comment line or a comment on the same line scans `SAFE`, although a shell runs it, and so does a reverse shell whose commands stand on separate lines (a named pipe and its shell, an exec on a socket device and its shell);
 - a download or a decoded payload that is piped to an interpreter which only reads it as data is read as a run (critical), as is a download piped to `python3 -c`, `node -e` or a script.
+
+### Security
+
+- The marketplace checks refuse submodules under plugins/, custom skills, commands, agents and workflows paths in plugin.json, case variants of component folders and the removal or change of a retired entry; they read the frontmatter of skills, agents and commands as YAML to find hooks, count frontmatter that cannot be read as declaring hooks, and ask GitHub about the CODEOWNERS file of the pull request head.
