@@ -5,13 +5,18 @@ touched: the command prints the commit, the branch name of the library and the `
 for the user to run. Opening a pull request is not in this build.
 
 The commit is built on HEAD, and the configuration of HEAD judges it. The plugin record is read
-from the checkout, so changes to the plugin must be committed first.
+from the checkout, and the evidence of `graduate` and `demote` holds the hash of the folder on
+disk. So both refuse a plugin folder that is not the one of HEAD, before any object is written:
+an edited, missing or extra file (an ignored one too), link or execute bit.
 
-What needs no git is refused first: the usage, `--open-pr`, `--to always-on`, the missing signals
-file and the missing identity, in that order. Exit codes: 0 the commit is written, 1 a graduation
-gate failed, 2 a usage error or a refusal (`--auto` with no fired trigger is one).
+What needs no git is refused first: the usage with the text of `--reason` and `--replaced-by`,
+`--open-pr`, `--to always-on`, the missing signals file and the missing identity, in that order.
+Exit codes: 0 the commit is written, 1 a graduation gate failed, 2 a usage error or a refusal
+(`--auto` with no fired trigger is one).
 """
 
+import hashlib
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +36,9 @@ GRADUATE_TARGETS: Final = ("core", "always-on")
 DEMOTE_TARGETS: Final = ("domain", "core")
 HEAD: Final = "HEAD"
 AREA_ONLY: Final = "--area is only for a move into the domain tier"
+REGULAR_MODE: Final = "100644"
+EXECUTABLE_MODE: Final = "100755"
+LINK_MODE: Final = "120000"
 
 PluginName = Annotated[str, typer.Argument(metavar="PLUGIN", help="The name of one plugin.")]
 TargetTier = Annotated[str | None, typer.Option("--to", metavar="TIER", help="The target tier.")]
@@ -72,6 +80,81 @@ def _at_head(root: Path, plugin: str) -> _Head:
     # In a linked worktree `.git` is a file, which cannot be the working folder of a program.
     editor = GitTreeEditor(GitExec(git_dir, cwd=None if git_dir.is_dir() else top))
     return _Head(git, editor, commit, cfg, record, built.clock().replace(microsecond=0))
+
+
+def _blob_id(data: bytes) -> str:
+    """The id git gives a blob of `data`, computed here so that no object is written."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def _on_disk(folder: Path) -> dict[str, tuple[str, str]]:
+    """The mode and blob id of every file and link below `folder`, by relative path."""
+    from yakiire.core.folderhash import MAX_FILE_BYTES, tree_manifest
+    from yakiire.market.gittree import MoveError
+    from yakiire.market.safe_io import UnsafeFile, read_regular_file
+
+    manifest = tree_manifest(folder)
+    try:
+        found = {
+            entry.rel: (
+                EXECUTABLE_MODE if entry.executable else REGULAR_MODE,
+                _blob_id(read_regular_file(folder / entry.rel, max_bytes=MAX_FILE_BYTES)),
+            )
+            for entry in manifest.files
+        }
+        for rel in manifest.symlinks:
+            found[rel] = (LINK_MODE, _blob_id(os.fsencode(os.readlink(folder / rel))))
+    except (UnsafeFile, OSError):
+        raise MoveError("the plugin folder changed while it was read") from None
+    return found
+
+
+def _difference(committed: tuple[str, str] | None, found: tuple[str, str] | None) -> str:
+    if committed is None:
+        return "is not in HEAD"
+    return "is missing from the folder" if found is None else "differs from HEAD"
+
+
+def _require_committed(head: _Head, root: Path) -> None:
+    """Refuse a plugin folder that is not the one of HEAD.
+
+    The evidence records the hash of the folder on disk and the commit moves the folder of HEAD,
+    so the two have to hold the same files.
+    """
+    from yakiire.market.gittree import MoveError
+
+    prefix = head.record.path + "/"
+    committed = {
+        entry.path.removeprefix(prefix): (entry.mode, entry.oid)
+        for entry in head.git.ls_tree(head.commit)
+        if entry.kind == "blob" and entry.path.startswith(prefix)
+    }
+    found = _on_disk(root / head.record.path)
+    for path in sorted(committed.keys() | found.keys()):
+        if committed.get(path) != found.get(path):
+            shown = prefix + path
+            raise MoveError(
+                "the plugin folder does not match HEAD: "
+                f"{shown if shown.isprintable() else ascii(shown)} "
+                f"{_difference(committed.get(path), found.get(path))}; "
+                "commit the change or remove the file first"
+            )
+
+
+def _check_reason(reason: str, limit: int) -> None:
+    """The rule the library holds a reason to, asked before anything is read."""
+    if not reason.strip() or len(reason) > limit or not reason.isprintable():
+        common.usage(f"reason must be printable text of 1 to {limit} characters")
+
+
+def _check_replacement(replaced_by: str, plugin: str) -> None:
+    """The rule the library holds `--replaced-by` to, asked before anything is read."""
+    from yakiire.market.layout import MK_KEBAB, PLUGIN_NAME_MAX
+
+    if len(replaced_by) > PLUGIN_NAME_MAX or MK_KEBAB.fullmatch(replaced_by) is None:
+        common.usage("replaced_by must be a kebab-case plugin name")
+    if replaced_by == plugin:
+        common.usage("a plugin cannot be replaced by itself")
 
 
 def _target(to: str | None, targets: tuple[str, ...]) -> str:
@@ -118,6 +201,7 @@ def graduate(
     from yakiire.market.models import TIER_RANK, Tier
 
     head = _at_head(root, plugin)
+    _require_committed(head, root)
     # Asked before the gates: a move that cannot exist is a refusal, not a failed gate.
     if TIER_RANK[head.record.tier] >= TIER_RANK[Tier.CORE]:
         raise MoveError("a graduation moves a plugin up")
@@ -162,6 +246,10 @@ def demote(
         common.usage("--area is needed with --to domain")
     if target != "domain" and area is not None:
         common.usage(AREA_ONLY)
+    if reason is not None:
+        from yakiire.market.evidence_write import REASON_MAX_CHARS
+
+        _check_reason(reason, REASON_MAX_CHARS)
     if signals_file is None:
         raise common.Unavailable("live signals")
     who = identity.identity_from_env()
@@ -171,6 +259,7 @@ def demote(
     from yakiire.market.models import Tier
 
     head = _at_head(root, plugin)
+    _require_committed(head, root)
     moved = demote_plugin(
         git=head.git,
         editor=head.editor,
@@ -204,6 +293,11 @@ def retire(
     """Write the commit that removes a plugin and records it as retired."""
     if reason is None:
         common.usage("--reason is needed")
+    from yakiire.market.area import MAX_REASON_CHARS
+
+    _check_reason(reason, MAX_REASON_CHARS)
+    if replaced_by is not None:
+        _check_replacement(replaced_by, plugin)
     who = identity.identity_from_env()
 
     from yakiire.market.retire import retire_plugin

@@ -10,16 +10,20 @@ and git are the real ones; only the clock of the command ports is replaced. What
 - every refusal leaves the object database as it was, in the order usage, `--open-pr`,
   `--to always-on`, the signals file, the identity;
 - a failed graduation gate exits 1; an automatic demotion with no fired trigger exits 2;
+- graduate and demote refuse a plugin folder that is not the one of HEAD: an edited, extra,
+  missing or newly executable file and an extra link;
+- the identity and the text arguments are refused before anything of the checkout is read;
 - the identity is read from the two git author variables, and from nothing else.
 
 Mutation check: `--open-pr` refused after the commit is built, an identity that falls back to a
-constant, `--reason` accepted together with `--auto`, a parent other than HEAD and a
-configuration read from the working tree each turn a test red.
+constant, `--reason` accepted together with `--auto`, a parent other than HEAD, a
+configuration read from the working tree, a move of an uncommitted plugin folder and an identity
+read after git has started each turn a test red.
 """
 
 import json
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,18 +102,26 @@ def _fixture_files() -> dict[str, bytes]:
     }
 
 
-def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, core: bool = False) -> Checkout:
+def _checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    core: bool = False,
+    executable: tuple[str, ...] = (),
+) -> Checkout:
     """The market-min tree as a checkout; with `core` data-analyst sits in the core tier."""
     files = _fixture_files()
     if core:
         files = {path.replace(DOMAIN_PLUGIN, CORE_PLUGIN): data for path, data in files.items()}
     bare = gitrepo.make_repo(tmp_path)
     first = gitrepo.commit_files(bare, {"README.md": b"first\n"}, "first", WHEN)
-    head = gitrepo.commit_files(bare, files, "market", WHEN, [first])
+    head = gitrepo.commit_files(bare, files, "market", WHEN, [first], executable=executable)
     root = tmp_path / "market"
     for path, data in files.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_bytes(data)
+    for path in executable:
+        (root / path).chmod(0o755)
     shutil.copytree(bare.git_dir, root / ".git")
     monkeypatch.setenv("HOME", bare.env["HOME"])
     return Checkout(root, replace(bare, git_dir=root / ".git"), head)
@@ -477,3 +489,136 @@ def test_retire_needs_a_reason(
 
     assert (result.exit_code, result.stderr) == (2, "error: --reason is needed\n")
     assert _objects(checkout) == objects
+
+
+# --- the folder that is hashed is the folder that is moved ---------------------------------------
+
+SKILL: Final = "skills/run-query/SKILL.md"
+SCRIPT: Final = "skills/run-query/scripts/run.sh"
+MISMATCH: Final = "error: the plugin folder does not match HEAD: "
+COMMIT_FIRST: Final = "; commit the change or remove the file first\n"
+
+
+def _edit(folder: Path) -> None:
+    with (folder / SKILL).open("ab") as file:
+        file.write(b"one more line\n")
+
+
+def _add_finder_file(folder: Path) -> None:
+    (folder / "skills" / ".DS_Store").write_bytes(b"\x00\x01")
+
+
+def _remove(folder: Path) -> None:
+    (folder / SCRIPT).unlink()
+
+
+def _make_executable(folder: Path) -> None:
+    (folder / SCRIPT).chmod(0o755)
+
+
+def _add_link(folder: Path) -> None:
+    (folder / "skills" / "other").symlink_to("run-query")
+
+
+@pytest.mark.parametrize(
+    ("change", "path", "what"),
+    [
+        (_edit, SKILL, "differs from HEAD"),
+        (_add_finder_file, "skills/.DS_Store", "is not in HEAD"),
+        (_remove, SCRIPT, "is missing from the folder"),
+        (_make_executable, SCRIPT, "differs from HEAD"),
+        (_add_link, "skills/other", "is not in HEAD"),
+    ],
+)
+@pytest.mark.parametrize("command", ["graduate", "demote"])
+def test_a_move_of_an_uncommitted_plugin_folder_writes_no_object(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    author: None,
+    command: str,
+    change: Callable[[Path], None],
+    path: str,
+    what: str,
+) -> None:
+    down = command == "demote"
+    checkout = _checkout(tmp_path, monkeypatch, core=down)
+    folder = CORE_PLUGIN if down else DOMAIN_PLUGIN
+    change(checkout.root / folder)
+    objects = _objects(checkout)
+
+    words = (*DOWN, "--reason", "r", *DOWN_SIGNALS) if down else ("graduate", *PASSING)
+    result = _run(checkout, *words)
+
+    message = f"{MISMATCH}{folder}/{path} {what}{COMMIT_FIRST}"
+    assert (result.exit_code, result.stdout, result.stderr) == (2, "", message)
+    assert _objects(checkout) == objects
+
+
+def test_a_committed_executable_file_does_not_stop_a_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, author: None
+) -> None:
+    script = f"{DOMAIN_PLUGIN}/{SCRIPT}"
+    checkout = _checkout(tmp_path, monkeypatch, executable=(script,))
+
+    commit = _printed_commit(_graduate(checkout), UP_BRANCH)
+
+    assert f"{CORE_PLUGIN}/{SCRIPT}" in _paths(checkout, commit)
+
+
+# --- what is refused before the checkout is read ------------------------------------------------
+
+NO_AUTHOR: Final = f"error: a commit needs an author: set {BOTH}"
+
+
+@pytest.mark.parametrize("words", MOVES)
+def test_the_identity_is_refused_before_anything_is_read(
+    tmp_path: Path, words: tuple[str, ...]
+) -> None:
+    result = runner.invoke(market_app, [*words, "--root", str(tmp_path / "none")])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(NO_AUTHOR)
+
+
+def test_demote_asks_for_the_signals_file_before_the_identity(tmp_path: Path) -> None:
+    result = runner.invoke(market_app, [*DOWN, "--auto", "--root", str(tmp_path / "none")])
+
+    assert (result.exit_code, result.stderr) == (2, REFUSED + "live signals\n")
+
+
+LONGEST: Final = "x" * 280
+BAD_REASON: Final = "error: reason must be printable text of 1 to 280 characters\n"
+BAD_NAME: Final = "error: replaced_by must be a kebab-case plugin name\n"
+RETIRE: Final = ("retire", "data-analyst", "--reason")
+
+
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        ((*DOWN, "--reason", "  ", *DOWN_SIGNALS), BAD_REASON),
+        ((*DOWN, "--reason", LONGEST + "x", *DOWN_SIGNALS), BAD_REASON),
+        ((*DOWN, "--reason", "a\tb", *DOWN_SIGNALS), BAD_REASON),
+        ((*RETIRE, ""), BAD_REASON),
+        ((*RETIRE, LONGEST + "x"), BAD_REASON),
+        ((*RETIRE, "r", "--replaced-by", "Pr Tools"), BAD_NAME),
+        ((*RETIRE, "r", "--replaced-by", "x" * 100), BAD_NAME),
+        (
+            (*RETIRE, "r", "--replaced-by", "data-analyst"),
+            "error: a plugin cannot be replaced by itself\n",
+        ),
+    ],
+)
+def test_the_text_arguments_are_checked_before_anything_is_read(
+    tmp_path: Path, author: None, words: tuple[str, ...], message: str
+) -> None:
+    result = runner.invoke(market_app, [*words, "--root", str(tmp_path / "none")])
+
+    assert (result.exit_code, result.stdout, result.stderr) == (2, "", message)
+
+
+def test_the_longest_reason_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, author: None
+) -> None:
+    checkout = _checkout(tmp_path, monkeypatch)
+
+    _printed_commit(_run(checkout, *RETIRE, LONGEST), "yakiire/retire-data-analyst")
