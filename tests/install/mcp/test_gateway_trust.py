@@ -9,6 +9,7 @@ would expand inside a printed or merged entry.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -20,11 +21,13 @@ from tests.install.support.adapters_cli import CANARY_TOKEN, GOOD_URL, invoke, m
 from tests.install.support.adapters_gateway import FakeGateway, FakeGatewayFactory
 from tests.install.support.env import TempWorld
 from tests.install.support.runner import FakeRunner, RunResult
+from yakiire.core.errors import ConfigError
 from yakiire.install.adapters.base import vet_gateway_url
 from yakiire.install.errors import InstallError
 from yakiire.install.layers import McpConfig
 from yakiire.install.mcp import token as token_module
 from yakiire.install.mcp.cli_mcp import build_mcp_app
+from yakiire.install.roots import Roots, default_roots
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
 world = fixtures.world
@@ -48,12 +51,13 @@ def run(
     settings: McpConfig,
     argv: Sequence[str],
     env: Mapping[str, str] | None = None,
+    roots: Callable[[], Roots] | None = None,
 ) -> tuple[Result, FakeGatewayFactory, FakeRunner]:
     deps, factory, _recorder = make_deps(
         world, FakeGateway(), settings=settings, env={} if env is None else env
     )
     runner = FakeRunner([((), RunResult(0))])
-    app = build_mcp_app(replace(deps, runner=lambda: runner))
+    app = build_mcp_app(replace(deps, runner=lambda: runner, roots=roots or deps.roots))
     return invoke(app, argv), factory, runner
 
 
@@ -67,10 +71,11 @@ def assert_refused_untouched(
     argv: Sequence[str],
     code: str,
     env: Mapping[str, str] | None = None,
+    roots: Callable[[], Roots] | None = None,
 ) -> str:
     """Exit 2 with `code`, no client, no command and no new path; the output is returned."""
     before = tree(world)
-    result, factory, runner = run(world, settings, argv, env)
+    result, factory, runner = run(world, settings, argv, env, roots)
     assert result.exit_code == 2, result.stdout + result.stderr
     assert result.stderr.startswith(f"error: {code}: "), result.stderr
     assert factory.calls == []
@@ -178,15 +183,50 @@ def test_a_token_file_outside_the_tokens_folder_is_refused(
     assert str(path) not in output and FILE_TOKEN not in output
 
 
-@pytest.mark.parametrize(
-    "env",
-    [{}, {"HOME": "relative"}, {"YAKIIRE_HOME": "relative"}, {"YAKIIRE_HOME": "", "HOME": ""}],
-    ids=["neither", "relative-home", "relative-yakiire-home", "both-empty"],
-)
-def test_a_token_file_with_no_known_home_is_refused(world: TempWorld, env: dict[str, str]) -> None:
+def no_state_home(world: TempWorld) -> Roots:
+    return Roots(home=world.home)
+
+
+def unresolvable_state_home(world: TempWorld) -> Roots:
+    raise ConfigError("YAKIIRE_HOME must be an absolute path")
+
+
+@pytest.mark.parametrize("argv", COMMANDS, ids=COMMAND_IDS)
+@pytest.mark.parametrize("roots", [no_state_home, unresolvable_state_home])
+def test_a_token_file_with_no_known_home_is_refused(
+    world: TempWorld, roots: Callable[[TempWorld], Roots], argv: tuple[str, ...]
+) -> None:
     path = token_at(tokens_of(world) / "gateway.token")
     settings = McpConfig(gateway_url=GOOD_URL, token_file=str(path))
-    assert_refused_untouched(world, settings, ("list",), "E_GATEWAY_NOT_CONFIGURED", env=env)
+    assert_refused_untouched(
+        world,
+        settings,
+        argv,
+        "E_GATEWAY_NOT_CONFIGURED",
+        env=homes(world),
+        roots=partial(roots, world),
+    )
+
+
+def assert_outside_home(path: Path, env: Mapping[str, str]) -> None:
+    settings = McpConfig(gateway_url=GOOD_URL, token_file=str(path))
+    with pytest.raises(InstallError) as caught:
+        token_module.vet_company_gateway(settings, env)
+    assert caught.value.details["reason"] == "token_file_outside_home"
+
+
+def test_the_company_policy_does_not_read_the_user_home_variable(world: TempWorld) -> None:
+    path = token_at(world.home / ".yakiire" / "tokens" / "gateway.token")
+    assert_outside_home(path, {"HOME": str(world.home)})
+
+
+@pytest.mark.parametrize("home", ["relative", ""])
+def test_the_company_policy_refuses_a_home_that_depends_on_the_working_directory(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch, home: str
+) -> None:
+    path = token_at(world.root / home / "tokens" / "gateway.token")
+    monkeypatch.chdir(world.root)
+    assert_outside_home(path, {"YAKIIRE_HOME": home})
 
 
 @pytest.mark.parametrize("parts", [("gateway.token",), ("team", "gateway.token")])
@@ -200,13 +240,20 @@ def test_a_token_file_under_the_yakiire_home_tokens_is_accepted(
     assert factory.calls == [(GOOD_URL, FILE_TOKEN)]
 
 
-@pytest.mark.parametrize("extra", [{}, {"YAKIIRE_HOME": ""}], ids=["unset", "empty"])
-def test_without_yakiire_home_the_tokens_folder_is_under_the_user_home(
-    world: TempWorld, extra: dict[str, str]
+@pytest.mark.parametrize("value", [None, "", "~/.yakiire"], ids=["unset", "empty", "tilde"])
+def test_the_tokens_folder_follows_the_home_that_the_real_roots_resolve(
+    world: TempWorld, monkeypatch: pytest.MonkeyPatch, value: str | None
 ) -> None:
+    from tests.install.skillstore.ambient_guard import ambient_allowed
+
+    if value is None:
+        monkeypatch.delenv("YAKIIRE_HOME")
+    else:
+        monkeypatch.setenv("YAKIIRE_HOME", value)
     path = token_at(world.home / ".yakiire" / "tokens" / "gateway.token")
     settings = McpConfig(gateway_url=GOOD_URL, token_file=str(path))
-    result, factory, _runner = run(world, settings, ("list",), {"HOME": str(world.home), **extra})
+    with ambient_allowed():
+        result, factory, _runner = run(world, settings, ("list",), roots=default_roots)
     assert result.exit_code == 0, result.stderr
     assert factory.calls == [(GOOD_URL, FILE_TOKEN)]
 

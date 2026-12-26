@@ -10,12 +10,14 @@ environment mapping, the roots, the command runner, the client factory, the audi
 function that drives a coroutine. `default_deps()` is inert in wave 2: it holds no ambient state
 (its settings are the empty `McpConfig`, its environment is an empty mapping and never the
 process one, its factory refuses with `E_GATEWAY_UNSUPPORTED`), and the roots and the runner are
-lazy callables that nothing calls before the settings, URL and token checks have passed.
+lazy callables that nothing calls before the settings, URL and token checks have passed, with one
+exception: an absolute token file needs `roots()` first, for the yakiire home.
 
 Order of every network command (frozen contract, clause 6): parse the arguments, load the
 settings, `check_direct`, `require_gateway_url`, `resolve_token`, then `factory(url, token)`, and
 for `call` only then `state_dir_of(roots())` and the call. Every refusal comes before the factory
-exists, so a refused command never builds a client and `roots()` is never called for it.
+exists, so a refused command never builds a client. It calls `roots()` only when the settings
+name an absolute token file.
 
 The settings come from a company file, so every command, `register` too, loads them through
 `_company_settings`, which applies `vet_company_gateway` before anything above uses them.
@@ -33,8 +35,7 @@ stream.
 `register --agent A [--scope user|project] [--dry-run]` has no `--force` (CLI.md lists none; the
 library keyword stays for tests). It builds the scope from the injected roots (a project scope
 without a project root is `E_PATH_ESCAPE`), the server entry from the settings (the token is
-only ever a variable NAME, and `env()` is read only when a token file is configured), then hands
-both to `register_agent`.
+only ever a variable NAME, and `env()` is never read), then hands both to `register_agent`.
 stdout is the snippet followed by one `note: <text>` line per note; a Cursor merge puts a first
 line `merged|unchanged|would merge: <path>`. A refused Cursor merge prints the snippet on stdout,
 one `refused: <reason>` line on stderr and exits 1 (PROPOSAL); the file stays as it was.
@@ -56,6 +57,7 @@ from typing import Annotated, Any, Final
 
 import typer
 
+from yakiire.core.config import HOME_ENV
 from yakiire.core.errors import ConfigError
 from yakiire.core.terminal import printable
 from yakiire.install import exitmap
@@ -173,11 +175,23 @@ def _tool_line(tool: ToolInfo, *, qualified: bool) -> str:
     return f"{head}{_TAB}{printable(tool.description)}" if tool.description else head
 
 
+def _home_of_roots(deps: McpCliDeps) -> Mapping[str, str]:
+    """The state dir of the roots under its variable name, or nothing when no home is known (a
+    relative `YAKIIRE_HOME` is a `ConfigError`), so that the token file is refused."""
+    try:
+        state_home = deps.roots().state_home
+    except ConfigError:
+        return _empty_env()
+    return _empty_env() if state_home is None else {HOME_ENV: str(state_home)}
+
+
 def _company_settings(deps: McpCliDeps) -> McpSettings:
-    """The loaded settings, refused unless the company file's choices are allowed. The
-    environment is read only for a token file, whose folder is under the yakiire home."""
+    """The loaded settings, refused unless the company file's choices are allowed. The roots are
+    read only for an absolute token file, whose folder is under the yakiire home."""
     settings = deps.load_settings()
-    vet_company_gateway(settings, _empty_env() if settings.token_file is None else deps.env())
+    path = settings.token_file
+    needs_home = path is not None and Path(path).is_absolute()
+    vet_company_gateway(settings, _home_of_roots(deps) if needs_home else _empty_env())
     return settings
 
 

@@ -163,12 +163,10 @@ def resolve_token(settings: McpSettings, env: Mapping[str, str]) -> ResolvedToke
 
 
 def _tokens_folder(env: Mapping[str, str]) -> str | None:
-    """`<yakiire home>/tokens` from the injected environment, or None when no absolute home is
-    known: a relative one would depend on the working directory."""
-    home = env.get(HOME_ENV)
-    if not home:
-        user_home = env.get("HOME", "")
-        home = os.path.join(user_home, ".yakiire") if os.path.isabs(user_home) else ""
+    """`<yakiire home>/tokens` for the home that `env` names, or None when it names no absolute
+    one: a relative one would depend on the working directory. No default is derived here: only
+    `roots.default_roots` may find the user's home."""
+    home = env.get(HOME_ENV, "")
     return os.path.join(home, "tokens") if os.path.isabs(home) else None
 
 
@@ -185,8 +183,9 @@ def _is_inside(path: str, folder: str) -> bool:
 def vet_company_gateway(settings: McpSettings, env: Mapping[str, str]) -> None:
     """Refuse what a company file may not choose (owner decision of 26 December 2026): a
     cleartext URL to another host, a variable outside `YAKIIRE_GATEWAY_*` and a token file
-    outside `<yakiire home>/tokens`. The home comes from `env` alone and no message echoes a
-    value. A missing URL and a relative token file are left to their own refusals."""
+    outside `<yakiire home>/tokens`. The home is the `YAKIIRE_HOME` of `env` alone, which the
+    caller fills with the resolved state dir. No message echoes a value. A missing URL and a
+    relative token file are left to their own refusals."""
     if settings.gateway_url is not None:
         url = require_gateway_url(settings)
         if not url.startswith("https://") and _LOOPBACK_HTTP_RE.fullmatch(url) is None:
