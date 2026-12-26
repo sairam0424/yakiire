@@ -14,7 +14,7 @@ else the entry's; a local release has no SHA fallback, so no version at all is
 `E_MARKETPLACE_INVALID`. The caps below are proposals, labelled as such. The file is read
 through `core.safeio` (no link, no pipe, bounded).
 
-Only the plugin folder is gated, so what an entry or the catalog adds around it matters: an MCP
+Only the plugin folder is gated, so whatever else would reach Claude is refused or read: an MCP
 server declared in an entry is the MCP ban, the catalog keys that let a dependency come from
 elsewhere or move the sources are refused, and the dependencies of `plugin.json` are planned.
 """
@@ -61,6 +61,30 @@ MAX_TEXT_CHARS: Final = 128
 MAX_OWNERS: Final = 64
 MAX_DEPENDENCIES: Final = 64  # proposal
 ITEM_NAME_RE: Final = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# What a plugin entry may hold; `strict` only as true. Keys starting `x-` are free notes.
+ENTRY_KEYS: Final = frozenset(
+    {
+        "name",
+        "source",
+        "version",
+        "metadata",
+        "dependencies",
+        "description",
+        "author",
+        "category",
+        "tags",
+        "keywords",
+        "homepage",
+        "license",
+        "repository",
+        "displayName",
+        "defaultEnabled",
+        "engines",
+        "strict",
+        "tier",  # ignored here (the tier is metadata.tier) and declares nothing Claude runs
+    }
+)
+NOTE_KEY_PREFIX: Final = "x-"
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -323,12 +347,30 @@ def _refuse_entry_mcp(entry: dict[str, object], plugin: str) -> None:
     )
 
 
+def _refuse_unlisted_keys(entry: dict[str, object], plugin: str) -> None:
+    """Claude applies what an entry declares inline (hooks, commands, language servers) and only
+    the plugin folder is scanned and hashed, so an entry holds descriptive keys and nothing else."""
+    for key, value in entry.items():
+        if key.startswith(NOTE_KEY_PREFIX):
+            continue
+        if key in ENTRY_KEYS and (key != "strict" or value is True):
+            continue
+        shown = shown_key(key)
+        raise _invalid(
+            f"plugin {plugin!r}: the entry key {shown!r} is not allowed",
+            plugin=plugin,
+            key=shown,
+            reason="entry_key",
+        )
+
+
 def _plugin(entry: object, root: Path) -> CatalogPlugin:
     if not isinstance(entry, dict):
         raise _invalid("a plugin entry is not an object")
     _check_size(entry)
     name = _kebab(entry.get("name"), "plugin name")
     _refuse_entry_mcp(entry, name)
+    _refuse_unlisted_keys(entry, name)
     source = entry.get("source")
     rel = _relative_source(source, name)
     folder = _source_folder(root, rel, name, source)

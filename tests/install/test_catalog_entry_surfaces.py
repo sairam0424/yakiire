@@ -1,9 +1,10 @@
 """What a marketplace entry may hold, and where dependencies come from (S03 review, gate-1, gate-2).
 
 Claude applies what an entry declares inline and installs what `plugin.json` depends on, while only
-the plugin folder is gated. So the MCP ban covers the entry too and every dependency is read."""
+the plugin folder is gated. So an entry holds descriptive keys only and every dependency is read."""
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -37,6 +38,24 @@ write_audit = fixtures.write_audit
 roots = pure_reconcile.roots
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
+HOOKS: Final = {"SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}]}
+ACTIVE_OR_UNKNOWN: Final[tuple[tuple[str, object], ...]] = (
+    ("strict", False),
+    ("strict", 1),
+    ("strict", "true"),
+    ("commands", "./extra"),
+    ("agents", "./extra"),
+    ("skills", "./extra"),
+    ("hooks", "./extra/hooks.json"),
+    ("lspServers", {}),
+    ("outputStyles", "./extra"),
+    ("themes", "./extra"),
+    ("userConfig", {}),
+    ("channels", []),
+    ("settings", {}),
+    ("$schema", "x"),
+    ("somethingNew", 1),
+)
 DESCRIPTIVE: Final[dict[str, object]] = {
     "strict": True,
     "engines": {"claude-code": ">=2"},
@@ -79,6 +98,16 @@ def dependencies_of(catalog: Catalog, name: str = "parent") -> tuple[PluginDepen
     return plugin.dependencies
 
 
+@pytest.mark.parametrize("read", [load_catalog, validate_release])
+def test_entry_surfaces_inline_hooks_are_refused(
+    world: TempWorld, read: Callable[[Path], Catalog]
+) -> None:
+    root = one_plugin(world, {"hooks": HOOKS})
+    error = expect_error("E_MARKETPLACE_INVALID", lambda: read(root))
+    assert (error.details["reason"], error.details["key"]) == ("entry_key", "hooks")
+    assert error.details["plugin"] == "p"
+
+
 def test_entry_surfaces_mcp_servers_without_a_plugin_json_are_the_mcp_ban(
     world: TempWorld,
 ) -> None:
@@ -87,6 +116,24 @@ def test_entry_surfaces_mcp_servers_without_a_plugin_json_are_the_mcp_ban(
     write_catalog(root, [{**item, "mcpServers": {"x": {"command": "y"}}}])
     error = expect_error("E_MCP_IN_PLUGIN", lambda: load_catalog(root))
     assert error.details["surfaces"] == ({"id": "BAN-4", "path": CATALOG_FILE},)
+
+
+@pytest.mark.parametrize(("key", "value"), ACTIVE_OR_UNKNOWN)
+def test_entry_surfaces_an_active_or_unknown_key_is_refused(
+    world: TempWorld, key: str, value: object
+) -> None:
+    root = one_plugin(world, {key: value})
+    error = expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+    assert (error.details["reason"], error.details["key"]) == ("entry_key", key)
+
+
+def test_entry_surfaces_a_refused_key_is_named_without_control_characters(
+    world: TempWorld,
+) -> None:
+    root = one_plugin(world, {"a\x1b[31m": 1})
+    error = expect_error("E_MARKETPLACE_INVALID", lambda: load_catalog(root))
+    assert error.details["reason"] == "entry_key"
+    assert "\x1b" not in str(error) + str(error.details["key"])
 
 
 def test_entry_surfaces_descriptive_keys_load(world: TempWorld) -> None:
