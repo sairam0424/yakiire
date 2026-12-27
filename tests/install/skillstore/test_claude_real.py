@@ -119,20 +119,23 @@ def test_at_s03_21_a_real_claude_installs_the_fixture_plugin_and_lists_it(
 def test_k_s03_01_a_directory_marketplace_reached_through_current_follows_a_flip(
     world: TempWorld, human_run: str
 ) -> None:
+    """yakiire registers a real folder that it rewrites in place, not a `current` link (S03
+    lead-1; the name keeps its K prefix). Claude must say it reads the plugin in that folder,
+    not in its install cache, and must follow the rewrite."""
     env = real_env(world, human_run)
     runner = Runner(env=env, cwd=world.home)
-    base = world.root / "mk"
-    first = write_release(base / "releases" / "aaa", "0.0.1")
-    second = write_release(base / "releases" / "bbb", "0.0.2")
-    current = base / "current"
-    current.symlink_to(first)
-    adapter = ClaudeAdapter(runner, marketplace_current=lambda name: current)
+    market = write_release(world.root / "native" / FIXTURE, "0.0.1")
+    adapter = ClaudeAdapter(runner, marketplace_current=lambda name: market)
     scope = ScopeRef("user", world.home)
-    (op,) = adapter.plan_item(item("0.0.1", first), scope, Roots(world.home), PlanOptions())
-    assert adapter.apply(op).ok
-    flipped = base / "current.next"
-    flipped.symlink_to(second)
-    os.replace(flipped, current)
+    (op,) = adapter.plan_item(item("0.0.1", market), scope, Roots(world.home), PlanOptions())
+    result = adapter.apply(op)
+    assert result.ok, result
+    print(f"K-S03-1: listed {result.listed}, readFromFolder {result.read_from}")
+    assert result.listed is True
+    assert result.read_from is not None
+    assert os.path.realpath(result.read_from) == os.path.realpath(market / PLUGIN)
+    shutil.rmtree(market)
+    write_release(market, "0.0.2")
     for argv in (
         ["claude", "plugin", "marketplace", "update", FIXTURE],
         ["claude", "plugin", "update", f"{PLUGIN}@{FIXTURE}", "-s", "user"],

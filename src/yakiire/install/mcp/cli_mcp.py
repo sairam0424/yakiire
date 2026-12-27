@@ -10,12 +10,17 @@ environment mapping, the roots, the command runner, the client factory, the audi
 function that drives a coroutine. `default_deps()` is inert in wave 2: it holds no ambient state
 (its settings are the empty `McpConfig`, its environment is an empty mapping and never the
 process one, its factory refuses with `E_GATEWAY_UNSUPPORTED`), and the roots and the runner are
-lazy callables that nothing calls before the settings, URL and token checks have passed.
+lazy callables that nothing calls before the settings, URL and token checks have passed, with one
+exception: an absolute token file needs `roots()` first, for the yakiire home.
 
 Order of every network command (frozen contract, clause 6): parse the arguments, load the
 settings, `check_direct`, `require_gateway_url`, `resolve_token`, then `factory(url, token)`, and
 for `call` only then `state_dir_of(roots())` and the call. Every refusal comes before the factory
-exists, so a refused command never builds a client and `roots()` is never called for it.
+exists, so a refused command never builds a client. It calls `roots()` only when the settings
+name an absolute token file.
+
+The settings come from a company file, so every command, `register` too, loads them through
+`_company_settings`, which applies `vet_company_gateway` before anything above uses them.
 
 Output: `call` prints ONE line of compact ASCII JSON (the summary, keys in spec order), so a
 control or bidirectional character in a result is escaped; the result itself is in the file. An
@@ -52,6 +57,7 @@ from typing import Annotated, Any, Final
 
 import typer
 
+from yakiire.core.config import HOME_ENV
 from yakiire.core.errors import ConfigError
 from yakiire.core.terminal import printable
 from yakiire.install import exitmap
@@ -67,7 +73,7 @@ from yakiire.install.mcp.gateway import (
 )
 from yakiire.install.mcp.register import RegisterOutcome, register_agent, server_record
 from yakiire.install.mcp.summary import DEFAULT_PREVIEW_CHARS
-from yakiire.install.mcp.token import resolve_token
+from yakiire.install.mcp.token import resolve_token, vet_company_gateway
 from yakiire.install.mcp.tools import DEFAULT_SEARCH_LIMIT, mcp_list, mcp_search, server_names
 from yakiire.install.roots import Roots, Scope, default_roots
 from yakiire.install.runner import CommandRunner, Runner
@@ -169,9 +175,29 @@ def _tool_line(tool: ToolInfo, *, qualified: bool) -> str:
     return f"{head}{_TAB}{printable(tool.description)}" if tool.description else head
 
 
+def _home_of_roots(deps: McpCliDeps) -> Mapping[str, str]:
+    """The state dir of the roots under its variable name, or nothing when no home is known (a
+    relative `YAKIIRE_HOME` is a `ConfigError`), so that the token file is refused."""
+    try:
+        state_home = deps.roots().state_home
+    except ConfigError:
+        return _empty_env()
+    return _empty_env() if state_home is None else {HOME_ENV: str(state_home)}
+
+
+def _company_settings(deps: McpCliDeps) -> McpSettings:
+    """The loaded settings, refused unless the company file's choices are allowed. The roots are
+    read only for an absolute token file, whose folder is under the yakiire home."""
+    settings = deps.load_settings()
+    path = settings.token_file
+    needs_home = path is not None and Path(path).is_absolute()
+    vet_company_gateway(settings, _home_of_roots(deps) if needs_home else _empty_env())
+    return settings
+
+
 def _open_client(deps: McpCliDeps) -> GatewayClient:
     """Settings, URL, token, then the client: the refusals of a network command that has no file."""
-    settings = deps.load_settings()
+    settings = _company_settings(deps)
     url = require_gateway_url(settings)
     resolved = resolve_token(settings, deps.env())
     return deps.factory(url, resolved.token)
@@ -193,7 +219,7 @@ class _CallRequest:
 
 def _run_call(deps: McpCliDeps, request: _CallRequest) -> None:
     args = parse_args(request.args_json, request.args_file, request.pairs)
-    settings = deps.load_settings()
+    settings = _company_settings(deps)
     summary: McpCallSummary = deps.run(
         run_mcp_call(
             settings,
@@ -300,7 +326,7 @@ def _report_lines(outcome: RegisterOutcome, *, dry_run: bool) -> list[str]:
 def _run_register(deps: McpCliDeps, agent_value: str, scope_value: str, dry_run: bool) -> None:
     agent = _parse_agent(agent_value)
     scope = _parse_scope(scope_value)
-    server = server_record(deps.load_settings())
+    server = server_record(_company_settings(deps))
     roots = deps.roots()
     outcome = register_agent(
         agent, deps.runner(), server, _scope_ref(roots, scope), roots, dry_run=dry_run

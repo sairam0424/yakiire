@@ -509,7 +509,77 @@ T11: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11)
+# Tranche T12 (26 December 2026): fixes for the HIGH findings of the S03 security read
+# (REVIEW-S03.md): a marketplace release could choose any local secret and where to send it, hooks
+# and dependencies reached Claude unscanned, and Claude ran a folder the gate had not hashed. The
+# owner answered "Yes, all 24 (Recommended)" in the session on 26 December 2026; the rows of the
+# MEDIUM findings follow with their own change. The base is main as merged with PR #53.
+T12: Final = Tranche(
+    name="T12",
+    base="6267382e39e5483122ce9d9e18f746012de8878c",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/catalog.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: active "
+                "marketplace entry keys are refused and plugin.json dependencies are read"
+            ),
+            "src/yakiire/install/adapters/base.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the "
+                "gateway URL is checked against an ASCII allowlist"
+            ),
+            "src/yakiire/install/mcp/token.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: a "
+                "company file may name only gateway variables, its token folder and https"
+            ),
+            "src/yakiire/install/mcp/cli_mcp.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the "
+                "gateway policy is applied wherever the settings are loaded"
+            ),
+            "src/yakiire/install/skillstore/locks.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the lock "
+                "file name becomes a parameter"
+            ),
+            "src/yakiire/install/seam.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: a result "
+                "carries the folder Claude reads and whether it could be listed"
+            ),
+            "src/yakiire/install/native_gate.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the "
+                "folder Claude reads is the one verified"
+            ),
+            "src/yakiire/install/apply.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: gated "
+                "plugin trees are published before the CLI runs and cleaned up on failure"
+            ),
+            "src/yakiire/install/store.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: a native "
+                "record no longer rewrites the hash of other rows on one path"
+            ),
+            "src/yakiire/install/doctor_checks.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: native "
+                "rows are hashed again where Claude reads them"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/support/adapters_cli.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the test "
+                "token variable takes the gateway prefix"
+            ),
+            "tests/install/mcp/test_acceptance_mcp.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the "
+                "token file moves under the yakiire home"
+            ),
+            "tests/install/skillstore/test_claude_real.py": (
+                "OD22: owner-approved 26 December 2026, tranche T12, S03 review: the "
+                "human-run probe also asserts the folder read"
+            ),
+        }
+    ),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))

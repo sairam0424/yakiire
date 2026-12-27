@@ -118,14 +118,17 @@ def isolate_env_for(agent: AgentId, tmp: Path) -> dict[str, str]:
 GATEWAY_VAR: Final = "YAKIIRE_GATEWAY_TOKEN"
 MAX_GATEWAY_URL_CHARS: Final = 2048
 ENV_NAME_RE: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-_HOST: Final = r"[^\x00-\x20\x7f/@?#\\]+"
-_PATH: Final = r"(?:/[^\x00-\x20\x7f?#\\]*)?"
+# ASCII allowlists. `$`, `{` and `}` are outside both, so no `${env:X}`, `{env:X}` or `${X}` that
+# an agent would expand can sit in a printed or merged entry; nor can C1 or bidi characters.
+_HOST: Final = r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?"
+_PATH: Final = r"(?:/[A-Za-z0-9._~%/@:+,;=-]*)?"
 GATEWAY_URL_RE: Final = re.compile(rf"https?://{_HOST}{_PATH}")
 
 
 def vet_gateway_url(url: str) -> str:
-    """A plain `http(s)://host[:port][/path]` URL: no credentials, query or fragment, so no
-    secret can ride along in an argv or a printed snippet. The refusal never echoes the URL."""
+    """A plain `http(s)://host[:port][/path]` URL in ASCII: no credentials, query, fragment or
+    variable syntax, so no secret can ride along in an argv or a printed snippet. The refusal
+    never echoes the URL."""
     if (
         not isinstance(url, str)
         or len(url) > MAX_GATEWAY_URL_CHARS

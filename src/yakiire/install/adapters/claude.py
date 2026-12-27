@@ -19,6 +19,7 @@ from typing import Final, Literal
 
 from yakiire.install.adapters.base import DirectoryApplier
 from yakiire.install.adapters.skills_dir import SkillsDirAdapter
+from yakiire.install.apply_report import detail_notes
 from yakiire.install.errors import InstallError, install_error, scrub_text
 from yakiire.install.roots import Roots
 from yakiire.install.runner import (
@@ -85,7 +86,10 @@ def uninstall_argv(plugin: str, marketplace: str, scope: str) -> tuple[str, ...]
 
 @dataclass(frozen=True, slots=True)
 class RegisteredPlugin:
-    """One install of one plugin in `installed_plugins.json` (a plugin may have several)."""
+    """One install of one plugin in `installed_plugins.json` (a plugin may have several).
+
+    `project_path` is the entry's `projectPath`, None when it names no absolute path.
+    """
 
     key: str
     plugin: str
@@ -93,11 +97,17 @@ class RegisteredPlugin:
     scope: str
     install_path: Path
     version: str | None
+    project_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ListedPlugin:
-    """One row of `claude plugin list --json`; `cc-plugin-*@builtin` rows are marked."""
+    """One row of `claude plugin list --json`; `cc-plugin-*@builtin` rows are marked.
+
+    `read_from` is the folder Claude Code loads the plugin from in place (`readFromFolder`), None
+    when the row names none. `project_path` is the row's `projectPath`, None when it names none.
+    `readable` is False when either key holds anything else.
+    """
 
     id: str
     scope: str
@@ -105,6 +115,14 @@ class ListedPlugin:
     enabled: bool
     install_path: Path | None
     builtin: bool
+    read_from: Path | None = None
+    readable: bool = True
+    project_path: Path | None = None
+
+
+def same_folder(first: Path, second: Path) -> bool:
+    """True when both paths name one folder once every link is resolved."""
+    return os.path.realpath(first) == os.path.realpath(second)
 
 
 def read_small_regular(path: Path, limit: int) -> bytes | None:
@@ -155,7 +173,8 @@ def _registered(key: str, names: tuple[str, str], entry: object) -> RegisteredPl
         return None
     if version is not None and not isinstance(version, str):
         return None
-    return RegisteredPlugin(key, names[0], names[1], scope, install_path, version)
+    project = _absolute(entry.get("projectPath"))
+    return RegisteredPlugin(key, names[0], names[1], scope, install_path, version, project)
 
 
 RegistryStatus = Literal["ok", "absent", "unknown_version", "unreadable"]
@@ -224,6 +243,15 @@ def parse_installed_plugins(path: Path) -> tuple[RegisteredPlugin, ...]:
     return read_installed_plugins(path).plugins
 
 
+def _named_folder(value: object) -> tuple[Path | None, bool]:
+    """`readFromFolder` or `projectPath` as (folder, readable): absent, null or false name no
+    folder; any other value that is not an absolute path is unreadable, never "no folder"."""
+    if value is None or value is False:
+        return None, True
+    folder = _absolute(value)
+    return folder, folder is not None
+
+
 def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
     """`[{id, version, scope, enabled, installPath, ...}]`; rows without a string id are dropped."""
     document = _load_json(text)
@@ -235,6 +263,8 @@ def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
             continue
         version = row.get("version")
         scope = row.get("scope")
+        read_from, from_readable = _named_folder(row.get("readFromFolder"))
+        project_path, project_readable = _named_folder(row.get("projectPath"))
         rows.append(
             ListedPlugin(
                 row["id"],
@@ -243,16 +273,70 @@ def parse_plugin_list(text: str) -> tuple[ListedPlugin, ...]:
                 row.get("enabled") is True,
                 _absolute(row.get("installPath")),
                 row["id"].endswith(f"@{BUILTIN_MARKETPLACE}"),
+                read_from,
+                from_readable and project_readable,
+                project_path,
             )
         )
     return tuple(rows)
+
+
+# --- what a native change reports -----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _Listing:
+    """The notes of a native change and, after an install, update or repair, what the plugin list
+    said (`OpResult.listed` and `OpResult.read_from`)."""
+
+    notes: tuple[str, ...] = ()
+    listed: bool | None = None
+    read_from: Path | None = None
+
+
+def _of_project(rows: tuple[ListedPlugin, ...], project: Path | None) -> tuple[ListedPlugin, ...]:
+    """The rows that can speak for `project` (None: not a project op): a row that names another
+    project says nothing about this one; a row that names none still counts."""
+    if project is None:
+        return rows
+    return tuple(
+        row for row in rows if row.project_path is None or same_folder(row.project_path, project)
+    )
+
+
+def _listing_of(rows: tuple[ListedPlugin, ...], key: str, scope: str) -> _Listing:
+    """`listed` needs a row of this id AND scope, and all such rows readable and in agreement."""
+    paths = (row.install_path for row in rows if row.id == key and row.install_path is not None)
+    path = next(paths, None)
+    notes = ("unlisted",) if path is None else (f"installPath:{scrub_text(str(path))}",)
+    matches = [row for row in rows if row.id == key and row.scope == scope]
+    folders = {row.read_from for row in matches}
+    if len(folders) != 1 or not all(row.readable for row in matches):
+        return _Listing(notes, listed=False)
+    return _Listing(notes, listed=True, read_from=folders.pop())
+
+
+def _refuse_link_source(source: Path) -> None:
+    """Claude Code loads a directory marketplace in place, so a link could later be repointed at
+    code that no gate saw (S03 lead-1)."""
+    if os.path.islink(source):
+        raise install_error(
+            "E_SECURITY_GATE",
+            "the marketplace source is a link: what Claude Code loads must be a real folder",
+            {"reason": "native_source_is_link"},
+        )
 
 
 # --- the adapter ----------------------------------------------------------------------------
 
 
 class ClaudeAdapter(SkillsDirAdapter):
-    """Claude Code: native plugins through the CLI, skills as links."""
+    """Claude Code: native plugins through the CLI, skills as links.
+
+    `marketplace_current` must give the folder yakiire itself owns for the marketplace
+    (`native_source.marketplace_folder`), never a release folder or the `current` link: Claude
+    Code loads the plugins of a directory marketplace in place (S03 lead-1).
+    """
 
     def __init__(
         self,
@@ -291,9 +375,11 @@ class ClaudeAdapter(SkillsDirAdapter):
         if op.mode != "native":
             return super().apply(op)
         try:
-            return OpResult(op, True, notes=self._apply_native(op))
+            done = self._apply_native(op)
         except InstallError as error:
-            return OpResult(op, False, error_code=error.code, notes=(error.message,))
+            notes = (*detail_notes(error.details), error.message)  # the report reads the reason
+            return OpResult(op, False, error_code=error.code, notes=notes)
+        return OpResult(op, True, notes=done.notes, read_from=done.read_from, listed=done.listed)
 
     def registry_read(self, roots: Roots) -> RegistryRead:
         """The Claude plugin registry with its status; `registry_guard` decides what it allows."""
@@ -311,30 +397,36 @@ class ClaudeAdapter(SkillsDirAdapter):
         )
         return plugins + super().list_installed(roots)
 
-    def _apply_native(self, op: PlannedOp) -> tuple[str, ...]:
+    def _apply_native(self, op: PlannedOp) -> _Listing:
         scope = CLAUDE_SCOPES[op.scope]
         plugin = op.plugin or op.name
         if op.op == "remove":
             self._run(op, uninstall_argv(plugin, op.marketplace, scope))
-            return ()
+            return _Listing()
         if op.op == "update":
             self._run(op, marketplace_update_argv(op.marketplace))
             self._run(op, update_argv(plugin, op.marketplace, scope))
         elif op.op in ("install", "repair"):
-            self._run(op, marketplace_add_argv(self._current(op.marketplace), scope))
+            source = self._current(op.marketplace)
+            _refuse_link_source(source)
+            self._run(op, marketplace_add_argv(source, scope))
             self._run(op, install_argv(plugin, op.marketplace, scope))
         else:
-            return ()
-        return self._listed_notes(op, _plugin_key(plugin, op.marketplace))
+            return _Listing()
+        return self._listing(op, _plugin_key(plugin, op.marketplace))
 
     def _run(self, op: PlannedOp, argv: tuple[str, ...]) -> str:
         result = self._runner.run(argv, cwd=op.scope_root)
         require_success(AGENT, result, what=" ".join(argv[1:3]))
         return result.stdout
 
-    def _listed_notes(self, op: PlannedOp, key: str) -> tuple[str, ...]:
-        rows = parse_plugin_list(self._run(op, LIST_ARGV))
-        for row in rows:
-            if row.id == key and row.install_path is not None:
-                return (f"installPath:{scrub_text(str(row.install_path))}",)
-        return ("unlisted",)
+    def _listing(self, op: PlannedOp, key: str) -> _Listing:
+        """The list after a change that succeeded. A failing list does not fail the op: the plugin
+        is installed by now, so the caller must still verify it, and `listed=False` says so."""
+        try:
+            text = self._run(op, LIST_ARGV)
+        except InstallError:
+            return _Listing(("unlisted",), listed=False)
+        project = op.scope_root if op.scope == "project" else None
+        rows = _of_project(parse_plugin_list(text), project)
+        return _listing_of(rows, key, CLAUDE_SCOPES[op.scope])

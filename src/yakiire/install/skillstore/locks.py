@@ -43,9 +43,9 @@ class InstallLock:
         self.release()
 
 
-def try_lock(jail: FsJail) -> InstallLock | None:
-    """The lock when it is free, None when another description holds it."""
-    fd = jail.open_private_file(LOCK_REL)
+def try_lock(jail: FsJail, *, rel: str = LOCK_REL) -> InstallLock | None:
+    """The lock at `rel` when it is free, None when another description holds it."""
+    fd = jail.open_private_file(rel)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -60,6 +60,7 @@ def try_lock(jail: FsJail) -> InstallLock | None:
 def acquire_lock(
     jail: FsJail,
     *,
+    rel: str = LOCK_REL,
     timeout_s: float = 30.0,
     poll_s: float = 0.05,
     clock: Callable[[], float] = time.monotonic,
@@ -68,13 +69,13 @@ def acquire_lock(
     """Wait up to `timeout_s` for the lock; a busy lock is E_PATH_ESCAPE reason `lock_busy`."""
     deadline = clock() + timeout_s
     while True:
-        lock = try_lock(jail)
+        lock = try_lock(jail, rel=rel)
         if lock is not None:
             return lock
         if clock() >= deadline:
             raise install_error(
                 "E_PATH_ESCAPE",
-                f"another install holds {LOCK_REL}",
-                {"reason": "lock_busy", "path": LOCK_REL},
+                f"another install holds {rel}",
+                {"reason": "lock_busy", "path": rel},
             )
         sleep(poll_s)

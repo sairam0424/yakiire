@@ -7,6 +7,11 @@ else from the file named by `mcp.token_file`, else there is no token (PROPOSAL, 
 step 1 reads "else exit 2": an anonymous call is allowed when neither source is configured, and
 the one-line reversal is the last branch of `resolve_token`).
 
+`vet_company_gateway` limits what a company file, which the user did not write, may choose: a
+cleartext URL only for a loopback host, only a `YAKIIRE_GATEWAY_*` variable, and a token file only
+under `<yakiire home>/tokens`. The `mcp` commands apply it to all the settings they load.
+`resolve_token` does not apply it, so any other caller must apply it first.
+
 A token file is read only at mode exactly 0600, at most `TOKEN_FILE_MAX_BYTES` long, as a regular
 file that is not a link, through `core.safeio` (a descriptor-verified read). Every refusal is
 `E_GATEWAY_NOT_CONFIGURED` (exit 2) whose details are `{"reason": <slug>}` only: no message, no
@@ -15,21 +20,36 @@ the client factory; this module starts no process and opens no connection.
 """
 
 import os
+import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Final, Literal
 
+from yakiire.core.config import HOME_ENV
 from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes
+from yakiire.install.adapters.base import vet_token_env
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.mcp.gateway import McpSettings, require_gateway_url
 
-__all__ = ["TOKEN_FILE_MAX_BYTES", "ResolvedToken", "bearer_header", "resolve_token"]
+__all__ = [
+    "TOKEN_FILE_MAX_BYTES",
+    "ResolvedToken",
+    "bearer_header",
+    "resolve_token",
+    "vet_company_gateway",
+]
 
 TOKEN_FILE_MAX_BYTES: Final = 4096
 TOKEN_FILE_MODE: Final = 0o600
 FIRST_BEARER_CHAR: Final = 0x21  # "!": the first printable ASCII character after the space
 LAST_BEARER_CHAR: Final = 0x7E  # the last one before DEL
+_OCTET: Final = r"(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])"
+# The whole host must be loopback: a name that only starts with `127` is a public host.
+_LOOPBACK_HTTP_RE: Final = re.compile(
+    rf"http://(?:localhost|127(?:\.{_OCTET}){{3}}|\[::1\])(?::[0-9]{{1,5}})?(?:/.*)?"
+)
+_RESERVED_NAME_RE: Final = re.compile(r"YAKIIRE_GATEWAY_[A-Z0-9_]+")
 
 _CODE: Final = "E_GATEWAY_NOT_CONFIGURED"
 _MESSAGES: Final[Mapping[str, str]] = {
@@ -44,6 +64,8 @@ _MESSAGES: Final[Mapping[str, str]] = {
     "token_file_changed": "the gateway token file changed while it was being read",
     "token_file_not_text": "the gateway token file is not valid UTF-8 text",
     "token_file_empty": "the gateway token file holds no token",
+    "token_env_not_reserved": "mcp.token_env must name a gateway variable: YAKIIRE_GATEWAY_*",
+    "token_file_outside_home": "mcp.token_file must be inside <yakiire home>/tokens",
 }
 _FILE_REASONS: Final[Mapping[str, str]] = {
     "symlink": "token_file_symlink",
@@ -138,3 +160,45 @@ def resolve_token(settings: McpSettings, env: Mapping[str, str]) -> ResolvedToke
     if path is not None:
         return ResolvedToken(_read_token_file(path), "file")
     return ResolvedToken(None, "none")
+
+
+def _tokens_folder(env: Mapping[str, str]) -> str | None:
+    """`<yakiire home>/tokens` for the home that `env` names, or None when it names no absolute
+    one: a relative one would depend on the working directory. No default is derived here: only
+    `roots.default_roots` may find the user's home."""
+    home = env.get(HOME_ENV, "")
+    return os.path.join(home, "tokens") if os.path.isabs(home) else None
+
+
+def _is_inside(path: str, folder: str) -> bool:
+    """Whether `path` is under `folder` once every link and `..` of both is resolved."""
+    try:
+        real_path = os.path.realpath(path)
+        real_folder = os.path.realpath(folder)
+    except (OSError, ValueError):
+        return False
+    return real_path.startswith(real_folder + os.sep)
+
+
+def vet_company_gateway(settings: McpSettings, env: Mapping[str, str]) -> None:
+    """Refuse what a company file may not choose (owner decision of 26 December 2026): a
+    cleartext URL to another host, a variable outside `YAKIIRE_GATEWAY_*` and a token file
+    outside `<yakiire home>/tokens`. The home is the `YAKIIRE_HOME` of `env` alone, which the
+    caller fills with the resolved state dir. No message echoes a value. A missing URL and a
+    relative token file are left to their own refusals."""
+    if settings.gateway_url is not None:
+        url = require_gateway_url(settings)
+        if not url.startswith("https://") and _LOOPBACK_HTTP_RE.fullmatch(url) is None:
+            raise install_error(
+                "E_URL_SCHEME",
+                "the gateway URL must use https: plain http is allowed only for a loopback host",
+                {"reason": "cleartext_gateway_url"},
+            )
+    if _RESERVED_NAME_RE.fullmatch(vet_token_env(settings.token_env)) is None:
+        raise _refusal("token_env_not_reserved")
+    path = settings.token_file
+    if path is None or not os.path.isabs(path):
+        return
+    folder = _tokens_folder(env)
+    if folder is None or not _is_inside(path, folder):
+        raise _refusal("token_file_outside_home")

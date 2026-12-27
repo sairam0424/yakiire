@@ -23,7 +23,7 @@ from yakiire.install.roots import Roots
 from yakiire.install.runner import CommandRunner
 
 GOOD_URL: Final = "https://gateway.example.test:8443/mcp"
-TOKEN_ENV: Final = "YK_TEST_GATEWAY_TOKEN"
+TOKEN_ENV: Final = "YAKIIRE_GATEWAY_TEST_TOKEN"
 CANARY_TOKEN: Final = "canarytokenword"
 CONFIGURED: Final = McpConfig(gateway_url=GOOD_URL, token_env=TOKEN_ENV)
 

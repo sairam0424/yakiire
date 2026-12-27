@@ -106,10 +106,16 @@ def assert_not_leaked(token: str, *texts: str) -> None:
 
 
 def write_token_file(world: TempWorld, content: str, mode: int) -> Path:
-    path = world.root / "gateway.token"
+    path = world.yakiire_home / "tokens" / "gateway.token"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     path.chmod(mode)
     return path
+
+
+def home_env(world: TempWorld) -> dict[str, str]:
+    """Only the yakiire home: a token file is allowed under its `tokens` folder."""
+    return {"YAKIIRE_HOME": str(world.yakiire_home)}
 
 
 def file_settings(path: Path) -> McpConfig:
@@ -206,7 +212,7 @@ def test_at_s03_26_token_file_mode_0644_is_refused_before_any_request(
 ) -> None:
     path = write_token_file(world, AT_TOKEN + "\n", 0o644)
     client = FakeGateway()
-    result, factory = run_call(world, client, db, settings=file_settings(path), env={})
+    result, factory = run_call(world, client, db, settings=file_settings(path), env=home_env(world))
     assert result.exit_code == EXIT_USAGE
     assert result.stdout == ""
     assert result.stderr.startswith("error: E_GATEWAY_NOT_CONFIGURED: ")
@@ -222,7 +228,7 @@ def test_at_s03_26_token_file_mode_0600_proceeds_and_the_factory_gets_the_token(
 ) -> None:
     path = write_token_file(world, AT_TOKEN + "\n", 0o600)
     client = FakeGateway(results=[tool_result(structured=ROWS)])
-    result, factory = run_call(world, client, db, settings=file_settings(path), env={})
+    result, factory = run_call(world, client, db, settings=file_settings(path), env=home_env(world))
     assert result.exit_code == EXIT_OK, result.stderr
     assert factory.calls == [(GOOD_URL, AT_TOKEN)]
     assert [(call.server, call.tool) for call in client.calls] == [("srv", "tool")]
@@ -238,7 +244,9 @@ def test_at_s03_26_token_file_token_never_reaches_stdout_stderr_or_events(
 ) -> None:
     path = write_token_file(world, token + "\n", mode)
     client = FakeGateway(results=[tool_result(structured=ROWS)])
-    result, _factory = run_call(world, client, db, settings=file_settings(path), env={})
+    result, _factory = run_call(
+        world, client, db, settings=file_settings(path), env=home_env(world)
+    )
     assert result.exit_code == exit_code
     stored = [item.read_text(encoding="utf-8") for item in stored_results(world)]
     assert_not_leaked(token, result.stdout, result.stderr, event_text(db), *stored)
