@@ -190,6 +190,13 @@ PINS: Final = {
         "test_rows": 0,
         "test_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     },
+    "T14": {
+        "base": "f88d449e31585a2a22e60afc1c413da22cf13a30",
+        "src_rows": 1,
+        "src_digest": "54de2601e52ba98ae4b6f1c7e8a1df8c07f5c8c5894c3591c91d7d6a5d69f9d0",
+        "test_rows": 2,
+        "test_digest": "ab846d6a6471cd05191101858621fa95b2edf051a4810717dafd03b865ddccae",
+    },
 }
 
 
