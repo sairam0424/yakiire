@@ -3,9 +3,10 @@
 Order, as the spec has it: (1) the interval is at least 15 minutes; (2) the URL grammar is judged on
 EVERY run, before any git call, row or lock; (3) the marketplace row is written (a rejected URL
 never reaches it: an existing row stays, a first row gets a placeholder); (4) the lock of the sync
-jail is taken, a held one is a `skipped_locked` row; (5) freshness; (6) repo, remote sha, and when
-it differs fetch, archive, install (validated, and bound to the registered name, while it is
-still a stage), flip `current`, prune;
+jail is taken, a held one is a `skipped_locked` row; (5) freshness; (6) repo (what a killed fetch
+left in it is removed, so it cannot block this run's fetches), remote sha, and when it differs
+fetch, archive, install (validated, and bound to the registered name, while it is still a stage),
+flip `current`, prune;
 (7) the experiment feed (a fault is a note, the status stays `ok`); (8) the updater, only when
 allowed; (9) rows, then the event, then the state files, in that order; (10) the lock is released
 in a `finally`, on every path.
@@ -26,7 +27,9 @@ PROPOSALS where the spec is silent (listed in the PR notes):
   is the plain tier cap, the layer-driven cap of a scope is the CLI factory's job (U10).
 """
 
+import os
 import re
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -92,6 +95,9 @@ REJECTED_URL_PLACEHOLDER: Final = "rejected:url"
 SYNC_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"E_[A-Z0-9_]{1,40}")
 UNKNOWN_CODE: Final = "E_UNKNOWN"
 NATIVE_MODE: Final = "native"
+SHALLOW_LOCK: Final = "shallow.lock"
+PACK_FOLDER: Final = "objects/pack"
+TEMP_PACK_PREFIX: Final = "tmp_pack_"
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,6 +323,8 @@ def _release_step(
     from_sha = None if record is None else record.current_sha
     jail.mkdirs(name)
     deps.transport.ensure_repo(repo)
+    # here, not beside the fetch below: an unchanged release still fetches the feed
+    _clear_dead_fetch(deps.layout, name)
     remote = deps.transport.remote_sha(repo, url.text, ref)
     if remote is None:
         raise GitRunError("ref_missing", "ls-remote", -1, "")
@@ -328,6 +336,30 @@ def _release_step(
     install_archive(deps.layout, jail, name, sha, data, deps.caps, validate=_bound_to(name))
     flip_current(deps.layout, jail, name, release_name(sha), new_id=deps.new_id)
     return _Release(from_sha, sha, _pruned(deps, jail, name))
+
+
+def _clear_dead_fetch(layout: SyncLayout, name: str) -> None:
+    """Remove what a killed `git fetch` leaves in `repo.git`: `shallow.lock`, which makes every
+    later fetch exit 128, and half-written `tmp_pack_*` files. The caller holds the sync lock, so
+    the repository has one writer. Only a regular file is removed: a link or a folder of such a
+    name is left alone."""
+    repo = layout.repo_git(name).relative_to(layout.root).as_posix()
+    pack = f"{repo}/{PACK_FOLDER}"
+    jail = FsJail(layout.root, (repo, pack))
+    for leftover in (f"{repo}/{SHALLOW_LOCK}", *_temp_packs(jail, pack)):
+        info = jail.lstat(leftover)
+        if info is not None and stat.S_ISREG(info.st_mode):
+            jail.unlink(leftover)
+
+
+def _temp_packs(jail: FsJail, pack: str) -> tuple[str, ...]:
+    """The `tmp_pack_*` entries of the pack folder; a missing folder has none."""
+    try:
+        with jail.directory(pack) as folder:
+            names = os.listdir(folder)
+    except FileNotFoundError:
+        return ()
+    return tuple(f"{pack}/{entry}" for entry in names if entry.startswith(TEMP_PACK_PREFIX))
 
 
 def _bound_to(name: str) -> Callable[[Path], Catalog]:
