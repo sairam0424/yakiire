@@ -12,8 +12,9 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
 3. takes the scope lock around the sweep, the stage and the swap; a busy lock is a failed result,
    not an exception;
 4. sweeps the stage leftovers of a crash once per scope and applier (a failed sweep is a note);
-5. reads `recorded_sha256` from the store AT CALL TIME (the live row of that folder), so a second
-   agent on the shared folder finds the first agent's row and gets `noop` or `adopted`;
+5. reads `recorded_sha256` from the store AT CALL TIME (the live rows of that folder), so a second
+   agent on the shared folder finds the first agent's row and gets `noop` or `adopted`; the hash
+   the folder holds now wins when a row of it recorded it, so a stale link row refuses nothing;
 6. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
 7. maps the per-op install errors to a failed `OpResult`, and lets E_SECURITY_GATE, E_PATH_ESCAPE
    and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
@@ -28,7 +29,10 @@ op's stored target to be that path (E_PATH_ESCAPE `poisoned_target` before any w
 Claude link of a `symlink` row, deletes the shared folder only when no other live row shares it
 (`dir_links.rows_sharing_folder`, read from the store at that moment, so an earlier remove of the
 batch counts once it is recorded) and rewrites the exclude block without the skills that no live
-row owns any more. An undeletable folder or a foreign link is a failed result, not an exception.
+row owns any more. The last row deletes the folder only while it holds a tree some row of it
+recorded; else, or when it cannot be hashed, the folder is moved to `.yakiire/removed` of the
+scope root and the row is removed all the same (`force` deletes instead). An undeletable folder, a
+move that fails or a foreign link is a failed result, not an exception.
 
 Native and skip ops are refused with E_MODE_UNSUPPORTED (this applier writes folders). Recording
 the row is the caller's job. Library code: no process start of its own and no environment read.
@@ -49,6 +53,7 @@ from yakiire.install.dir_links import (
     apply_exclude,
     exclude_names,
     exclude_notes,
+    installed_hashes,
     link_claude,
     remove_dir,
     rows_sharing_folder,
@@ -65,7 +70,13 @@ from yakiire.install.seam import InstalledRow, OpResult, PlannedOp
 from yakiire.install.skillstore.exclude_block import ExcludeResult
 from yakiire.install.skillstore.locks import acquire_lock
 from yakiire.install.skillstore.stage import BeforeOpen
-from yakiire.install.skillstore.swap import PhaseHook, sweep_leftovers
+from yakiire.install.skillstore.swap import (
+    KEEP_FAILED,
+    KeepEdits,
+    PhaseHook,
+    current_hash,
+    sweep_leftovers,
+)
 from yakiire.install.store import InstallStore
 
 type ExcludeWriter = Callable[[Path, Sequence[str]], ExcludeResult]
@@ -243,6 +254,9 @@ class GatedDirectoryApplier:
         here = op_key(op)
         live = self._live_rows()
         others = [row for row in rows_sharing_folder(scope_root, name, live) if row.key != here]
+        keep = None
+        if not self._force:
+            keep = KeepEdits(installed_hashes(scope_root, name, self._all_rows()), self._ids.new())
         try:
             notes = remove_dir(
                 jail,
@@ -251,6 +265,7 @@ class GatedDirectoryApplier:
                 mode=op.mode,
                 stored=op.targets,
                 is_last_row=not others,
+                keep=keep,
             )
         except InstallError as error:
             if _is_per_op_remove_failure(error):
@@ -264,13 +279,24 @@ class GatedDirectoryApplier:
     def _live_rows(self) -> tuple[InstalledRow, ...]:
         return self._store.installs(include_removed=False)
 
-    def _recorded_sha256(self, scope_root: Path, name: str) -> str | None:
-        """The installed hash of the live row that owns this folder, read from the store now.
+    def _all_rows(self) -> tuple[InstalledRow, ...]:
+        return self._store.installs(include_removed=True)
 
-        A `symlink` row counts: its `target_path` is the link, but the folder it shares is the one.
+    def _recorded_sha256(self, scope_root: Path, name: str) -> str | None:
+        """The installed hash an install may replace in this folder, read from the store now.
+
+        None without a live row. A `symlink` row counts: its `target_path` is the link, but the
+        folder it shares is the one. Such a row goes stale when another agent updates the folder,
+        so the hash the folder holds wins when a row of it recorded that hash.
         """
-        shared = rows_sharing_folder(scope_root, name, self._live_rows())
-        return shared[0].installed_sha256 if shared else None
+        rows = self._all_rows()
+        shared = rows_sharing_folder(scope_root, name, rows)
+        if not shared:
+            return None
+        current = current_hash(scope_root.joinpath(*STORE_DIR, name))
+        if current is not None and current in installed_hashes(scope_root, name, rows):
+            return current
+        return shared[0].installed_sha256
 
     def _write_exclude(
         self,
@@ -296,7 +322,7 @@ class GatedDirectoryApplier:
 
 
 def _is_per_op_remove_failure(error: InstallError) -> bool:
-    if error.code in _REMOVE_PER_OP_CODES:
+    if error.code in _REMOVE_PER_OP_CODES or error.details.get(KEEP_FAILED):
         return True
     return error.code == "E_PATH_ESCAPE" and error.details.get("reason") in UNDELETABLE_REASONS
 
