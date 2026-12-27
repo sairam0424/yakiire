@@ -113,7 +113,7 @@ def load_or_create_token(telemetry_dir: Path, name: str) -> bytes:
 
 def _ensure_folder(folder: Path) -> None:
     try:
-        os.makedirs(folder.parent, exist_ok=True)
+        os.makedirs(folder.parent, mode=_DIR_MODE, exist_ok=True)
         os.mkdir(folder, _DIR_MODE)
         os.chmod(folder, _DIR_MODE)  # the umask may have taken bits away
     except FileExistsError:

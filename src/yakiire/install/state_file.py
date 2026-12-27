@@ -40,6 +40,9 @@ def ensure_private_directory(path: Path) -> None:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
+        # A mode reaches the last folder only, so a missing parent gets its own call.
+        if not os.path.lexists(path.parent):
+            os.makedirs(path.parent, mode=PRIVATE_DIR_MODE, exist_ok=True)
         os.makedirs(path, mode=PRIVATE_DIR_MODE, exist_ok=True)
         os.chmod(path, PRIVATE_DIR_MODE)
         info = os.lstat(path)
