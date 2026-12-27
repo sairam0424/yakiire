@@ -10,8 +10,11 @@ a scope the agents in the order of that scope's list (detected agents in canonic
 empty), then the items in config order, dependencies before their dependents.
 
 A user-scope item is planned for `cfg.user_agents` (the layers no repository wrote), a project item
-for `cfg.agents`. A prune keeps a user-scope row when a project layer moved its item to project
-scope while a user-side layer still asks for it, directly or as a dependency (S03 gate-5).
+for `cfg.agents`. A plugin that several requests lead to gets the agents of all of them, and user
+scope when any of them has it, down its dependencies: no parent narrows or moves what another needs.
+A prune keeps a user-scope row when a project layer moved its item to project scope while a
+user-side layer still asks for it, and keeps every user-scope row while a project file replaces the
+user's group, whose items are then not loaded (S03 gate-5).
 
 Known limit (S03 gate-4): a repo, dir or local layer may name a persona or a group. Their items are
 planned at user scope (D-S03-11), so a clone can change the user's global agent folders, which its
@@ -144,6 +147,16 @@ def _first_scope(request: ItemRequest, roots: Roots) -> ScopeRef:
     return scope_for_ref(request.declared_by[0] if request.declared_by else MANUAL, roots)
 
 
+def _merged(first: _Wanted, second: _Wanted) -> _Wanted:
+    """Two requests that lead to one plugin: the agents of both, user scope when either has it. A
+    direct request (no notes) keeps its name on the entry, else the request whose scope is taken."""
+    wider = second if (first.scope.scope, second.scope.scope) == ("project", "user") else first
+    named = next((w for w in (first, second) if not w.notes), wider)
+    one, two = first.request.agents, second.request.agents
+    agents = None if one is None or two is None else tuple(dict.fromkeys((*one, *two)))
+    return _Wanted(replace(named.request, agents=agents), wider.scope, named.notes)
+
+
 def _visit(
     name: str,
     wanted: _Wanted,
@@ -158,10 +171,12 @@ def _visit(
             f"plugin dependencies form a cycle at {printable(name)!r}",
             {"reason": "dependency_cycle", "chain": [*stack, name]},
         )
-    if name in found:
-        if not wanted.notes and found[name].notes:
-            found[name] = wanted  # a direct request replaces an earlier dependency entry
-        return
+    seen = found.get(name)
+    if seen is not None:
+        wanted = _merged(seen, wanted)
+        if (wanted.scope, wanted.request.agents) == (seen.scope, seen.request.agents):
+            found[name] = wanted
+            return  # else walk the dependencies again with the wider request
     plugin = catalog.plugin(name)
     if plugin is None:
         raise _unknown("plugin", name)
@@ -478,11 +493,7 @@ def _moved_from_user(
     """The items a user-side layer asks for, dependencies included, that are planned at project
     scope, each with the agents of its request (None = every agent)."""
     moved = {(e.request.kind, e.request.name) for e in entries if e.scope.scope == "project"}
-    own = replace(
-        cfg,
-        plugins=tuple(r for r in cfg.plugins if any(map(cfg.is_user_side, r.declared_by))),
-        skills=tuple(r for r in cfg.skills if any(map(cfg.is_user_side, r.declared_by))),
-    )
+    own = replace(cfg, plugins=cfg.user_plugins, skills=cfg.user_skills)
     plugins, skills, _ = _wanted_items(own, ctx.catalog, ctx.roots)
     return {
         key: e.request.agents
@@ -494,13 +505,19 @@ def _moved_from_user(
 def _kept_for_user(
     ctx: _Context,
     row: InstalledRow,
+    group_displaced: bool,
     moved: Mapping[_ItemKey, tuple[AgentId, ...] | None],
     user_agents: tuple[AgentId, ...],
 ) -> bool:
     """True for a user-scope row a prune must keep: only a project layer took it out of the plan.
-    A row for an agent the user's own layers left out is not kept."""
+    With the user's group displaced, what it holds is unknown, so every such row is kept. Else a
+    row for an agent the user's own layers left out is not kept."""
+    if row.scope != "user" or row.marketplace != ctx.catalog.name:
+        return False
+    if group_displaced:
+        return True
     key: _ItemKey = (row.kind, (row.plugin if row.kind == "plugin" else row.skill) or "")
-    if row.scope != "user" or row.marketplace != ctx.catalog.name or key not in moved:
+    if key not in moved:
         return False
     asked = moved[key]
     return row.agent in user_agents and (asked is None or row.agent in asked)
@@ -528,7 +545,7 @@ def _prune_ops(
         and row.status != "removed"
         and row.scope_root in scopes
         and row.agent in usable
-        and not _kept_for_user(ctx, row, moved, user_agents)
+        and not _kept_for_user(ctx, row, cfg.group_displaced, moved, user_agents)
     ]
 
 

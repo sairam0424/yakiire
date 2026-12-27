@@ -3,6 +3,7 @@ user's installs removed by `install --prune`. Each test reads real layer files f
 plans against the state that was applied before the repository's files appeared."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Final
 
 import pytest
@@ -148,9 +149,10 @@ def test_prune_keeps_the_user_copy_of_an_item_a_repository_also_names(
     assert _removed(after) == set()
 
 
-@pytest.mark.parametrize("named", ["tracing", "core-pr"])
+# a dependency a user item still needs stays at user scope; one only moved items need follows them
+@pytest.mark.parametrize(("named", "scope"), [("tracing", "project"), ("core-pr", "user")])
 def test_prune_keeps_the_user_copy_of_a_dependency_a_repository_moved(
-    world: TempWorld, roots: Roots, named: str
+    world: TempWorld, roots: Roots, named: str, scope: Scope
 ) -> None:
     needs = {"tracing": ["misc-utils"], "core-pr": ["misc-utils"]}
     catalog = build_catalog(world.root / "deps", dependencies=needs)
@@ -160,13 +162,144 @@ def test_prune_keeps_the_user_copy_of_a_dependency_a_repository_moved(
 
     after = _plan(catalog, roots, _resolve(world), before)
 
-    assert _agents(after, "misc-utils", "project") == AGENTS
+    assert _agents(after, "misc-utils", scope) == AGENTS
     assert _removed(after) == set()
+
+
+@pytest.mark.parametrize(
+    "item", ["{name: misc-utils, agents: [cursor]}", "{name: core-pr, agents: [cursor]}"]
+)
+def test_a_project_selection_narrows_no_dependency_of_a_user_item(
+    world: TempWorld, roots: Roots, item: str
+) -> None:
+    needs = {"tracing": ["misc-utils"], "core-pr": ["misc-utils"]}
+    catalog = build_catalog(world.root / "deps", dependencies=needs)
+    _marketplace(world, "personas/narrow.yaml", f"plugins: [{item}]\n")
+    _user(world, "plugins: [tracing]\n")
+    before = applied_state(_plan(catalog, roots, _resolve(world)))
+    _project(world, "personas: [narrow]\n")
+
+    after = _plan(catalog, roots, _resolve(world), before)
+
+    assert _agents(after, "misc-utils", "user") == AGENTS
+    assert _removed(after) == set()
+
+
+def test_a_dependency_two_user_items_share_gets_the_agents_of_both(
+    world: TempWorld, roots: Roots
+) -> None:
+    needs = {"tracing": ["misc-utils"], "core-pr": ["misc-utils"]}
+    catalog = build_catalog(world.root / "deps", dependencies=needs)
+    items = "{name: tracing, agents: [codex]}, {name: core-pr, agents: [cursor]}"
+    _user(world, f"plugins: [{items}]\n")
+    before = applied_state(_plan(catalog, roots, _resolve(world)))
+    _project(world, "plugins: [{name: core-pr, agents: [cursor]}]\n")
+
+    after = _plan(catalog, roots, _resolve(world), before)
+
+    assert _agents(after, "misc-utils", "user") == ("codex", "cursor")
+    assert _removed(after) == set()
+
+
+@pytest.mark.parametrize("named", ["core-pr", "misc-utils"])
+def test_a_repository_cannot_move_a_dependency_of_a_user_item_to_project_scope(
+    world: TempWorld, roots: Roots, named: str
+) -> None:
+    needs = {
+        "tracing": ["misc-utils"],
+        "core-pr": ["misc-utils"],
+        "misc-utils": ["data-analyst"],
+    }
+    catalog = build_catalog(world.root / "deps", dependencies=needs)
+    _user(world, "plugins: [tracing]\n")
+    _project(world, f"plugins: [{{name: {named}, agents: [cursor]}}]\n")
+
+    plan = _plan(catalog, roots, _resolve(world))
+
+    assert _agents(plan, "misc-utils", "user") == AGENTS
+    assert _agents(plan, "data-analyst", "user") == AGENTS
+
+
+@pytest.mark.parametrize("installed_from", ["group: eng\n", "plugins: [tracing]\n"])
+@pytest.mark.parametrize("place", [".yakiire.local.yaml", "services/.yakiire.local.yaml"])
+def test_a_project_file_that_replaces_the_user_group_gets_no_user_row_pruned(
+    world: TempWorld, market: Catalog, roots: Roots, place: str, installed_from: str
+) -> None:
+    _marketplace(world, "groups/eng.yaml", "plugins: [tracing]\n")
+    _marketplace(world, "groups/other.yaml", "plugins: [misc-utils]\n")
+    _user(world, installed_from)
+    before = applied_state(_plan(market, roots, _resolve(world)))
+    _user(world, "group: eng\n")
+    _project(world, "group: other\n", place)
+
+    cfg = _resolve(world)
+    after = _plan(market, roots, cfg, before)
+
+    assert cfg.group == "other"
+    assert _removed(after) == set()
+
+
+def test_a_group_the_environment_sets_is_the_users_own_choice_and_prunes(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _marketplace(world, "groups/eng.yaml", "plugins: [tracing]\n")
+    _marketplace(world, "groups/other.yaml", "plugins: [misc-utils]\n")
+    _user(world, "group: eng\n")
+    before = applied_state(_plan(market, roots, _resolve(world)))
+    _project(world, "group: eng\n", ".yakiire.local.yaml")
+
+    after = _plan(market, roots, _resolve(world, {"YAKIIRE_GROUP": "other"}), before)
+
+    assert _removed(after) == {("user", agent, "tracing") for agent in AGENTS}
+
+
+def test_a_skill_the_user_dropped_is_pruned_though_a_repository_names_it(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _user(world, "plugins: [tracing]\nskills: [slugify]\n")
+    before = applied_state(_plan(market, roots, _resolve(world)))
+    _user(world, "plugins: [tracing]\n")
+    _project(world, "skills: [slugify]\n")
+
+    after = _plan(market, roots, _resolve(world), before)
+
+    assert _removed(after) == {("user", agent, "slugify") for agent in AGENTS}
+
+
+def test_a_project_row_a_repository_narrows_away_is_pruned(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _user(world, "plugins: [tracing]\n")
+    _project(world, "plugins: [tracing]\n")
+    before = applied_state(_plan(market, roots, _resolve(world)))
+    _project(world, "agents: [cursor]\nplugins: [tracing]\n")
+
+    after = _plan(market, roots, _resolve(world), before)
+
+    assert _removed(after) == {("project", a, "tracing") for a in ("claude-code", "codex")}
+
+
+def test_a_user_row_of_another_marketplace_is_not_kept(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _user(world, "plugins: [tracing]\n")
+    applied = applied_state(_plan(market, roots, _resolve(world)))
+    before = replace(applied, rows=tuple(replace(r, marketplace="old") for r in applied.rows))
+    _project(world, "plugins: [tracing]\n")
+
+    after = _plan(market, roots, _resolve(world), before)
+
+    assert _removed(after) == {("user", agent, "tracing") for agent in AGENTS}
 
 
 @pytest.mark.parametrize(
     ("own", "repo"),
     [
+        ("plugins: [{name: tracing, agents: [codex]}]\n", "plugins: [tracing]\n"),
+        (
+            "plugins: [{name: tracing, agents: [codex]}]\n",
+            "plugins: [{name: tracing, agents: [cursor]}]\n",
+        ),
         ("agents: [codex]\nplugins: [tracing]\n", ""),
         ("agents: [codex]\nplugins: [tracing]\n", "plugins: [tracing]\n"),
         ("plugins: [{name: tracing, agents: [codex]}]\n", ""),

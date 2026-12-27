@@ -22,9 +22,11 @@ last-wins. A layer file is read through `core.safeio` (no symlink, no pipe, 256 
 company layer, `company:always-on`, after the company files (spec 5.3 step 5).
 
 A repository must not narrow what the user's own items are installed for (S03 gate-5), so the fold
-keeps a second union, `user_agents`, over the user-side documents alone: company, user and env ones,
-plus a persona or group that one of those names. Repo, dir and local documents are left out, and so
-is a persona or group that only they select.
+runs a second time over the user-side documents alone: company, user and env ones, plus a persona or
+group that one of those names. Repo, dir and local documents are left out, and so is a persona or
+group that only they select. That gives `user_agents`, `user_plugins` and `user_skills`. A project
+folder's local file is the one repository file that can replace the user's group (the group is
+last-wins): `group_displaced` says it did, so that a prune keeps the user's installs.
 """
 
 import os
@@ -124,7 +126,8 @@ class EffectiveConfig:
 
     `agents` is the union over every layer. `user_agents` is the union over the user-side layers,
     for the items of user scope: None means the same as `agents`, empty means every detected agent.
-    `user_selected` holds the `persona:` and `group:` refs that a company, user or env layer names.
+    `user_plugins` and `user_skills` are the items as the user-side layers alone ask for them.
+    `group_displaced` is True when a project file replaced the group a user or env layer set.
     """
 
     group: str | None
@@ -136,11 +139,9 @@ class EffectiveConfig:
     sync: SyncConfig
     mcp: McpConfig
     user_agents: tuple[AgentId, ...] | None = None
-    user_selected: frozenset[str] = frozenset()
-
-    def is_user_side(self, ref: str) -> bool:
-        """True when the layer `ref` is one that no repository wrote or selected on its own."""
-        return ref.partition(":")[0] in _USER_SIDE_KINDS or ref in self.user_selected
+    user_plugins: tuple[ItemRequest, ...] = ()
+    user_skills: tuple[ItemRequest, ...] = ()
+    group_displaced: bool = False
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -445,12 +446,13 @@ def _with_always_on(docs: Sequence[LayerDoc], catalog: Catalog) -> tuple[LayerDo
     return (*docs[: last_company + 1], promoted, *docs[last_company + 1 :])
 
 
-def _user_selected(docs: Sequence[LayerDoc]) -> frozenset[str]:
-    """The refs of the personas and the group that a company, user or env document names."""
+def _user_side(docs: Sequence[LayerDoc]) -> tuple[LayerDoc, ...]:
+    """Company, user and env documents, and the personas and the group that one of them names."""
     own = [doc for doc in docs if doc.kind in _USER_SIDE_KINDS]
     personas = (f"persona:{printable(name)}" for doc in own for name in doc.personas)
     groups = (f"group:{printable(doc.group)}" for doc in own if doc.group is not None)
-    return frozenset((*personas, *groups))
+    selected = frozenset((*personas, *groups))
+    return tuple(doc for doc in docs if doc.kind in _USER_SIDE_KINDS or doc.ref in selected)
 
 
 def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> EffectiveConfig:
@@ -465,14 +467,12 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
     group: str | None = None
     personas: tuple[str, ...] = ()
     agents: tuple[AgentId, ...] = ()
-    user_agents: tuple[AgentId, ...] = ()
-    selected = _user_selected(docs)
     for doc in docs:
         group = doc.group if doc.group is not None else group
         personas = _union(personas, doc.personas)
         agents = _union(agents, doc.agents)
-        if doc.kind in _USER_SIDE_KINDS or doc.ref in selected:
-            user_agents = _union(user_agents, doc.agents)
+    own = _user_side(docs)
+    own_group = next((doc.group for doc in reversed(own) if doc.group is not None), None)
     market = _patched(docs, "marketplace")
     return EffectiveConfig(
         group=group,
@@ -488,8 +488,10 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
         ),
         sync=_config_sync(_patched(docs, "sync")),
         mcp=_config_mcp(_patched(docs, "mcp")),
-        user_agents=user_agents,
-        user_selected=selected,
+        user_agents=tuple(dict.fromkeys(a for doc in own for a in doc.agents)),
+        user_plugins=_fold_items(own, "plugin"),
+        user_skills=_fold_items(own, "skill"),
+        group_displaced=own_group is not None and own_group != group,
     )
 
 
