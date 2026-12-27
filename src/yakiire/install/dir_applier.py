@@ -20,7 +20,8 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
 8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`;
    a foreign entry there is a failed result `E_TARGET_NOT_MANAGED`, the folder stays);
 9. for a project scope, rewrites the managed exclude block with the full sorted union of the live
-   project skills plus this one (the writer is injected; the default is `write_exclude_block`).
+   project skills plus this one (the writer is injected; the default is `write_exclude_block`). A
+   writer that refuses or meets an OSError is a note: the folder is placed and its row recorded.
 
 A `remove` op (W8-U5b) needs no token. It re-derives the scope root and the folder, requires the
 op's stored target to be that path (E_PATH_ESCAPE `poisoned_target` before any write), removes the
@@ -288,6 +289,9 @@ class GatedDirectoryApplier:
             )
         except InstallError as error:
             return (f"exclude-block-failed:{error.code}",)
+        except OSError as error:
+            # The folder is already placed or removed: a raise here would lose its row.
+            return (f"exclude-block-failed:{type(error).__name__}",)
         return exclude_notes(result, warning)
 
 

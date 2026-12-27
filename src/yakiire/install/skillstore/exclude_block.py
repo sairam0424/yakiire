@@ -3,7 +3,9 @@
 The block lists `/.agents/skills/<name>/`, `/.claude/skills/<name>` and the single entry
 `/.yakiire/tmp/`, each prefixed with the repository-relative scope root for a `dir` layer (the
 spec gives repository-root-relative paths only; that is a spec gap, marked here). It never touches
-a tracked `.gitignore`.
+a tracked `.gitignore`. A BEGIN line without
+its END line (a second BEGIN inside a block too) is `E_PATH_ESCAPE` with reason
+`unterminated_block`: nothing is written, on add and on remove, so no line of the user is lost.
 
 Where the file lives is decided with care (review LENS-5): git runs with an environment built from
 scratch (no GIT_DIR, GIT_WORK_TREE or other ambient variable, global and system config off,
@@ -307,7 +309,7 @@ def _rewrite_locked(
     existing = _read_exclude(path)
     text = "" if existing is None else existing.decode("utf-8", "surrogateescape")
     eol = "\r\n" if "\r\n" in text else "\n"
-    kept, had_block = _without_block(text.splitlines(keepends=True))
+    kept, had_block = _without_block(text.splitlines(keepends=True), path)
     if entries:
         if kept and not kept[-1].endswith(("\n", "\r")):
             kept[-1] += eol
@@ -321,17 +323,29 @@ def _rewrite_locked(
     return "written" if entries else "removed" if had_block else "noop"
 
 
-def _without_block(lines: list[str]) -> tuple[list[str], bool]:
+def _without_block(lines: list[str], path: Path) -> tuple[list[str], bool]:
+    """The lines outside every managed block, and whether there was one.
+
+    A BEGIN line without its END line, also a second BEGIN inside a block, is refused: where the
+    managed lines stop is then unknown, and the lines after them may be the user's own.
+    """
     kept: list[str] = []
     inside = found = False
     for line in lines:
         bare = line.rstrip("\r\n")
         if bare == BEGIN_MARKER:
+            if inside:
+                break  # the block before this line was never closed
             inside = found = True
         elif inside and bare == END_MARKER:
             inside = False
         elif not inside:
             kept.append(line)
+    if inside:
+        raise _refuse(
+            "unterminated_block",
+            f"{path} has a '{BEGIN_MARKER}' line without its '{END_MARKER}' line",
+        )
     return kept, found
 
 
