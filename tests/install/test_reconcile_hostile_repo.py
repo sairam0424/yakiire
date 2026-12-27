@@ -534,6 +534,7 @@ def test_a_stale_pin_of_a_replaced_user_group_never_reaches_a_row(
         _plan(catalog, roots, cfg)
 
     assert caught.value.code == "E_VERSION_CONFLICT"
+    assert "group:eng" in caught.value.message
 
 
 @pytest.mark.parametrize("name", ["tracing", "core-pr"])
@@ -658,3 +659,21 @@ def test_the_users_own_removal_prunes_inside_and_outside_a_repository(
     after = _plan(market, seen, cfg, before)
 
     assert _removed(after) == {("user", agent, "misc-utils") for agent in AGENTS}
+
+
+def test_a_repository_persona_cannot_strip_the_hand_made_mark_of_an_install(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _user(world, "plugins: [tracing]\n")
+    laid = applied_state(_plan(market, roots, _resolve(world)))
+    by_hand = tuple(replace(r, version="1.0.0", declared_by=("manual",)) for r in laid.rows)
+    _user(world, "")
+    _marketplace(world, "personas/data.yaml", "plugins: [tracing]\n")
+    _project(world, "personas: [data]\n")
+
+    inside = _plan(market, roots, _resolve(world), InstalledState(by_hand))
+    _project(world, "")
+    outside = _plan(market, roots, _resolve(world), applied_state(inside))
+
+    assert {(op.op, op.declared_by) for op in inside.ops} == {("update", ("manual",))}
+    assert _removed(outside) == set()

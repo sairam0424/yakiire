@@ -17,6 +17,7 @@ user-side layers ask for takes their agents and version, not those a project fil
 A prune also keeps every row whose key planning the user-side view alone produces (`user_plugins`,
 `user_skills`, `user_agents`): a project layer can move an item or replace the user's group, but it
 cannot take the user's install away. A row that neither plan produces is removed (S03 gate-5).
+Inside that project the user copy of a moved item stays as it is, neither installed nor updated.
 
 Known limit (S03 gate-4): a repo, dir or local layer may name a persona or a group. Their items are
 planned at user scope (D-S03-11), so a clone can change the user's global agent folders, which its
@@ -259,10 +260,10 @@ def _require_view_pins(cfg: EffectiveConfig, catalog: Catalog, planned: Sequence
             continue
         if (pin.name, pin.version) in declared or _apart(pin.agents, request.agents):
             continue
-        pinned = printable(str(pin.version))
+        pinned, by = printable(str(pin.version)), printable(", ".join(pin.declared_by))
         raise install_error(
             "E_VERSION_CONFLICT",
-            f"plugin {printable(pin.name)!r} is pinned to {pinned} "
+            f"plugin {printable(pin.name)!r} is pinned to {pinned} by {by} "
             f"but the catalog carries {printable(found.version)}",
             {"kind": "plugin", "name": pin.name, "versions": (pin.version, found.version)},
         )
@@ -383,6 +384,10 @@ def _decide(ctx: _Context, proto: PlannedOp) -> PlannedOp:
     row = ctx.state.find(op_key(proto))
     if row is None or row.status == "removed":
         return proto
+    if row.declared_by == (MANUAL,):
+        # a hand-made install keeps its mark: a layer that asks for it today, which a repository
+        # may have picked, must not get it pruned tomorrow
+        proto = replace(proto, declared_by=row.declared_by)
     condition = _condition(row, ctx.disk)
     if condition == "gone":
         return proto
