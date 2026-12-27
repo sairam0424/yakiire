@@ -17,6 +17,7 @@ from yakiire.install.errors import InstallError
 from yakiire.install.layers import EffectiveConfig, ResolveContext, load_layers, merge_layers
 from yakiire.install.plan_model import InstallPlan
 from yakiire.install.roots import Roots
+from yakiire.install.run_items import require_layer_pins
 from yakiire.install.seam import AgentId, InstalledState, ItemRequest, PlanOptions, Scope
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
@@ -510,6 +511,91 @@ def test_a_replaced_user_group_still_limits_agents_and_prunes_what_it_excludes(
     assert _agents(after, "tracing", "user") == ()
     excluded = ("claude-code", "cursor")
     assert _removed(after) == {("user", a, n) for a in excluded for n in ("misc-utils", "tracing")}
+
+
+def _pinning_group(world: TempWorld, named: str, in_repository: bool) -> None:
+    _marketplace(world, "groups/eng.yaml", "plugins: [{name: tracing, version: 0.0.1}]\n")
+    _marketplace(world, "groups/other.yaml", f"plugins: [{named}]\n")
+    _user(world, "group: eng\n")
+    if in_repository:
+        _project(world, "group: other\n", ".yakiire.local.yaml")
+
+
+@pytest.mark.parametrize("named", ["tracing", "core-pr", "{name: tracing, version: 1.4.0}"])
+def test_a_stale_pin_of_a_replaced_user_group_never_reaches_a_row(
+    world: TempWorld, roots: Roots, named: str
+) -> None:
+    catalog = build_catalog(world.root / "deps", dependencies={"core-pr": ["tracing"]})
+    _pinning_group(world, named, True)
+    cfg = _resolve(world)
+    require_layer_pins(cfg, catalog, agent=None)
+
+    with pytest.raises(InstallError) as caught:
+        _plan(catalog, roots, cfg)
+
+    assert caught.value.code == "E_VERSION_CONFLICT"
+
+
+@pytest.mark.parametrize("name", ["tracing", "core-pr"])
+def test_an_install_by_name_is_held_to_the_pin_of_a_replaced_user_group(
+    world: TempWorld, roots: Roots, name: str
+) -> None:
+    catalog = build_catalog(world.root / "deps", dependencies={"core-pr": ["tracing"]})
+    _pinning_group(world, "misc-utils", True)
+    typed = ItemRequest("plugin", name, declared_by=("manual:user",))
+    cfg = replace(_resolve(world), plugins=(typed,), skills=())
+
+    with pytest.raises(InstallError) as caught:
+        _plan(catalog, roots, cfg)
+
+    assert caught.value.code == "E_VERSION_CONFLICT"
+
+
+def test_a_pin_for_another_agent_does_not_hold_an_install_by_name(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _user(world, "plugins: [{name: tracing, version: 0.0.1, agents: [codex]}]\n")
+    typed = ItemRequest("plugin", "tracing", agents=("claude-code",), declared_by=("manual:user",))
+    cfg = replace(_resolve(world), plugins=(typed,), skills=())
+
+    assert _agents(_plan(market, roots, cfg), "tracing", "user") == ("claude-code",)
+
+
+def test_outside_a_repository_the_layer_check_refuses_the_pin_and_planning_is_unchanged(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _pinning_group(world, "tracing", False)
+    cfg = _resolve(world)
+    assert _agents(_plan(market, roots, cfg), "tracing", "user") == AGENTS
+
+    with pytest.raises(InstallError) as caught:
+        require_layer_pins(cfg, market, agent=None)
+
+    assert caught.value.code == "E_VERSION_CONFLICT"
+
+
+def test_a_stale_pin_of_an_item_the_plan_does_not_write_blocks_nothing(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _pinning_group(world, "core-pr", True)
+
+    plan = _plan(market, roots, _resolve(world))
+
+    assert _agents(plan, "core-pr", "user") == AGENTS
+    assert _agents(plan, "tracing", "user") == ()
+
+
+def test_a_current_pin_of_a_replaced_user_group_is_planned_as_the_catalog_version(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _marketplace(world, "groups/eng.yaml", "plugins: [{name: tracing, version: 1.4.0}]\n")
+    _marketplace(world, "groups/other.yaml", "plugins: [tracing]\n")
+    _user(world, "group: eng\n")
+    _project(world, "group: other\n", ".yakiire.local.yaml")
+
+    plan = _plan(market, roots, _resolve(world))
+
+    assert _user_scope(plan, "tracing") == {(agent, "1.4.0") for agent in AGENTS}
 
 
 def test_a_company_file_cannot_name_a_group_a_project_could_replace(world: TempWorld) -> None:

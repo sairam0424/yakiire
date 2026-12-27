@@ -242,6 +242,32 @@ def _as_user_asks(
     )
 
 
+def _apart(one: tuple[AgentId, ...] | None, two: tuple[AgentId, ...] | None) -> bool:
+    return one is not None and two is not None and not set(one) & set(two)
+
+
+def _require_view_pins(cfg: EffectiveConfig, catalog: Catalog, planned: Sequence[_Wanted]) -> None:
+    """Refuse a planned plugin whose stale pin only the user-side view holds: a pin of the user's
+    replaced group (see `layers`), which `run_items.require_layer_pins` does not read. It holds by
+    name, so for a dependency and a hand-typed install too. A pin that is in `cfg.plugins` is left
+    to that check."""
+    declared = {(item.name, item.version) for item in cfg.plugins}
+    pins = {item.name: item for item in cfg.user_plugins}
+    for request in (entry.request for entry in planned):
+        pin, found = pins.get(request.name), catalog.plugin(request.name)
+        if pin is None or found is None or pin.version in (None, found.version):
+            continue
+        if (pin.name, pin.version) in declared or _apart(pin.agents, request.agents):
+            continue
+        pinned = printable(str(pin.version))
+        raise install_error(
+            "E_VERSION_CONFLICT",
+            f"plugin {printable(pin.name)!r} is pinned to {pinned} "
+            f"but the catalog carries {printable(found.version)}",
+            {"kind": "plugin", "name": pin.name, "versions": (pin.version, found.version)},
+        )
+
+
 def _wanted_items(
     cfg: EffectiveConfig, catalog: Catalog, roots: Roots
 ) -> tuple[tuple[_Wanted, ...], tuple[_Wanted, ...], list[PlanWarning]]:
@@ -254,6 +280,7 @@ def _wanted_items(
         _merged(w, own[key]) if key in own and not _hand_made(w.request) else w
         for key, w in found.items()
     )
+    _require_view_pins(cfg, catalog, plugins)
     skills: list[_Wanted] = []
     for request in _as_user_asks(cfg.skills, cfg.user_skills, roots):
         _check_marketplace(request, catalog)
