@@ -7,8 +7,10 @@ Six checks, with the short ids of `CHECK_IDS` (`core.doctor` stamps the module n
     marketplace-fresh  warn when a marketplace last synced more than 2 x its interval ago, by the
                        injected clock; skip when nothing was ever synced
     drift              each recorded target against its recorded hash (a read-only folder hash of
-                       the first 64 non-native rows, links refused); a link or special file is a
-                       fail. A link row is judged against the layout, never against the link: it
+                       the first 64 rows, links refused); a link or special file is a fail. A
+                       native row counts only when its folder is under `<home>/native/claude`, which
+                       Claude loads in place; the agent keeps its own copies of the others. A link
+                       row is judged against the layout, never against the link: it
                        must be the managed relative link of its scope root, and the shared folder
                        behind it is hashed. Neither `.claude` nor `.claude/skills` may be a link
                        (one exception: `.claude/skills` as the link to the shared folder root of
@@ -70,6 +72,12 @@ MS_PER_MINUTE: Final = 60_000
 # the layout of `adapters.base`, copied because this module imports no engine module
 CLAUDE_LINK_DIR: Final = ".claude/skills"
 STORE_DIR: Final = ".agents/skills"
+# under the home: the folder `native_source` publishes and Claude loads plugins from, same reason
+PUBLISHED_DIR: Final = ("native", "claude")
+READS_OTHER_NOTE: Final = (
+    "; the copy Claude reads differs from the recorded one: another project or scope may have "
+    "installed another version"
+)
 
 RUN_INSTALL_HINT: Final = "run yakiire install"
 RUN_SYNC_HINT: Final = "run yakiire sync"
@@ -82,6 +90,8 @@ BUDGET_MESSAGE: Final = "not computable from the state files"
 
 type _Seen = Literal["intact", "drifted", "missing", "unreadable", "hostile"]
 _PROBLEMS: Final[tuple[_Seen, ...]] = ("hostile", "drifted", "missing", "unreadable")
+# the problems that show the folder no longer holds what was recorded
+_CHANGED: Final[frozenset[_Seen]] = frozenset({"hostile", "drifted", "missing"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +141,7 @@ def run_checks(
     return (
         _check_agents(files),
         _check_fresh(files, now_ms),
-        _check_drift(files, hasher or FolderHasher()),
+        _check_drift(files, hasher or FolderHasher(), home),
         _check_lock(files),
         _check_duplicates(files),
         Outcome(BUDGET_CHECK, Status.SKIP, BUDGET_MESSAGE),
@@ -374,24 +384,48 @@ def _observe(record: Mapping[str, object], hasher: _Manifester) -> _Seen:
     return _observe_folder(target, record.get("installed_sha256"), hasher)
 
 
-def _check_drift(files: _Files, hasher: _Manifester) -> Outcome:
+def _is_published(record: Mapping[str, object], root: str) -> bool:
+    """True when the recorded folder is under `root`, the published folder of the state home.
+
+    The target is compared as written and again with its parent resolved: a home spelled through
+    a link still matches, and a linked folder inside `root` cannot take a row out of the check.
+    The folder itself is never resolved, so a link in its place is still seen as a link.
+    """
+    target = record.get("target_path")
+    if not (isinstance(target, str) and os.path.isabs(target)):
+        return False
+    path = os.path.normpath(target)
+    resolved = os.path.join(_real(os.path.dirname(path)), os.path.basename(path))
+    return path.startswith(os.path.join(os.path.normpath(root), "")) or resolved.startswith(
+        os.path.join(_real(root), "")
+    )
+
+
+def _check_drift(files: _Files, hasher: _Manifester, home: Path) -> Outcome:
     if (gone := _unavailable(DRIFT_CHECK, files.install_state)) is not None:
         return gone
     records = _records(files.install_state)
     if not records:
         return Outcome(DRIFT_CHECK, Status.SKIP, NO_INSTALL_MESSAGE, RUN_INSTALL_HINT)
-    # native rows are filtered out BEFORE the cap, so they never use up the rows that are checked
-    checkable = [item for item in records if item.get("mode") != "native"]
+    # other native rows are filtered out BEFORE the cap, so they never use up the checked rows
+    root = os.path.join(home, *PUBLISHED_DIR)
+    checkable = [
+        item for item in records if item.get("mode") != "native" or _is_published(item, root)
+    ]
     if not checkable:
         message = "only native installs are recorded; the agent verifies those"
         return Outcome(DRIFT_CHECK, Status.SKIP, message)
     reached = checkable[:MAX_DRIFT_ROWS]
     unverified = len(checkable) - len(reached)
     seen: dict[_Seen, list[str]] = {}
+    note = ""
     for record in reached:
         target = record.get("target_path")
         shown = target if isinstance(target, str) else "(no path)"
-        seen.setdefault(_observe(record, hasher), []).append(shown)
+        state = _observe(record, hasher)
+        seen.setdefault(state, []).append(shown)
+        if record.get("mode") == "native" and state in _CHANGED:
+            note = READS_OTHER_NOTE
     more = (
         f"; {unverified} more not verified (only the first {MAX_DRIFT_ROWS} are checked)"
         if unverified
@@ -402,7 +436,7 @@ def _check_drift(files: _Files, hasher: _Manifester) -> Outcome:
         message = f"{len(reached)} recorded install(s) match{more}"
         return Outcome(DRIFT_CHECK, Status.WARN if unverified else Status.PASS, message)
     paths = [path for state in _PROBLEMS for path in seen.get(state, [])]
-    message = f"{detail} of {len(reached)} recorded install(s): {_listed(paths)}{more}"
+    message = f"{detail} of {len(reached)} recorded install(s): {_listed(paths)}{note}{more}"
     if seen.get("hostile"):
         return Outcome(DRIFT_CHECK, Status.FAIL, message, LOOK_FIRST_HINT)
     return Outcome(DRIFT_CHECK, Status.WARN, message, RESTORE_HINT)
