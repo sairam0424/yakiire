@@ -3,9 +3,10 @@
 Order, as the spec has it: (1) the interval is at least 15 minutes; (2) the URL grammar is judged on
 EVERY run, before any git call, row or lock; (3) the marketplace row is written (a rejected URL
 never reaches it: an existing row stays, a first row gets a placeholder); (4) the lock of the sync
-jail is taken, a held one is a `skipped_locked` row; (5) freshness; (6) repo, remote sha, and when
-it differs fetch, archive, install (validated, and bound to the registered name, while it is
-still a stage), flip `current`, prune;
+jail is taken, a held one is a `skipped_locked` row; (5) freshness; (6) repo (what a killed fetch
+left in it is removed, so it cannot block this run's fetches), remote sha, and when it differs
+fetch, archive, install (validated, and bound to the registered name, while it is still a stage),
+flip `current`, prune;
 (7) the experiment feed (a fault is a note, the status stays `ok`); (8) the updater, only when
 allowed; (9) rows, then the event, then the state files, in that order; (10) the lock is released
 in a `finally`, on every path.
@@ -20,13 +21,17 @@ PROPOSALS where the spec is silent (listed in the PR notes):
   run proceeds even when `last_ok_at` is still inside the interval (a retry beats a hidden fault);
 - `partial` is true when the updater reported errors or failed candidates (exit status 4);
 - a prune failure after the flip is the note `prune_failed`, not a failed sync (`current` moved);
+- a killed fetch's leftovers that cannot be removed are the note `fetch_leftovers_not_cleared`, not
+  a failed sync (a run that fails later reports that failure only);
 - the skills the feed may touch are those of this marketplace's rows (`feed_scope`): skills-dir
   and symlink rows are wanted, a skill reached only through a native row gets the native note;
 - the catalog the feed gates against is `deps.cap_catalog(load_catalog(current))`; `cap_by_tier`
   is the plain tier cap, the layer-driven cap of a scope is the CLI factory's job (U10).
 """
 
+import os
 import re
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -92,6 +97,10 @@ REJECTED_URL_PLACEHOLDER: Final = "rejected:url"
 SYNC_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"E_[A-Z0-9_]{1,40}")
 UNKNOWN_CODE: Final = "E_UNKNOWN"
 NATIVE_MODE: Final = "native"
+SHALLOW_LOCK: Final = "shallow.lock"
+PACK_FOLDER: Final = "objects/pack"
+TEMP_PACK_PREFIX: Final = "tmp_pack_"
+LEFTOVERS_NOTE: Final = "fetch_leftovers_not_cleared"
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,18 +325,45 @@ def _release_step(
     repo = deps.layout.repo_git(name)
     from_sha = None if record is None else record.current_sha
     jail.mkdirs(name)
+    # before `git init`, and before the unchanged-release return below, which still fetches the feed
+    notes = _clear_dead_fetch(deps.layout, name)
     deps.transport.ensure_repo(repo)
     remote = deps.transport.remote_sha(repo, url.text, ref)
     if remote is None:
         raise GitRunError("ref_missing", "ls-remote", -1, "")
     remote = check_sha(remote)
     if from_sha == remote and current_sha12(deps.layout, name) == release_name(remote):
-        return _Release(from_sha, remote, ())
+        return _Release(from_sha, remote, notes)
     sha = check_sha(deps.transport.fetch(repo, url.text, ref))
     data = deps.transport.archive(repo, sha, max_bytes=archive_output_limit(deps.caps))
     install_archive(deps.layout, jail, name, sha, data, deps.caps, validate=_bound_to(name))
     flip_current(deps.layout, jail, name, release_name(sha), new_id=deps.new_id)
-    return _Release(from_sha, sha, _pruned(deps, jail, name))
+    return _Release(from_sha, sha, (*notes, *_pruned(deps, jail, name)))
+
+
+def _clear_dead_fetch(layout: SyncLayout, name: str) -> tuple[str, ...]:
+    """Remove what a killed `git fetch` leaves in `repo.git`: `shallow.lock`, which makes every
+    later fetch exit 128, and half-written `tmp_pack_*` files. The caller holds the sync lock, so
+    the repository has one writer. Only a regular file is removed: a link or a folder of such a
+    name is left alone.
+
+    `objects/pack` is made here, before `git init`: the jail creates it 0755, while git under umask
+    002 would create folders the jail refuses to use. Best effort: a repository the jail still
+    refuses (writable by a group or by others, or with a linked folder) is a note, not a failure."""
+    repo = layout.repo_git(name).relative_to(layout.root).as_posix()
+    pack = f"{repo}/{PACK_FOLDER}"
+    jail = FsJail(layout.root, (repo, pack))
+    try:
+        with jail.directory(pack, create=True) as folder:
+            names = os.listdir(folder)
+        temp_packs = (f"{pack}/{entry}" for entry in names if entry.startswith(TEMP_PACK_PREFIX))
+        for leftover in (f"{repo}/{SHALLOW_LOCK}", *temp_packs):
+            info = jail.lstat(leftover)
+            if info is not None and stat.S_ISREG(info.st_mode):
+                jail.unlink(leftover)
+    except (InstallError, OSError):
+        return (LEFTOVERS_NOTE,)
+    return ()
 
 
 def _bound_to(name: str) -> Callable[[Path], Catalog]:

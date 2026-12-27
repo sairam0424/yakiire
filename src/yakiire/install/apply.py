@@ -70,6 +70,9 @@ typed failure of one agent does not stop the others (the report then exits 4), e
 failure (`apply_report.is_security_failure`), after which the remaining ops are reported as skipped
 with the note `halted_after_security_failure`; the report keeps exit 3 or 1 (`ApplyReport`).
 
+THE APPLY LOCK. Every changing op runs under the lock of its scope, record included; the lock
+and the live-row check of the updater are in `apply_locks`.
+
 RECORDING happens per op, before the next op runs, through `InstallRecorder.record` (one
 transaction per op): the second agent of a shared folder reads the first agent's row and finds the
 folder alone. A database failure after the swap leaves the directory and reports the op as failed
@@ -99,6 +102,7 @@ from yakiire.core.ids import UlidGenerator
 from yakiire.install import native_apply
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
 from yakiire.install.adapters.claude import RegisteredPlugin, RegistryRead
+from yakiire.install.apply_locks import APPLY_LOCK_TIMEOUT_S, removed_meanwhile, take_apply_lock
 from yakiire.install.apply_report import (
     LOCK_BUSY,
     REASON_RECORD_FAILED,
@@ -136,6 +140,7 @@ from yakiire.install.reconcile import CLAUDE_DIR
 from yakiire.install.registry_guard import guard_destructive
 from yakiire.install.roots import Roots
 from yakiire.install.seam import AgentId, InstalledRow, OpResult, PlannedOp
+from yakiire.install.skillstore.locks import acquire_lock
 from yakiire.install.store import InstallRecorder, InstallStore, RecordOutcome
 from yakiire.install.targets import refuse_poisoned
 
@@ -181,6 +186,8 @@ class ApplyOptions:
     force: bool = False
     dry_run: bool = False
     native_policy: NativePolicy = "verify"
+    require_live_row: bool = False  # an update of a removed item is refused (the updater)
+    lock_timeout_s: float = APPLY_LOCK_TIMEOUT_S
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,9 +440,35 @@ def _run_op(
     ctx: ApplyContext,
     folders: frozenset[Path],
 ) -> _Step:
+    """One op; a changing one runs under the apply lock of its scope, record included."""
     if op.op in PASSIVE_OPS:
         return _passive(op, ctx)
     adapter = adapters[op.agent]
+    try:
+        lock = take_apply_lock(
+            op, ctx.roots, ctx.jail_for, timeout_s=ctx.options.lock_timeout_s, acquire=acquire_lock
+        )
+    except InstallError as error:
+        if error.details.get("reason") != LOCK_BUSY:
+            return _Step(OpOutcome(op, "failed", error=error))
+        busy = OpResult(op, False, error_code=error.code, notes=(LOCK_BUSY,))
+        return _failed_result(op, busy, ctx)
+    with lock:
+        gone = removed_meanwhile(
+            op,
+            require_live_row=ctx.options.require_live_row,
+            find_row=lambda: _existing_row(ctx.store, op),
+            item=_item_of(op),
+        )
+        if gone is not None:
+            return _Step(OpOutcome(op, "failed", error=gone))
+        return _locked_op(op, adapter, ctx, folders)
+
+
+def _locked_op(
+    op: PlannedOp, adapter: AgentAdapter, ctx: ApplyContext, folders: frozenset[Path]
+) -> _Step:
+    """The changing op itself; only `_run_op`, which holds the apply lock, calls it."""
     if op.mode == "native" and op.op in VERIFIED_OPS:
         return _published_native(op, adapter, ctx)
     step = _changed(op, adapter, ctx, folders)

@@ -2,11 +2,17 @@
 
 Order of the sources: the company layer (built-in `defaults.yaml`, then `<mk>/config/company.yaml`),
 the persona files in listed order, the group file, the repo file, the dir files root-first, the
-user file, the local files (`<repo>/.yakiire.local.yaml`, then `<cwd>/.yakiire.local.yaml`). The
-group and the personas are read first from company, repo, dir, user, local and the two variables
-`YAKIIRE_GROUP` and `YAKIIRE_PERSONAS` (the pre-pass): the group is last-wins (the variable beats
-every file, then local, user, the deepest dir, repo), the personas are a union with the variable
-last. The environment is a mapping handed in by the caller; nothing here reads the process one.
+user file, the local files (`<repo>/.yakiire.local.yaml`, then `<cwd>/.yakiire.local.yaml`, then
+`<yakiire home>/local.yaml`). The group and the personas are read first from company, repo, dir,
+user, local and the two variables `YAKIIRE_GROUP` and `YAKIIRE_PERSONAS` (the pre-pass): the group
+is last-wins (the variable beats every file, then local, user, the deepest dir, repo), the personas
+are a union with the variable last. The environment is a mapping handed in by the caller; nothing
+here reads the process one.
+
+`marketplace.max_tier` comes from `<yakiire home>/local.yaml` alone (D-4 as changed on 26 December
+2026): a repository can commit the `.yakiire.local.yaml` of a project folder, so the key is refused
+there. The home file holds `version` and `marketplace` only, and a cap in it needs its own
+`marketplace.name`, so that no other file chooses which catalog the cap binds to.
 
 The fold only adds. A plugin or skill is seen first in one layer and later in others: each later
 layer is appended to its `declared_by`, its `agents` are unioned (no list means every agent, and
@@ -14,6 +20,13 @@ that stays), and two pins must agree (`E_VERSION_CONFLICT` names both layers). S
 last-wins. A layer file is read through `core.safeio` (no symlink, no pipe, 256 KiB at most) and
 `core.strictyaml`. Given the catalog, `merge_layers` adds its always-on plugins as a synthetic
 company layer, `company:always-on`, after the company files (spec 5.3 step 5).
+
+A repository must not narrow or remove what the user's own items are installed for (S03 gate-5), so
+the fold runs a second time over the user-side documents alone: company, user and env ones, plus the
+personas and the group that those name. Repo, dir and local documents are left out, and so is a
+persona or group that only they select. That gives `user_agents`, `user_plugins` and `user_skills`.
+A project folder's local file is the one repository file that can replace the user's group (the
+group is last-wins). The replaced group's file is then still loaded, for this second fold alone.
 """
 
 import os
@@ -47,9 +60,14 @@ YAKIIRE_DIR: Final = ".yakiire"
 LAYER_FILE: Final = "yakiire.yaml"
 LOCAL_FILE: Final = ".yakiire.local.yaml"
 USER_FILE: Final = "user.yaml"
+HOME_LOCAL_FILE: Final = "local.yaml"
+# what a `local` layer can declare besides `marketplace`; the home file may set none of these
+_NOT_IN_HOME_LOCAL: Final = ("group", "personas", "agents", "plugins", "skills", "sync")
 ENV_GROUP: Final = "YAKIIRE_GROUP"
 ENV_PERSONAS: Final = "YAKIIRE_PERSONAS"
 ALWAYS_ON_REF: Final = "company:always-on"
+# the kinds no repository can write; a persona or group is user-side only when one of them names it
+_USER_SIDE_KINDS: Final = frozenset({"company", "user", "env"})
 _ENV_SPLIT: Final = re.compile(r"[,\s]+")
 _UNREADABLE: Final[Mapping[Reason, str]] = MappingProxyType(
     {
@@ -104,7 +122,12 @@ class McpConfig:
 
 @dataclass(frozen=True, slots=True)
 class EffectiveConfig:
-    """The folded configuration (spec 4.4)."""
+    """The folded configuration (spec 4.4).
+
+    `agents` is the union over every layer. `user_agents` is the union over the user-side layers,
+    for the items of user scope: None means the same as `agents`, empty means every detected agent.
+    `user_plugins` and `user_skills` are the items as the user-side layers alone ask for them.
+    """
 
     group: str | None
     personas: tuple[str, ...]
@@ -114,6 +137,9 @@ class EffectiveConfig:
     marketplace: MarketplaceRef
     sync: SyncConfig
     mcp: McpConfig
+    user_agents: tuple[AgentId, ...] | None = None
+    user_plugins: tuple[ItemRequest, ...] = ()
+    user_skills: tuple[ItemRequest, ...] = ()
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -191,10 +217,50 @@ def _local_docs(root: Path | None, cwd: Path) -> tuple[LayerDoc, ...]:
     found: list[LayerDoc | None] = []
     for folder in folders:
         prefix = "" if folder == base else f"{printable(_relative(base, folder))}/"
-        found.append(
-            read_layer(folder / LOCAL_FILE, "local", f"local:{prefix}{LOCAL_FILE}", folder)
-        )
+        found.append(_project_local_doc(folder, f"local:{prefix}{LOCAL_FILE}"))
     return tuple(doc for doc in found if doc is not None)
+
+
+def _project_local_doc(folder: Path, ref: str) -> LayerDoc | None:
+    """`<folder>/.yakiire.local.yaml`, which the repository may have committed: no tier cap."""
+    doc = read_layer(folder / LOCAL_FILE, "local", ref, folder)
+    if doc is not None and "max_tier" in doc.marketplace:
+        raise fail(
+            "E_CONFIG_FORBIDDEN_KEY",
+            ref,
+            "key 'marketplace.max_tier' is not allowed in a project folder: set it in"
+            f" {HOME_LOCAL_FILE} in the yakiire home",
+            key="marketplace.max_tier",
+            kind="local",
+        )
+    return doc
+
+
+def _home_local_docs(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
+    """`<yakiire home>/local.yaml`: the one file that may cap the marketplace."""
+    ref = f"local:{HOME_LOCAL_FILE}"
+    doc = read_layer(ctx.yakiire_home / HOME_LOCAL_FILE, "local", ref)
+    if doc is None:
+        return ()
+    for key in _NOT_IN_HOME_LOCAL:
+        if getattr(doc, key):
+            raise fail(
+                "E_CONFIG_FORBIDDEN_KEY",
+                ref,
+                f"key {key!r} is not allowed: this file holds only version and marketplace",
+                key=key,
+                kind="local",
+            )
+    market = doc.marketplace
+    if market.get("max_tier") is not None and market.get("name") is None:
+        raise fail(
+            "E_CONFIG_PARSE",
+            ref,
+            "marketplace.name: is needed beside max_tier, to say which catalog the cap is for",
+            reason="value",
+            key="marketplace.name",
+        )
+    return (doc,)
 
 
 def _env_docs(env: Mapping[str, str]) -> tuple[LayerDoc, ...]:
@@ -238,21 +304,35 @@ def _unknown(code: str, what: str, name: str) -> InstallError:
     )
 
 
+def _last_group(docs: Sequence[LayerDoc]) -> str | None:
+    return next((doc.group for doc in reversed(docs) if doc.group is not None), None)
+
+
 def load_layers(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
-    """Every layer that exists for `ctx`, in the order of spec 5.3 step 3 (the fold's order)."""
+    """Every layer that exists for `ctx`, in the order of spec 5.3 step 3 (the fold's order).
+
+    When a project file replaced the group `user.yaml` names, that group's file is returned too, as
+    a `user` document before the group in effect; `merge_layers` folds it into the user-side view
+    alone (S03 gate-5). The env variable beats every file, so only the group of the user file can
+    be lost.
+    """
     cwd = real(ctx.cwd)
     root = repo_root.find_repo_root(cwd)
     company = _company_docs(ctx)
     project = _repo_docs(root, cwd)
     user = _user_docs(ctx)
-    local = _local_docs(root, cwd)
+    local = (*_local_docs(root, cwd), *_home_local_docs(ctx))
     env = _env_docs(ctx.env)
     prepass = (*company, *project, *user, *local, *env)
-    group = next((d.group for d in reversed(prepass) if d.group is not None), None)
+    own_group = _last_group([d for d in prepass if d.kind in _USER_SIDE_KINDS])
+    group = _last_group(prepass)
     names = tuple(dict.fromkeys(n for d in prepass for n in d.personas))
     personas = tuple(_persona_doc(ctx, name) for name in names)
+    replaced: tuple[LayerDoc, ...] = ()
+    if own_group is not None and own_group != group:
+        replaced = (replace(_group_doc(ctx, own_group), kind="user"),)
     groups = () if group is None else (_group_doc(ctx, group),)
-    return (*company, *personas, *groups, *project, *user, *local, *env)
+    return (*company, *personas, *replaced, *groups, *project, *user, *local, *env)
 
 
 # --- folding ------------------------------------------------------------------------------------
@@ -378,6 +458,15 @@ def _with_always_on(docs: Sequence[LayerDoc], catalog: Catalog) -> tuple[LayerDo
     return (*docs[: last_company + 1], promoted, *docs[last_company + 1 :])
 
 
+def _user_side(docs: Sequence[LayerDoc]) -> tuple[LayerDoc, ...]:
+    """Company, user and env documents, and the personas and the group that one of them names."""
+    own = [doc for doc in docs if doc.kind in _USER_SIDE_KINDS]
+    personas = (f"persona:{printable(name)}" for doc in own for name in doc.personas)
+    groups = (f"group:{printable(doc.group)}" for doc in own if doc.group is not None)
+    selected = frozenset((*personas, *groups))
+    return tuple(doc for doc in docs if doc.kind in _USER_SIDE_KINDS or doc.ref in selected)
+
+
 def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> EffectiveConfig:
     """Fold `docs` (in layer order) into one configuration. Pure: no file, no environment.
 
@@ -387,11 +476,15 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
     """
     if catalog is not None:
         docs = _with_always_on(docs, catalog)
-    group: str | None = None
+    own = _user_side(docs)
+    group, own_group = _last_group(docs), _last_group(own)
+    if own_group is not None and own_group != group:
+        # the replaced group of the user is part of the user-side view and of nothing else
+        replaced = f"group:{printable(own_group)}"
+        docs = tuple(doc for doc in docs if doc.ref != replaced)
     personas: tuple[str, ...] = ()
     agents: tuple[AgentId, ...] = ()
     for doc in docs:
-        group = doc.group if doc.group is not None else group
         personas = _union(personas, doc.personas)
         agents = _union(agents, doc.agents)
     market = _patched(docs, "marketplace")
@@ -409,6 +502,9 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
         ),
         sync=_config_sync(_patched(docs, "sync")),
         mcp=_config_mcp(_patched(docs, "mcp")),
+        user_agents=tuple(dict.fromkeys(a for doc in own for a in doc.agents)),
+        user_plugins=_fold_items(own, "plugin"),
+        user_skills=_fold_items(own, "skill"),
     )
 
 

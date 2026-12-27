@@ -12,22 +12,32 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
 3. takes the scope lock around the sweep, the stage and the swap; a busy lock is a failed result,
    not an exception;
 4. sweeps the stage leftovers of a crash once per scope and applier (a failed sweep is a note);
-5. reads `recorded_sha256` from the store AT CALL TIME (the live row of that folder), so a second
-   agent on the shared folder finds the first agent's row and gets `noop` or `adopted`;
-6. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
-7. maps the per-op install errors to a failed `OpResult`, and lets E_SECURITY_GATE, E_PATH_ESCAPE
-   and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
-8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`;
-   a foreign entry there is a failed result `E_TARGET_NOT_MANAGED`, the folder stays);
+5. reads `recorded_sha256` from the store AT CALL TIME (the live rows of that folder), so a second
+   agent on the shared folder finds the first agent's row and gets `noop` or `adopted`; the hash
+   the folder holds now wins when a row of it recorded it, so a stale link row refuses nothing;
+6. for mode `symlink`, looks at `.claude/skills/<name>` first (`links.check_link`, reads only):
+   a foreign entry there is a failed result `E_TARGET_NOT_MANAGED` and no folder is placed, since
+   no row would record it;
+7. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
+8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`).
+   A link that fails in any way, Ctrl-C included, takes back the folder step 7 created, never
+   one that was there before (`dir_links.drop_created_folder`). The per-op install errors of
+   steps 6 to 8 become a failed `OpResult`, as does a link folder that cannot be written, while
+   E_SECURITY_GATE, every other E_PATH_ESCAPE and every `BaseException` (Ctrl-C after the swap
+   unwound) pass to `apply_plan`;
 9. for a project scope, rewrites the managed exclude block with the full sorted union of the live
-   project skills plus this one (the writer is injected; the default is `write_exclude_block`).
+   project skills plus this one (the writer is injected; the default is `write_exclude_block`). A
+   writer that refuses or meets an OSError is a note: the folder is placed and its row recorded.
 
 A `remove` op (W8-U5b) needs no token. It re-derives the scope root and the folder, requires the
 op's stored target to be that path (E_PATH_ESCAPE `poisoned_target` before any write), removes the
 Claude link of a `symlink` row, deletes the shared folder only when no other live row shares it
 (`dir_links.rows_sharing_folder`, read from the store at that moment, so an earlier remove of the
 batch counts once it is recorded) and rewrites the exclude block without the skills that no live
-row owns any more. An undeletable folder or a foreign link is a failed result, not an exception.
+row owns any more. The last row deletes the folder only while it holds a tree some row of it
+recorded; else, or when it cannot be hashed, the folder is moved to `.yakiire/removed` of the
+scope root and the row is removed all the same (`force` deletes instead). An undeletable folder, a
+move that fails or a foreign link is a failed result, not an exception.
 
 Native and skip ops are refused with E_MODE_UNSUPPORTED (this applier writes folders). Recording
 the row is the caller's job. Library code: no process start of its own and no environment read.
@@ -41,13 +51,15 @@ from typing import Final
 
 from yakiire.core.errors import ConfigError
 from yakiire.core.ids import UlidGenerator
-from yakiire.install.adapters.base import AGENTS_SKILLS, require_skill_name
-from yakiire.install.apply_report import UNDELETABLE_REASONS, detail_notes
+from yakiire.install.adapters.base import AGENTS_SKILLS, CLAUDE_SKILLS, require_skill_name
+from yakiire.install.apply_report import UNDELETABLE_REASONS, detail_notes, is_security_failure
 from yakiire.install.dir_links import (
     DIR_MODES,
     apply_exclude,
+    drop_created_folder,
     exclude_names,
     exclude_notes,
+    installed_hashes,
     link_claude,
     remove_dir,
     rows_sharing_folder,
@@ -62,9 +74,16 @@ from yakiire.install.reconcile import STORE_DIR
 from yakiire.install.roots import Roots, Scope
 from yakiire.install.seam import InstalledRow, OpResult, PlannedOp
 from yakiire.install.skillstore.exclude_block import ExcludeResult
+from yakiire.install.skillstore.links import check_link
 from yakiire.install.skillstore.locks import acquire_lock
 from yakiire.install.skillstore.stage import BeforeOpen
-from yakiire.install.skillstore.swap import PhaseHook, sweep_leftovers
+from yakiire.install.skillstore.swap import (
+    KEEP_FAILED,
+    KeepEdits,
+    PhaseHook,
+    current_hash,
+    sweep_leftovers,
+)
 from yakiire.install.store import InstallStore
 
 type ExcludeWriter = Callable[[Path, Sequence[str]], ExcludeResult]
@@ -188,6 +207,8 @@ class GatedDirectoryApplier:
     ) -> OpResult:
         notes = self._sweep_once(jail, op.scope, scope_root)
         try:
+            if op.mode == "symlink":
+                _require_free_link(jail, folder.name)
             placement = install_gated(
                 jail,
                 token,
@@ -200,13 +221,39 @@ class GatedDirectoryApplier:
                 after_gate=self._hooks.after_gate,
                 before_open=self._hooks.before_open,
             )
-            if op.mode == "symlink":
-                notes = (*notes, f"link:{link_claude(jail, folder.name)}")
         except InstallError as error:
             if error.code in _PER_OP_CODES:
                 return OpResult(op, False, error_code=error.code, notes=(*notes, error.message))
             raise
-        return self._placed(op, placement, scope_root, notes)
+        if op.mode != "symlink":
+            return self._placed(op, placement, scope_root, notes)
+        return self._linked(op, jail, placement, scope_root, folder.name, notes)
+
+    def _linked(
+        self,
+        op: PlannedOp,
+        jail: FsJail,
+        placement: GatedPlacement,
+        scope_root: Path,
+        name: str,
+        notes: tuple[str, ...],
+    ) -> OpResult:
+        """Link the placed folder for Claude; a failed link takes a folder it created back.
+
+        Every failure of the link step does, Ctrl-C included. An error that passes on carries the
+        name of a folder that could not be deleted as its own note, since it has no result.
+        """
+        try:
+            link = link_claude(jail, name)
+        except BaseException as error:
+            left = drop_created_folder(jail, scope_root, name, placement.outcome.action)
+            if not isinstance(error, InstallError) or is_security_failure(error):
+                for note in left:
+                    error.add_note(note)
+                raise
+            notes = (*notes, *left, *detail_notes(error.details), error.message)
+            return OpResult(op, False, error_code=error.code, notes=notes)
+        return self._placed(op, placement, scope_root, (*notes, f"link:{link}"))
 
     def _placed(
         self, op: PlannedOp, placement: GatedPlacement, scope_root: Path, notes: tuple[str, ...]
@@ -242,6 +289,9 @@ class GatedDirectoryApplier:
         here = op_key(op)
         live = self._live_rows()
         others = [row for row in rows_sharing_folder(scope_root, name, live) if row.key != here]
+        keep = None
+        if not self._force:
+            keep = KeepEdits(installed_hashes(scope_root, name, self._all_rows()), self._ids.new())
         try:
             notes = remove_dir(
                 jail,
@@ -250,6 +300,7 @@ class GatedDirectoryApplier:
                 mode=op.mode,
                 stored=op.targets,
                 is_last_row=not others,
+                keep=keep,
             )
         except InstallError as error:
             if _is_per_op_remove_failure(error):
@@ -263,13 +314,24 @@ class GatedDirectoryApplier:
     def _live_rows(self) -> tuple[InstalledRow, ...]:
         return self._store.installs(include_removed=False)
 
-    def _recorded_sha256(self, scope_root: Path, name: str) -> str | None:
-        """The installed hash of the live row that owns this folder, read from the store now.
+    def _all_rows(self) -> tuple[InstalledRow, ...]:
+        return self._store.installs(include_removed=True)
 
-        A `symlink` row counts: its `target_path` is the link, but the folder it shares is the one.
+    def _recorded_sha256(self, scope_root: Path, name: str) -> str | None:
+        """The installed hash an install may replace in this folder, read from the store now.
+
+        None without a live row. A `symlink` row counts: its `target_path` is the link, but the
+        folder it shares is the one. Such a row goes stale when another agent updates the folder,
+        so the hash the folder holds wins when a row of it recorded that hash.
         """
-        shared = rows_sharing_folder(scope_root, name, self._live_rows())
-        return shared[0].installed_sha256 if shared else None
+        rows = self._all_rows()
+        shared = rows_sharing_folder(scope_root, name, rows)
+        if not shared:
+            return None
+        current = current_hash(scope_root.joinpath(*STORE_DIR, name))
+        if current is not None and current in installed_hashes(scope_root, name, rows):
+            return current
+        return shared[0].installed_sha256
 
     def _write_exclude(
         self,
@@ -288,11 +350,14 @@ class GatedDirectoryApplier:
             )
         except InstallError as error:
             return (f"exclude-block-failed:{error.code}",)
+        except OSError as error:
+            # The folder is already placed or removed: a raise here would lose its row.
+            return (f"exclude-block-failed:{type(error).__name__}",)
         return exclude_notes(result, warning)
 
 
 def _is_per_op_remove_failure(error: InstallError) -> bool:
-    if error.code in _REMOVE_PER_OP_CODES:
+    if error.code in _REMOVE_PER_OP_CODES or error.details.get(KEEP_FAILED):
         return True
     return error.code == "E_PATH_ESCAPE" and error.details.get("reason") in UNDELETABLE_REASONS
 
@@ -305,6 +370,11 @@ def _require_supported(op: PlannedOp) -> None:
         f"the directory applier does not write a {op.op} op in mode {op.mode}",
         {"op": op.op, "mode": op.mode},
     )
+
+
+def _require_free_link(jail: FsJail, name: str) -> None:
+    """Raise before anything is placed when the Claude link path holds an entry that is not ours."""
+    check_link(jail, link_root=CLAUDE_SKILLS, canonical_root=AGENTS_SKILLS, name=name)
 
 
 def _require_gated_tree(op: PlannedOp, token: GateToken, skill: str) -> None:

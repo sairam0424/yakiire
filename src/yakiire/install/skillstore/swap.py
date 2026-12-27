@@ -24,6 +24,11 @@ Adoption and drift read the folder with `strict_manifest`, so a link, a special 
 place of the folder is refused where the plain folder hash would not see it (LENS-1); an adopted
 folder must also pass the exact-mode layout check. A delete re-derives its target from the scope
 and refuses a stored path that differs (the destructive verbs).
+
+A delete does not take a user's edits with it. Given `KeepEdits`, a folder that no longer holds a
+tree yakiire installed there, or that cannot be hashed, is moved to `.yakiire/removed` instead,
+after the same re-derived path check. Nothing here ever deletes from that area (the sweep reads
+the stage area only). When the move fails the folder stays where it is.
 """
 
 import errno
@@ -44,6 +49,9 @@ from yakiire.install.skillstore.hashroles import strict_folder_hash, strict_mani
 from yakiire.install.skillstore.stage import StagedSkill, verify_stage_layout
 
 STAGE_PARENT: Final = ".yakiire/tmp"
+# Where a changed folder is kept when its last row is removed, and the detail of a failed move.
+REMOVED_DIR: Final = ".yakiire/removed"
+KEEP_FAILED: Final = "keep_failed"
 OLD_SUFFIX: Final = ".old"
 MAX_LEFTOVER_AGE_S: Final = 3600.0
 # What the swap answers by rolling back: a failure, and the two ways a live process is told to stop.
@@ -63,6 +71,27 @@ class SwapOutcome:
     installed_sha256: str
     dry_run: bool = False
     old_left: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class KeepEdits:
+    """What a removal may delete (the trees yakiire installed) and the id of a kept copy."""
+
+    installed: frozenset[str]
+    copy_id: str
+
+
+def kept_copy_rel(name: str, copy_id: str) -> str:
+    """Where the changed folder of the skill `name` is kept, below the scope root."""
+    return f"{REMOVED_DIR}/{name}-{copy_id}"
+
+
+def current_hash(folder: Path) -> str | None:
+    """The strict hash of `folder`; None when it is missing or cannot be hashed."""
+    try:
+        return strict_folder_hash(folder)
+    except (InstallError, OSError):
+        return None
 
 
 def prepare_stage_dir(jail: FsJail, stage_id: str) -> Path:
@@ -118,9 +147,20 @@ def drift_state(
 
 
 def remove_skill_dir(
-    jail: FsJail, *, skills_root: str, name: str, stored_target: Path, is_last_row: bool
-) -> Literal["removed", "kept", "absent"]:
-    """Delete the shared folder only with the last row, and only at the re-derived path."""
+    jail: FsJail,
+    *,
+    skills_root: str,
+    name: str,
+    stored_target: Path,
+    is_last_row: bool,
+    keep: KeepEdits | None = None,
+) -> Literal["removed", "moved", "kept", "absent"]:
+    """Delete the shared folder only with the last row, and only at the re-derived path.
+
+    With `keep`, a folder that holds none of `keep.installed` is moved to `kept_copy_rel`
+    instead (`moved`); a move that fails raises with the detail `keep_failed` and the folder
+    stays. Without `keep` (a forced run) the folder is deleted whatever it holds.
+    """
     _require_root(jail, skills_root)
     require_skill_name(name)
     rel = f"{skills_root}/{name}"
@@ -135,9 +175,60 @@ def remove_skill_dir(
         return "absent"
     if not is_last_row:
         return "kept"
+    if keep is not None and current_hash(derived) not in keep.installed:
+        _set_aside(jail, skills_root, name, keep.copy_id)
+        return "moved"
     with jail.directory(skills_root) as fd:
         jail.rmtree_at(fd, name, shown=rel)
     return "removed"
+
+
+def _set_aside(jail: FsJail, skills_root: str, name: str, copy_id: str) -> None:
+    """Move `<skills_root>/<name>` into the area of kept copies; on any failure it stays."""
+    if not is_ulid(copy_id):
+        raise install_error(
+            "E_PATH_ESCAPE", f"{copy_id!r} is not a copy id", {"reason": "bad_stage_id"}
+        )
+    target = kept_copy_rel(name, copy_id)
+    try:
+        _prepare_removed_area(jail, copy_id)
+        with jail.directory(skills_root) as src_fd, jail.directory(REMOVED_DIR) as dst_fd:
+            jail.replace_at(src_fd, name, dst_fd, Path(target).name, shown=target)
+    except (InstallError, OSError) as exc:
+        raise _keep_failed(exc, f"{skills_root}/{name}") from exc
+
+
+def _prepare_removed_area(jail: FsJail, stage_id: str) -> None:
+    """Have `.yakiire/removed` with a `.gitignore` of `*`, so a project never commits a copy.
+
+    The jail creates and writes only in `.yakiire` and the stage area, so the folder and the
+    file are each made in the stage area and then moved into place.
+    """
+    staged = f"{STAGE_PARENT}/{stage_id}"
+    if jail.lstat(REMOVED_DIR) is None:
+        jail.mkdirs(staged)
+        parent, leaf = REMOVED_DIR.split("/")
+        with jail.directory(STAGE_PARENT) as tmp_fd, jail.directory(parent) as parent_fd:
+            jail.replace_at(tmp_fd, stage_id, parent_fd, leaf, shown=REMOVED_DIR)
+    ignore = f"{REMOVED_DIR}/.gitignore"
+    if jail.lstat(ignore) is None:
+        jail.write_file(staged, b"*\n")
+        with jail.directory(STAGE_PARENT) as tmp_fd, jail.directory(REMOVED_DIR) as area_fd:
+            jail.replace_at(tmp_fd, stage_id, area_fd, ".gitignore", shown=ignore)
+
+
+def _keep_failed(failure: InstallError | OSError, rel: str) -> InstallError:
+    if isinstance(failure, InstallError):
+        code, why, details = failure.code, failure.message, dict(failure.details)
+    else:
+        code, why = "E_PATH_ESCAPE", failure.strerror or str(failure)
+        details = {"reason": "write_failed", "path": rel, "errno": failure.errno}
+    return install_error(
+        code,
+        f"{rel} has local changes and could not be moved to {REMOVED_DIR}, "
+        f"so it was left in place: {why}",
+        {**details, KEEP_FAILED: True},
+    )
 
 
 def sweep_leftovers(

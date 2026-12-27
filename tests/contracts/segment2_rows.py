@@ -579,7 +579,59 @@ T12: Final = Tranche(
     ),
 )
 
-TRANCHES: Final[tuple[Tranche, ...]] = (T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12)
+# Tranche T13 (27 December 2026): the follow-up to the S03 security read, for the findings of
+# MEDIUM rank. The owner's answer of 26 December 2026 ("Yes, all 24") covers these files. The
+# base is main as merged with PR #54.
+T13: Final = Tranche(
+    name="T13",
+    base="2946c9c692fddd81d215f4a742de7d8553b38482",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/sync/engine.py": (
+                "OD22: owner-approved 26 December 2026, tranche T13, S03 review: "
+                "files a dead fetch left behind are cleared before the next fetch"
+            ),
+            "src/yakiire/install/dir_applier.py": (
+                "OD22: owner-approved 26 December 2026, tranche T13, S03 review: "
+                "a skill folder with local changes is kept, and links are checked "
+                "before a folder is placed"
+            ),
+            "src/yakiire/install/dir_links.py": (
+                "OD22: owner-approved 26 December 2026, tranche T13, S03 review: "
+                "the folder removal is given the place to keep a changed copy"
+            ),
+            "src/yakiire/install/skillstore/links.py": (
+                "OD22: owner-approved 26 December 2026, tranche T13, S03 review: "
+                "a link is checked before the shared folder is placed"
+            ),
+            "src/yakiire/install/sync/updates_apply.py": (
+                "OD22: owner-approved 26 December 2026, tranche T13, S03 review: "
+                "an update applies only to an item that is still installed"
+            ),
+            "src/yakiire/install/reconcile.py": (
+                "OD22: owner-approved 26 December 2026, tranche T13, S03 review: "
+                "a repository cannot get the items of a user removed by a prune"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
+TRANCHES: Final[tuple[Tranche, ...]] = (
+    T1,
+    T2,
+    T3,
+    T4,
+    T5,
+    T6,
+    T7,
+    T8,
+    T9,
+    T10,
+    T11,
+    T12,
+    T13,
+)
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
 SEGMENT2_TEST_EDITS: Final[Mapping[str, str]] = union(tuple(t.tests for t in TRANCHES))

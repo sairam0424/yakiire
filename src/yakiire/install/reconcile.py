@@ -6,8 +6,25 @@ target (`disk`, None = unmeasured, a missing key falls back to the row status) a
 inputs (`traits`). Nothing is hashed for an item no layer asks for, and each requested tree once.
 
 Order of the ops: user scope first, then project scopes in the order they were first seen; inside
-a scope the agents in `cfg.agents` order (detected agents in canonical order when it is empty),
-then the items in config order, dependencies before their dependents.
+a scope the agents in the order of that scope's list (detected agents in canonical order when it is
+empty), then the items in config order, dependencies before their dependents.
+
+A user-scope item is planned for `cfg.user_agents` (the layers no repository wrote), a project item
+for `cfg.agents`. A plugin is planned once per scope folder, so a project request never feeds a
+user-scope entry and no request moves another's. The requests that reach one entry give it all their
+agents, down its dependencies: no parent narrows what another needs. A user-scope item that the
+user-side layers ask for takes their agents and version, not those a project file adds.
+A prune also keeps every row whose key planning the user-side view alone produces (`user_plugins`,
+`user_skills`, `user_agents`): a project layer can move an item or replace the user's group, but it
+cannot take the user's install away. A row that neither plan produces is removed (S03 gate-5).
+Inside that project the user copy of a moved item stays as it is, neither installed nor updated.
+
+Known limit (S03 gate-4): a repo, dir or local layer may name a persona or a group. Their items are
+planned at user scope (D-S03-11), so a clone can change the user's global agent folders, which its
+own `plugins:` list cannot do. It can pick only the personas and groups the marketplace ships (or
+the shipped `engineer`), and each item is still gated. Such an item can depend on a user item and so
+add agents to it, and a project's lists can add agents or a pin to an item that a picked persona or
+group asks for and no user-side list names.
 """
 
 from collections.abc import Mapping, Sequence
@@ -135,12 +152,28 @@ def _first_scope(request: ItemRequest, roots: Roots) -> ScopeRef:
     return scope_for_ref(request.declared_by[0] if request.declared_by else MANUAL, roots)
 
 
+def _hand_made(request: ItemRequest) -> bool:
+    return (request.declared_by or (MANUAL,))[0].partition(":")[0] == MANUAL
+
+
+def _merged(first: _Wanted, second: _Wanted) -> _Wanted:
+    """Two requests for one plugin in one scope folder: the agents of both. A direct request (no
+    notes) keeps its name on the entry."""
+    named = next((w for w in (first, second) if not w.notes), first)
+    one, two = first.request.agents, second.request.agents
+    agents = None if one is None or two is None else tuple(dict.fromkeys((*one, *two)))
+    return _Wanted(replace(named.request, agents=agents), first.scope, named.notes)
+
+
+type _Found = dict[tuple[str, ScopeRef], _Wanted]
+
+
 def _visit(
     name: str,
     wanted: _Wanted,
     catalog: Catalog,
     stack: tuple[str, ...],
-    found: dict[str, _Wanted],
+    found: _Found,
     warnings: list[PlanWarning],
 ) -> None:
     if name in stack:
@@ -149,10 +182,13 @@ def _visit(
             f"plugin dependencies form a cycle at {printable(name)!r}",
             {"reason": "dependency_cycle", "chain": [*stack, name]},
         )
-    if name in found:
-        if not wanted.notes and found[name].notes:
-            found[name] = wanted  # a direct request replaces an earlier dependency entry
-        return
+    key = (name, wanted.scope)
+    seen = found.get(key)
+    if seen is not None:
+        wanted = _merged(seen, wanted)
+        if wanted.request.agents == seen.request.agents:
+            found[key] = wanted
+            return  # else walk the dependencies again with the wider request
     plugin = catalog.plugin(name)
     if plugin is None:
         raise _unknown("plugin", name)
@@ -173,7 +209,7 @@ def _visit(
         )
         child = _Wanted(asked, wanted.scope, (f"dependency_of:{name}",))
         _visit(dep.name, child, catalog, (*stack, name), found, warnings)
-    found[name] = wanted
+    found[key] = wanted
 
 
 def _check_marketplace(request: ItemRequest, catalog: Catalog) -> None:
@@ -181,23 +217,73 @@ def _check_marketplace(request: ItemRequest, catalog: Catalog) -> None:
         raise _unknown(request.kind, request.name, marketplace=request.marketplace)
 
 
+def _walk(
+    requests: Sequence[ItemRequest], catalog: Catalog, roots: Roots, warnings: list[PlanWarning]
+) -> _Found:
+    """The plugins `requests` lead to, one entry per plugin and scope folder, dependencies first."""
+    found: _Found = {}
+    for request in requests:
+        _check_marketplace(request, catalog)
+        wanted = _Wanted(request, _first_scope(request, roots))
+        _visit(request.name, wanted, catalog, (), found, warnings)
+    return found
+
+
+def _as_user_asks(
+    requests: Sequence[ItemRequest], own: Sequence[ItemRequest], roots: Roots
+) -> tuple[ItemRequest, ...]:
+    """`requests` with a layer's user-scope request for an item of `own` (the user-side view) given
+    its agents and version. A hand-made request stays as typed."""
+    mine = {item.name: item for item in own}
+    return tuple(
+        replace(r, agents=mine[r.name].agents, version=mine[r.name].version)
+        if r.name in mine and not _hand_made(r) and _first_scope(r, roots).scope == "user"
+        else r
+        for r in requests
+    )
+
+
+def _apart(one: tuple[AgentId, ...] | None, two: tuple[AgentId, ...] | None) -> bool:
+    return one is not None and two is not None and not set(one) & set(two)
+
+
+def _require_view_pins(cfg: EffectiveConfig, catalog: Catalog, planned: Sequence[_Wanted]) -> None:
+    """Refuse a planned plugin whose stale pin only the user-side view holds: a pin of the user's
+    replaced group (see `layers`), which `run_items.require_layer_pins` does not read. It holds by
+    name, so for a dependency and a hand-typed install too. A pin that is in `cfg.plugins` is left
+    to that check."""
+    declared = {(item.name, item.version) for item in cfg.plugins}
+    pins = {item.name: item for item in cfg.user_plugins}
+    for request in (entry.request for entry in planned):
+        pin, found = pins.get(request.name), catalog.plugin(request.name)
+        if pin is None or found is None or pin.version in (None, found.version):
+            continue
+        if (pin.name, pin.version) in declared or _apart(pin.agents, request.agents):
+            continue
+        pinned, by = printable(str(pin.version)), printable(", ".join(pin.declared_by))
+        raise install_error(
+            "E_VERSION_CONFLICT",
+            f"plugin {printable(pin.name)!r} is pinned to {pinned} by {by} "
+            f"but the catalog carries {printable(found.version)}",
+            {"kind": "plugin", "name": pin.name, "versions": (pin.version, found.version)},
+        )
+
+
 def _wanted_items(
     cfg: EffectiveConfig, catalog: Catalog, roots: Roots
 ) -> tuple[tuple[_Wanted, ...], tuple[_Wanted, ...], list[PlanWarning]]:
-    found: dict[str, _Wanted] = {}
     warnings: list[PlanWarning] = []
-    for request in cfg.plugins:
-        _check_marketplace(request, catalog)
-        _visit(
-            request.name,
-            _Wanted(request, _first_scope(request, roots)),
-            catalog,
-            (),
-            found,
-            warnings,
-        )
+    asked = _as_user_asks(cfg.plugins, cfg.user_plugins, roots)
+    found = _walk(asked, catalog, roots, warnings)
+    # a user-scope entry also serves the user items that a project file moved to project scope
+    own = _walk(cfg.user_plugins, catalog, roots, [])
+    plugins = tuple(
+        _merged(w, own[key]) if key in own and not _hand_made(w.request) else w
+        for key, w in found.items()
+    )
+    _require_view_pins(cfg, catalog, plugins)
     skills: list[_Wanted] = []
-    for request in cfg.skills:
+    for request in _as_user_asks(cfg.skills, cfg.user_skills, roots):
         _check_marketplace(request, catalog)
         matches = catalog.skills_named(request.name)
         if not matches:
@@ -207,18 +293,25 @@ def _wanted_items(
                 "E_AMBIGUOUS_REF", f"skill {printable(request.name)!r} is in several plugins", {}
             )
         skills.append(_Wanted(request, _first_scope(request, roots)))
-    return tuple(found.values()), tuple(skills), warnings
+    return plugins, tuple(skills), warnings
 
 
 # --- agents, modes, targets --------------------------------------------------------------------
 
 
 def _candidate_agents(
+    listed: tuple[AgentId, ...], hosts: Mapping[AgentId, AgentDetection]
+) -> tuple[AgentId, ...]:
+    if listed:
+        return listed
+    return tuple(a for a in AGENT_IDS if (d := hosts.get(a)) is not None and d.found)
+
+
+def _user_agents(
     cfg: EffectiveConfig, hosts: Mapping[AgentId, AgentDetection]
 ) -> tuple[AgentId, ...]:
-    if cfg.agents:
-        return cfg.agents
-    return tuple(a for a in AGENT_IDS if (d := hosts.get(a)) is not None and d.found)
+    listed = cfg.agents if cfg.user_agents is None else cfg.user_agents
+    return _candidate_agents(listed, hosts)
 
 
 def _unusable_reason(detection: AgentDetection | None) -> str | None:
@@ -291,6 +384,10 @@ def _decide(ctx: _Context, proto: PlannedOp) -> PlannedOp:
     row = ctx.state.find(op_key(proto))
     if row is None or row.status == "removed":
         return proto
+    if row.declared_by == (MANUAL,):
+        # a hand-made install keeps its mark: a layer that asks for it today, which a repository
+        # may have picked, must not get it pruned tomorrow
+        proto = replace(proto, declared_by=row.declared_by)
     condition = _condition(row, ctx.disk)
     if condition == "gone":
         return proto
@@ -453,9 +550,24 @@ def _remove_op(row: InstalledRow, notes: tuple[str, ...]) -> PlannedOp:
     )
 
 
-def _prune_ops(ctx: _Context, planned: set[RowKey], entries: Sequence[_Wanted]) -> list[PlannedOp]:
+def _user_view_keys(ctx: _Context, cfg: EffectiveConfig) -> frozenset[RowKey]:
+    """The row keys that planning the user-side view alone produces: all of them user scope."""
+    alone = replace(cfg, plugins=cfg.user_plugins, skills=cfg.user_skills)
+    plugins, skills, _ = _wanted_items(alone, ctx.catalog, ctx.roots)
+    view = replace(ctx, plugins=plugins)
+    ops, _ = _item_ops(view, (*plugins, *skills), _user_agents(cfg, ctx.hosts), ())
+    return frozenset(op_key(op) for op in ops)
+
+
+def _prune_ops(
+    ctx: _Context,
+    cfg: EffectiveConfig,
+    planned: set[RowKey],
+    entries: Sequence[_Wanted],
+) -> list[PlannedOp]:
     if not ctx.opts.prune:
         return []
+    kept = planned | _user_view_keys(ctx, cfg)
     scopes = {ctx.roots.home, *(e.scope.scope_root for e in entries)}
     if ctx.roots.project is not None:
         scopes.add(ctx.roots.project)
@@ -463,7 +575,7 @@ def _prune_ops(ctx: _Context, planned: set[RowKey], entries: Sequence[_Wanted]) 
     return [
         _remove_op(row, (PRUNED_NOTE,))
         for row in ctx.state.rows
-        if row.key not in planned
+        if row.key not in kept
         and row.declared_by != (MANUAL,)
         and row.status != "removed"
         and row.scope_root in scopes
@@ -513,6 +625,31 @@ def plan_remove(
 # --- the planner -------------------------------------------------------------------------------
 
 
+def _item_ops(
+    ctx: _Context,
+    entries: Sequence[_Wanted],
+    user_agents: tuple[AgentId, ...],
+    project_agents: tuple[AgentId, ...],
+) -> tuple[list[PlannedOp], list[PlanWarning]]:
+    """The ops that write or skip `entries`, in plan order (see the module)."""
+    warnings: list[PlanWarning] = []
+    scope_rank: dict[Path, int] = {}
+    built: list[tuple[tuple[int, int, int, int, int], PlannedOp]] = []
+    for item_index, entry in enumerate(entries):
+        scope_order = scope_rank.setdefault(entry.scope.scope_root, len(scope_rank))
+        user_rank = 0 if entry.scope.scope == "user" else 1
+        for agent_index, agent in enumerate(user_agents if user_rank == 0 else project_agents):
+            if entry.request.agents is not None and agent not in entry.request.agents:
+                continue
+            ops, found = _agent_ops(ctx, entry, agent)
+            warnings.extend(found)
+            built.extend(
+                ((user_rank, scope_order, agent_index, item_index, sub), op)
+                for sub, op in enumerate(ops)
+            )
+    return [op for _, op in sorted(built, key=lambda pair: pair[0])], warnings
+
+
 def plan_reconcile(
     cfg: EffectiveConfig,
     catalog: Catalog,
@@ -538,22 +675,8 @@ def plan_reconcile(
         disk,
         plugins,
     )
-    agents = _candidate_agents(cfg, hosts)
-    scope_rank: dict[Path, int] = {}
-    built: list[tuple[tuple[int, int, int, int, int], PlannedOp]] = []
-    for item_index, entry in enumerate((*plugins, *skills)):
-        scope_order = scope_rank.setdefault(entry.scope.scope_root, len(scope_rank))
-        user_rank = 0 if entry.scope.scope == "user" else 1
-        for agent_index, agent in enumerate(agents):
-            if entry.request.agents is not None and agent not in entry.request.agents:
-                continue
-            ops, found = _agent_ops(ctx, entry, agent)
-            warnings.extend(found)
-            built.extend(
-                ((user_rank, scope_order, agent_index, item_index, sub), op)
-                for sub, op in enumerate(ops)
-            )
-    ordered = [op for _, op in sorted(built, key=lambda pair: pair[0])]
+    project_agents = _candidate_agents(cfg.agents, hosts)
+    ordered, found = _item_ops(ctx, (*plugins, *skills), _user_agents(cfg, hosts), project_agents)
     planned = {op_key(op) for op in ordered}
-    removals = _prune_ops(ctx, planned, (*plugins, *skills))
-    return InstallPlan((*ordered, *removals), tuple(dict.fromkeys(warnings)))
+    removals = _prune_ops(ctx, cfg, planned, (*plugins, *skills))
+    return InstallPlan((*ordered, *removals), tuple(dict.fromkeys((*warnings, *found))))
