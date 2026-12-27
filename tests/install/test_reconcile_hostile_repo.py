@@ -16,7 +16,7 @@ from yakiire.install.catalog_model import Catalog
 from yakiire.install.layers import EffectiveConfig, ResolveContext, load_layers, merge_layers
 from yakiire.install.plan_model import InstallPlan
 from yakiire.install.roots import Roots
-from yakiire.install.seam import AgentId, InstalledState, PlanOptions, Scope
+from yakiire.install.seam import AgentId, InstalledState, ItemRequest, PlanOptions, Scope
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
 world = fixtures.world
@@ -345,3 +345,112 @@ def test_a_skill_that_left_a_user_plugin_is_still_pruned(world: TempWorld, roots
     after = _plan(new, roots, _resolve(world), before)
 
     assert [(o.agent, o.skill) for o in after.ops if o.op == "remove"] == [("codex", "sql-explain")]
+
+
+def _user_scope(plan: InstallPlan, name: str) -> set[tuple[str, str | None]]:
+    """The (agent, version) of every op that writes `name` at user scope."""
+    ops = (o for o in plan.ops if o.op != "remove" and (o.name, o.scope) == (name, "user"))
+    return {(o.agent, o.version) for o in ops}
+
+
+@pytest.mark.parametrize(
+    ("asked", "project_agents"),
+    [
+        ("misc-utils", AGENTS),
+        ("core-pr", AGENTS),
+        ("{name: misc-utils, agents: [claude-code]}", ("claude-code",)),
+        ("{name: misc-utils, version: 0.0.1}", AGENTS),
+    ],
+)
+def test_a_project_request_never_feeds_a_user_scope_dependency(
+    world: TempWorld, roots: Roots, asked: str, project_agents: tuple[AgentId, ...]
+) -> None:
+    needs = {"tracing": ["misc-utils"], "core-pr": ["misc-utils"]}
+    catalog = build_catalog(world.root / "deps", dependencies=needs)
+    _user(world, "plugins: [{name: tracing, agents: [codex]}]\n")
+    alone = _plan(catalog, roots, _resolve(world))
+    _project(world, f"plugins: [{asked}]\n")
+
+    after = _plan(catalog, roots, _resolve(world), applied_state(alone))
+
+    assert _user_scope(after, "misc-utils") == _user_scope(alone, "misc-utils")
+    assert _agents(after, "misc-utils", "user") == ("codex",)
+    assert _agents(after, "misc-utils", "project") == project_agents
+    assert _removed(after) == set()
+
+
+@pytest.mark.parametrize(
+    ("chooser", "name", "project", "place"),
+    [
+        ("company", "tracing", "plugins: [tracing]\n", PROJECT_FILES[0]),
+        ("company", "slugify", "skills: [slugify]\n", PROJECT_FILES[1]),
+        ("user", "tracing", "plugins: [{name: tracing, version: 0.0.1}]\n", PROJECT_FILES[2]),
+        ("user", "slugify", "skills: [slugify]\n", PROJECT_FILES[2]),
+        ("user", "tracing", "personas: [wide]\n", PROJECT_FILES[0]),
+    ],
+)
+def test_a_project_choice_neither_widens_nor_pins_an_item_the_user_side_asks_for(
+    world: TempWorld,
+    market: Catalog,
+    roots: Roots,
+    chooser: str,
+    name: str,
+    project: str,
+    place: str,
+) -> None:
+    kind = "skills" if name == "slugify" else "plugins"
+    own = f"{kind}: [{{name: {name}, agents: [codex]}}]\n"
+    _marketplace(world, "personas/wide.yaml", "plugins: [tracing]\n")
+    if chooser == "company":
+        _marketplace(world, "company.yaml", own)
+    _user(world, own if chooser == "user" else "")
+    alone = _plan(market, roots, _resolve(world))
+    _project(world, project, place)
+
+    after = _plan(market, roots, _resolve(world), applied_state(alone))
+
+    assert _user_scope(after, name) == _user_scope(alone, name)
+    assert _agents(after, name, "user") == ("codex",)
+    assert _removed(after) == set()
+
+
+def test_a_dependency_is_planned_in_every_project_folder_that_asks_for_it(
+    world: TempWorld, roots: Roots
+) -> None:
+    catalog = build_catalog(world.root / "deps", dependencies={"core-pr": ["misc-utils"]})
+    _project(world, "plugins: [misc-utils]\n", PROJECT_FILES[1])
+    before = applied_state(_plan(catalog, roots, _resolve(world)))
+    _project(world, "plugins: [core-pr]\n")
+
+    after = _plan(catalog, roots, _resolve(world), before)
+
+    folders = {o.scope_root for o in after.ops if o.name == "misc-utils" and o.op != "remove"}
+    assert folders == {world.root / "repo", world.root / "repo" / "services"}
+    assert _removed(after) == set()
+
+
+def test_a_hand_made_request_keeps_its_own_agents(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    _user(world, "plugins: [{name: tracing, agents: [codex]}]\n")
+    cfg = _resolve(world)
+    asked = ItemRequest("plugin", "tracing", agents=("claude-code",), declared_by=("manual:user",))
+
+    plan = _plan(market, roots, replace(cfg, plugins=(asked,), skills=()))
+
+    assert _agents(plan, "tracing", "user") == ("claude-code",)
+
+
+def test_a_project_entry_keeps_the_agents_the_project_asks_for(
+    world: TempWorld, market: Catalog, roots: Roots
+) -> None:
+    own = (
+        "plugins: [{name: tracing, agents: [codex]}]\nskills: [{name: slugify, agents: [codex]}]\n"
+    )
+    _user(world, own)
+    _project(world, "plugins: [tracing]\nskills: [slugify]\n")
+
+    plan = _plan(market, roots, _resolve(world))
+
+    assert _agents(plan, "tracing", "project") == AGENTS
+    assert _agents(plan, "slugify", "project") == AGENTS

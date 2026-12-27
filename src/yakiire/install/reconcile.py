@@ -10,8 +10,10 @@ a scope the agents in the order of that scope's list (detected agents in canonic
 empty), then the items in config order, dependencies before their dependents.
 
 A user-scope item is planned for `cfg.user_agents` (the layers no repository wrote), a project item
-for `cfg.agents`. A plugin that several requests lead to gets the agents of all of them, and user
-scope when any of them has it, down its dependencies: no parent narrows or moves what another needs.
+for `cfg.agents`. A plugin is planned once per scope folder, so a project request never feeds a
+user-scope entry and no request moves another's. The requests that reach one entry give it all their
+agents, down its dependencies: no parent narrows what another needs. A user-scope item that the
+user-side layers ask for takes their agents and version, not those a project file adds.
 A prune keeps a user-scope row when a project layer moved its item to project scope while a
 user-side layer still asks for it, and keeps every user-scope row while a project file replaces the
 user's group, whose items are then not loaded (S03 gate-5).
@@ -19,7 +21,9 @@ user's group, whose items are then not loaded (S03 gate-5).
 Known limit (S03 gate-4): a repo, dir or local layer may name a persona or a group. Their items are
 planned at user scope (D-S03-11), so a clone can change the user's global agent folders, which its
 own `plugins:` list cannot do. It can pick only the personas and groups the marketplace ships (or
-the shipped `engineer`), and each item is still gated.
+the shipped `engineer`), and each item is still gated. Such an item can depend on a user item and so
+add agents to it, and a project's lists can add agents or a pin to an item that a picked persona or
+group asks for and no user-side list names.
 """
 
 from collections.abc import Mapping, Sequence
@@ -147,14 +151,20 @@ def _first_scope(request: ItemRequest, roots: Roots) -> ScopeRef:
     return scope_for_ref(request.declared_by[0] if request.declared_by else MANUAL, roots)
 
 
+def _hand_made(request: ItemRequest) -> bool:
+    return (request.declared_by or (MANUAL,))[0].partition(":")[0] == MANUAL
+
+
 def _merged(first: _Wanted, second: _Wanted) -> _Wanted:
-    """Two requests that lead to one plugin: the agents of both, user scope when either has it. A
-    direct request (no notes) keeps its name on the entry, else the request whose scope is taken."""
-    wider = second if (first.scope.scope, second.scope.scope) == ("project", "user") else first
-    named = next((w for w in (first, second) if not w.notes), wider)
+    """Two requests for one plugin in one scope folder: the agents of both. A direct request (no
+    notes) keeps its name on the entry."""
+    named = next((w for w in (first, second) if not w.notes), first)
     one, two = first.request.agents, second.request.agents
     agents = None if one is None or two is None else tuple(dict.fromkeys((*one, *two)))
-    return _Wanted(replace(named.request, agents=agents), wider.scope, named.notes)
+    return _Wanted(replace(named.request, agents=agents), first.scope, named.notes)
+
+
+type _Found = dict[tuple[str, ScopeRef], _Wanted]
 
 
 def _visit(
@@ -162,7 +172,7 @@ def _visit(
     wanted: _Wanted,
     catalog: Catalog,
     stack: tuple[str, ...],
-    found: dict[str, _Wanted],
+    found: _Found,
     warnings: list[PlanWarning],
 ) -> None:
     if name in stack:
@@ -171,11 +181,12 @@ def _visit(
             f"plugin dependencies form a cycle at {printable(name)!r}",
             {"reason": "dependency_cycle", "chain": [*stack, name]},
         )
-    seen = found.get(name)
+    key = (name, wanted.scope)
+    seen = found.get(key)
     if seen is not None:
         wanted = _merged(seen, wanted)
-        if (wanted.scope, wanted.request.agents) == (seen.scope, seen.request.agents):
-            found[name] = wanted
+        if wanted.request.agents == seen.request.agents:
+            found[key] = wanted
             return  # else walk the dependencies again with the wider request
     plugin = catalog.plugin(name)
     if plugin is None:
@@ -197,7 +208,7 @@ def _visit(
         )
         child = _Wanted(asked, wanted.scope, (f"dependency_of:{name}",))
         _visit(dep.name, child, catalog, (*stack, name), found, warnings)
-    found[name] = wanted
+    found[key] = wanted
 
 
 def _check_marketplace(request: ItemRequest, catalog: Catalog) -> None:
@@ -205,23 +216,46 @@ def _check_marketplace(request: ItemRequest, catalog: Catalog) -> None:
         raise _unknown(request.kind, request.name, marketplace=request.marketplace)
 
 
+def _walk(
+    requests: Sequence[ItemRequest], catalog: Catalog, roots: Roots, warnings: list[PlanWarning]
+) -> _Found:
+    """The plugins `requests` lead to, one entry per plugin and scope folder, dependencies first."""
+    found: _Found = {}
+    for request in requests:
+        _check_marketplace(request, catalog)
+        wanted = _Wanted(request, _first_scope(request, roots))
+        _visit(request.name, wanted, catalog, (), found, warnings)
+    return found
+
+
+def _as_user_asks(
+    requests: Sequence[ItemRequest], own: Sequence[ItemRequest], roots: Roots
+) -> tuple[ItemRequest, ...]:
+    """`requests` with a layer's user-scope request for an item of `own` (the user-side view) given
+    its agents and version. A hand-made request stays as typed."""
+    mine = {item.name: item for item in own}
+    return tuple(
+        replace(r, agents=mine[r.name].agents, version=mine[r.name].version)
+        if r.name in mine and not _hand_made(r) and _first_scope(r, roots).scope == "user"
+        else r
+        for r in requests
+    )
+
+
 def _wanted_items(
     cfg: EffectiveConfig, catalog: Catalog, roots: Roots
 ) -> tuple[tuple[_Wanted, ...], tuple[_Wanted, ...], list[PlanWarning]]:
-    found: dict[str, _Wanted] = {}
     warnings: list[PlanWarning] = []
-    for request in cfg.plugins:
-        _check_marketplace(request, catalog)
-        _visit(
-            request.name,
-            _Wanted(request, _first_scope(request, roots)),
-            catalog,
-            (),
-            found,
-            warnings,
-        )
+    asked = _as_user_asks(cfg.plugins, cfg.user_plugins, roots)
+    found = _walk(asked, catalog, roots, warnings)
+    # a user-scope entry also serves the user items that a project file moved to project scope
+    own = _walk(cfg.user_plugins, catalog, roots, [])
+    plugins = tuple(
+        _merged(w, own[key]) if key in own and not _hand_made(w.request) else w
+        for key, w in found.items()
+    )
     skills: list[_Wanted] = []
-    for request in cfg.skills:
+    for request in _as_user_asks(cfg.skills, cfg.user_skills, roots):
         _check_marketplace(request, catalog)
         matches = catalog.skills_named(request.name)
         if not matches:
@@ -231,7 +265,7 @@ def _wanted_items(
                 "E_AMBIGUOUS_REF", f"skill {printable(request.name)!r} is in several plugins", {}
             )
         skills.append(_Wanted(request, _first_scope(request, roots)))
-    return tuple(found.values()), tuple(skills), warnings
+    return plugins, tuple(skills), warnings
 
 
 # --- agents, modes, targets --------------------------------------------------------------------
