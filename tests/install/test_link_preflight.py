@@ -32,7 +32,9 @@ from yakiire.install.apply import apply_plan
 from yakiire.install.dir_applier import ApplyHooks
 from yakiire.install.dir_links import link_claude
 from yakiire.install.errors import InstallError, install_error
-from yakiire.install.gate_plan import key_of
+from yakiire.install.gate import GateCandidate
+from yakiire.install.gate_plan import GateKey, key_of
+from yakiire.install.gate_token import GateToken, gate_to_tokens
 from yakiire.install.plan_model import InstallPlan
 from yakiire.install.seam import AgentId, InstallMode, PlannedOp
 from yakiire.install.skillstore import links
@@ -281,19 +283,39 @@ def test_an_entry_that_appears_after_the_check_takes_the_new_folder_back(
     assert recorder.calls == []
 
 
+def newer_tokens(apply_world: aw.ApplyWorld, op: PlannedOp) -> dict[GateKey, GateToken]:
+    """A token for `op` over a tree that differs from the one `aw.gate_tokens` builds."""
+    tree = helpers.build_good(apply_world.work / "newer", SLUG, {"notes.md": "new\n"})
+    candidate = GateCandidate(
+        kind="skill", name=SLUG, origin="market", tier="domain", tree=tree, version=None
+    )
+    return dict(zip([key_of(op)], gate_to_tokens(aw.AllowGate(), [candidate]), strict=True))
+
+
+# What the claude op finds in place: the codex row's folder as it is, the user's identical folder
+# that has no row, and the codex row's folder that this op brings new content to.
+@pytest.mark.parametrize("found", ["noop", "adopted", "replaced"])
 def test_a_folder_that_was_there_before_survives_a_failing_link(
-    apply_world: aw.ApplyWorld,
+    apply_world: aw.ApplyWorld, found: str
 ) -> None:
     claude, codex = op_for(apply_world, CLAUDE), op_for(apply_world, CODEX)
     project = apply_world.roots.scope_root("project")
+    folder = project / CANONICAL / SLUG
     tokens = aw.gate_tokens(apply_world, [claude, codex])
     first = aw.build_applier(apply_world, tokens).apply(codex)
-    aw.record_row(apply_world, codex, first, tokens[key_of(codex)])
-    before = helpers.snapshot(project / CANONICAL / SLUG)
+    if found != "adopted":
+        aw.record_row(apply_world, codex, first, tokens[key_of(codex)])
+    if found == "replaced":
+        tokens = newer_tokens(apply_world, claude)
+    before = helpers.snapshot(folder)
     hooks = taken_after_the_check(project, "folder")
     result = aw.build_applier(apply_world, tokens, hooks=hooks).apply(claude)
     assert (result.ok, result.error_code) == (False, "E_TARGET_NOT_MANAGED")
-    assert helpers.snapshot(project / CANONICAL / SLUG) == before
+    assert (folder / "SKILL.md").is_file()
+    if found == "replaced":
+        assert (folder / "notes.md").is_file()
+    else:
+        assert helpers.snapshot(folder) == before
 
 
 def test_a_new_folder_that_cannot_be_removed_keeps_the_link_error_and_is_named(
