@@ -303,6 +303,21 @@ def test_the_flag_refuses_an_update_of_a_removed_row_with_its_reason(folder: Fol
     assert not folder.path.exists()
 
 
+def test_the_flag_refuses_an_update_that_has_no_row_at_all(
+    apply_world: aw.ApplyWorld, market: Catalog
+) -> None:
+    never_installed = Folder(apply_world, market)
+
+    (outcome,) = never_installed.update_directly(require_live_row=True).outcomes
+
+    assert outcome.status == "failed"
+    assert outcome.error is not None
+    assert outcome.error.code == "E_TARGET_NOT_MANAGED"
+    assert outcome.error.details["reason"] == "removed_meanwhile"
+    assert not never_installed.path.exists()
+    assert apply_world.db.store.installs() == ()
+
+
 def test_a_direct_apply_without_the_flag_behaves_as_before(folder: Folder) -> None:
     folder.remove()
 

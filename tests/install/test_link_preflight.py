@@ -114,6 +114,23 @@ def test_a_link_folder_that_leaves_the_scope_is_refused_before_anything_is_place
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_skills_dir_install_is_not_held_to_the_claude_link_check(
+    apply_world: aw.ApplyWorld, shape: str
+) -> None:
+    op = op_for(apply_world, CODEX)
+    assert op.mode == "skills-dir"
+    project = apply_world.roots.scope_root("project")
+    own_entry(project / LINK_ROOT / SLUG, shape)
+    before = helpers.snapshot(project / ".claude")
+    applier = aw.build_applier(apply_world, aw.gate_tokens(apply_world, [op]))
+    result = applier.apply(op)
+    assert result.ok, result
+    assert "action:created" in result.notes
+    assert (project / CANONICAL / SLUG / "SKILL.md").is_file()
+    assert helpers.snapshot(project / ".claude") == before
+
+
 # --- one skills folder under two names --------------------------------------------------------
 
 
