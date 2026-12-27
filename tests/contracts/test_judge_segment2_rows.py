@@ -171,8 +171,8 @@ PINS: Final = {
     },
     "T11": {
         "base": "6267382e39e5483122ce9d9e18f746012de8878c",
-        "src_rows": 0,
-        "src_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "src_rows": 1,
+        "src_digest": "6138f6462ff9fbf5d186ab5e05a3ad94bcb6ed57c5ac70e734f6b566be3c4778",
         "test_rows": 1,
         "test_digest": "71cd6fe6aa4e17a488602df0316466e692980e4ddf282b12728d158a79d79a46",
     },

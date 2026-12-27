@@ -484,10 +484,20 @@ T10: Final = Tranche(
 # check for one file: telemetry/receiver.py alone may import http.server, socket and socketserver,
 # and two SECURITY sentences say that one local listener exists and nothing connects out. The base
 # is main as merged with PR #53.
+# Second answer the same day, "Yes, add the row": telemetry/store.py, after the serve command was
+# shown to lose records it had answered with 200.
 T11: Final = Tranche(
     name="T11",
     base="6267382e39e5483122ce9d9e18f746012de8878c",
-    src=MappingProxyType({}),
+    src=MappingProxyType(
+        {
+            "src/yakiire/telemetry/store.py": (
+                "OD23: owner-approved 26 December 2026, tranche T11, wave 11: "
+                "store.py opens no descriptor on a database file that is already 0600, because "
+                "closing one drops SQLite's locks and serve lost acknowledged records"
+            ),
+        }
+    ),
     tests=MappingProxyType(
         {
             "tests/contracts/test_docs_offline.py": (
