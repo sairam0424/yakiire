@@ -2,11 +2,17 @@
 
 Order of the sources: the company layer (built-in `defaults.yaml`, then `<mk>/config/company.yaml`),
 the persona files in listed order, the group file, the repo file, the dir files root-first, the
-user file, the local files (`<repo>/.yakiire.local.yaml`, then `<cwd>/.yakiire.local.yaml`). The
-group and the personas are read first from company, repo, dir, user, local and the two variables
-`YAKIIRE_GROUP` and `YAKIIRE_PERSONAS` (the pre-pass): the group is last-wins (the variable beats
-every file, then local, user, the deepest dir, repo), the personas are a union with the variable
-last. The environment is a mapping handed in by the caller; nothing here reads the process one.
+user file, the local files (`<repo>/.yakiire.local.yaml`, then `<cwd>/.yakiire.local.yaml`, then
+`<yakiire home>/local.yaml`). The group and the personas are read first from company, repo, dir,
+user, local and the two variables `YAKIIRE_GROUP` and `YAKIIRE_PERSONAS` (the pre-pass): the group
+is last-wins (the variable beats every file, then local, user, the deepest dir, repo), the personas
+are a union with the variable last. The environment is a mapping handed in by the caller; nothing
+here reads the process one.
+
+`marketplace.max_tier` comes from `<yakiire home>/local.yaml` alone (D-4 as changed on 26 December
+2026): a repository can commit the `.yakiire.local.yaml` of a project folder, so the key is refused
+there. The home file holds `version` and `marketplace` only, and a cap in it needs its own
+`marketplace.name`, so that no other file chooses which catalog the cap binds to.
 
 The fold only adds. A plugin or skill is seen first in one layer and later in others: each later
 layer is appended to its `declared_by`, its `agents` are unioned (no list means every agent, and
@@ -47,6 +53,9 @@ YAKIIRE_DIR: Final = ".yakiire"
 LAYER_FILE: Final = "yakiire.yaml"
 LOCAL_FILE: Final = ".yakiire.local.yaml"
 USER_FILE: Final = "user.yaml"
+HOME_LOCAL_FILE: Final = "local.yaml"
+# what a `local` layer can declare besides `marketplace`; the home file may set none of these
+_NOT_IN_HOME_LOCAL: Final = ("group", "personas", "agents", "plugins", "skills", "sync")
 ENV_GROUP: Final = "YAKIIRE_GROUP"
 ENV_PERSONAS: Final = "YAKIIRE_PERSONAS"
 ALWAYS_ON_REF: Final = "company:always-on"
@@ -191,10 +200,50 @@ def _local_docs(root: Path | None, cwd: Path) -> tuple[LayerDoc, ...]:
     found: list[LayerDoc | None] = []
     for folder in folders:
         prefix = "" if folder == base else f"{printable(_relative(base, folder))}/"
-        found.append(
-            read_layer(folder / LOCAL_FILE, "local", f"local:{prefix}{LOCAL_FILE}", folder)
-        )
+        found.append(_project_local_doc(folder, f"local:{prefix}{LOCAL_FILE}"))
     return tuple(doc for doc in found if doc is not None)
+
+
+def _project_local_doc(folder: Path, ref: str) -> LayerDoc | None:
+    """`<folder>/.yakiire.local.yaml`, which the repository may have committed: no tier cap."""
+    doc = read_layer(folder / LOCAL_FILE, "local", ref, folder)
+    if doc is not None and "max_tier" in doc.marketplace:
+        raise fail(
+            "E_CONFIG_FORBIDDEN_KEY",
+            ref,
+            "key 'marketplace.max_tier' is not allowed in a project folder: set it in"
+            f" {HOME_LOCAL_FILE} in the yakiire home",
+            key="marketplace.max_tier",
+            kind="local",
+        )
+    return doc
+
+
+def _home_local_docs(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
+    """`<yakiire home>/local.yaml`: the one file that may cap the marketplace."""
+    ref = f"local:{HOME_LOCAL_FILE}"
+    doc = read_layer(ctx.yakiire_home / HOME_LOCAL_FILE, "local", ref)
+    if doc is None:
+        return ()
+    for key in _NOT_IN_HOME_LOCAL:
+        if getattr(doc, key):
+            raise fail(
+                "E_CONFIG_FORBIDDEN_KEY",
+                ref,
+                f"key {key!r} is not allowed: this file holds only version and marketplace",
+                key=key,
+                kind="local",
+            )
+    market = doc.marketplace
+    if market.get("max_tier") is not None and market.get("name") is None:
+        raise fail(
+            "E_CONFIG_PARSE",
+            ref,
+            "marketplace.name: is needed beside max_tier, to say which catalog the cap is for",
+            reason="value",
+            key="marketplace.name",
+        )
+    return (doc,)
 
 
 def _env_docs(env: Mapping[str, str]) -> tuple[LayerDoc, ...]:
@@ -245,7 +294,7 @@ def load_layers(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
     company = _company_docs(ctx)
     project = _repo_docs(root, cwd)
     user = _user_docs(ctx)
-    local = _local_docs(root, cwd)
+    local = (*_local_docs(root, cwd), *_home_local_docs(ctx))
     env = _env_docs(ctx.env)
     prepass = (*company, *project, *user, *local, *env)
     group = next((d.group for d in reversed(prepass) if d.group is not None), None)
