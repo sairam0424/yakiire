@@ -67,9 +67,9 @@ PINNED: Final[tuple[tuple[str, str, str], ...]] = (
     (
         "README.md",
         STOP_BULLET,
-        "If you used the pipeline commands, also stop a running telemetry serve and remove the "
-        "telemetry environment lines you added; a dashboard you built and a token file you placed "
-        "yourself stay where you put them.",
+        "If you used the pipeline commands, stop a running telemetry serve before you delete the "
+        "state directory, and remove the telemetry environment lines you added; a dashboard you "
+        "built and a token file you placed yourself stay where you put them.",
     ),
     ("README.md", EVAL_BULLET, "The hook also treats `EVAL_YAKIIRE=1` as eval traffic"),
     (
@@ -309,6 +309,8 @@ def test_ingest_stores_events_whatever_the_consent_switch_says(
 
 
 def test_a_post_to_serve_is_stored_after_disable(tmp_path: Path) -> None:
+    """The router and writer that `serve` runs. The command itself is driven, without consent
+    calls, in tests/telemetry/pipeline/test_cli_serve.py, which a consent gate on it turns red."""
     home = tmp_path / "home"
     for switch in ("init", "enable", "disable"):
         _telemetry(home, switch)
