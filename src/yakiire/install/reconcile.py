@@ -6,8 +6,17 @@ target (`disk`, None = unmeasured, a missing key falls back to the row status) a
 inputs (`traits`). Nothing is hashed for an item no layer asks for, and each requested tree once.
 
 Order of the ops: user scope first, then project scopes in the order they were first seen; inside
-a scope the agents in `cfg.agents` order (detected agents in canonical order when it is empty),
-then the items in config order, dependencies before their dependents.
+a scope the agents in the order of that scope's list (detected agents in canonical order when it is
+empty), then the items in config order, dependencies before their dependents.
+
+A user-scope item is planned for `cfg.user_agents` (the layers no repository wrote), a project item
+for `cfg.agents`. A prune keeps a user-scope row when a project layer moved its item to project
+scope while a user-side layer still asks for it, directly or as a dependency (S03 gate-5).
+
+Known limit (S03 gate-4): a repo, dir or local layer may name a persona or a group. Their items are
+planned at user scope (D-S03-11), so a clone can change the user's global agent folders, which its
+own `plugins:` list cannot do. It can pick only the personas and groups the marketplace ships (or
+the shipped `engineer`), and each item is still gated.
 """
 
 from collections.abc import Mapping, Sequence
@@ -214,11 +223,18 @@ def _wanted_items(
 
 
 def _candidate_agents(
+    listed: tuple[AgentId, ...], hosts: Mapping[AgentId, AgentDetection]
+) -> tuple[AgentId, ...]:
+    if listed:
+        return listed
+    return tuple(a for a in AGENT_IDS if (d := hosts.get(a)) is not None and d.found)
+
+
+def _user_agents(
     cfg: EffectiveConfig, hosts: Mapping[AgentId, AgentDetection]
 ) -> tuple[AgentId, ...]:
-    if cfg.agents:
-        return cfg.agents
-    return tuple(a for a in AGENT_IDS if (d := hosts.get(a)) is not None and d.found)
+    listed = cfg.agents if cfg.user_agents is None else cfg.user_agents
+    return _candidate_agents(listed, hosts)
 
 
 def _unusable_reason(detection: AgentDetection | None) -> str | None:
@@ -453,9 +469,53 @@ def _remove_op(row: InstalledRow, notes: tuple[str, ...]) -> PlannedOp:
     )
 
 
-def _prune_ops(ctx: _Context, planned: set[RowKey], entries: Sequence[_Wanted]) -> list[PlannedOp]:
+type _ItemKey = tuple[ItemKind, str]
+
+
+def _moved_from_user(
+    ctx: _Context, cfg: EffectiveConfig, entries: Sequence[_Wanted]
+) -> Mapping[_ItemKey, tuple[AgentId, ...] | None]:
+    """The items a user-side layer asks for, dependencies included, that are planned at project
+    scope, each with the agents of its request (None = every agent)."""
+    moved = {(e.request.kind, e.request.name) for e in entries if e.scope.scope == "project"}
+    own = replace(
+        cfg,
+        plugins=tuple(r for r in cfg.plugins if any(map(cfg.is_user_side, r.declared_by))),
+        skills=tuple(r for r in cfg.skills if any(map(cfg.is_user_side, r.declared_by))),
+    )
+    plugins, skills, _ = _wanted_items(own, ctx.catalog, ctx.roots)
+    return {
+        key: e.request.agents
+        for e in (*plugins, *skills)
+        if (key := (e.request.kind, e.request.name)) in moved
+    }
+
+
+def _kept_for_user(
+    ctx: _Context,
+    row: InstalledRow,
+    moved: Mapping[_ItemKey, tuple[AgentId, ...] | None],
+    user_agents: tuple[AgentId, ...],
+) -> bool:
+    """True for a user-scope row a prune must keep: only a project layer took it out of the plan.
+    A row for an agent the user's own layers left out is not kept."""
+    key: _ItemKey = (row.kind, (row.plugin if row.kind == "plugin" else row.skill) or "")
+    if row.scope != "user" or row.marketplace != ctx.catalog.name or key not in moved:
+        return False
+    asked = moved[key]
+    return row.agent in user_agents and (asked is None or row.agent in asked)
+
+
+def _prune_ops(
+    ctx: _Context,
+    cfg: EffectiveConfig,
+    planned: set[RowKey],
+    entries: Sequence[_Wanted],
+) -> list[PlannedOp]:
     if not ctx.opts.prune:
         return []
+    moved = _moved_from_user(ctx, cfg, entries)
+    user_agents = _user_agents(cfg, ctx.hosts)
     scopes = {ctx.roots.home, *(e.scope.scope_root for e in entries)}
     if ctx.roots.project is not None:
         scopes.add(ctx.roots.project)
@@ -468,6 +528,7 @@ def _prune_ops(ctx: _Context, planned: set[RowKey], entries: Sequence[_Wanted]) 
         and row.status != "removed"
         and row.scope_root in scopes
         and row.agent in usable
+        and not _kept_for_user(ctx, row, moved, user_agents)
     ]
 
 
@@ -538,13 +599,14 @@ def plan_reconcile(
         disk,
         plugins,
     )
-    agents = _candidate_agents(cfg, hosts)
+    project_agents = _candidate_agents(cfg.agents, hosts)
+    user_agents = _user_agents(cfg, hosts)
     scope_rank: dict[Path, int] = {}
     built: list[tuple[tuple[int, int, int, int, int], PlannedOp]] = []
     for item_index, entry in enumerate((*plugins, *skills)):
         scope_order = scope_rank.setdefault(entry.scope.scope_root, len(scope_rank))
         user_rank = 0 if entry.scope.scope == "user" else 1
-        for agent_index, agent in enumerate(agents):
+        for agent_index, agent in enumerate(user_agents if user_rank == 0 else project_agents):
             if entry.request.agents is not None and agent not in entry.request.agents:
                 continue
             ops, found = _agent_ops(ctx, entry, agent)
@@ -555,5 +617,5 @@ def plan_reconcile(
             )
     ordered = [op for _, op in sorted(built, key=lambda pair: pair[0])]
     planned = {op_key(op) for op in ordered}
-    removals = _prune_ops(ctx, planned, (*plugins, *skills))
+    removals = _prune_ops(ctx, cfg, planned, (*plugins, *skills))
     return InstallPlan((*ordered, *removals), tuple(dict.fromkeys(warnings)))

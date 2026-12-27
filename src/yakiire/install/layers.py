@@ -20,6 +20,11 @@ that stays), and two pins must agree (`E_VERSION_CONFLICT` names both layers). S
 last-wins. A layer file is read through `core.safeio` (no symlink, no pipe, 256 KiB at most) and
 `core.strictyaml`. Given the catalog, `merge_layers` adds its always-on plugins as a synthetic
 company layer, `company:always-on`, after the company files (spec 5.3 step 5).
+
+A repository must not narrow what the user's own items are installed for (S03 gate-5), so the fold
+keeps a second union, `user_agents`, over the user-side documents alone: company, user and env ones,
+plus a persona or group that one of those names. Repo, dir and local documents are left out, and so
+is a persona or group that only they select.
 """
 
 import os
@@ -59,6 +64,8 @@ _NOT_IN_HOME_LOCAL: Final = ("group", "personas", "agents", "plugins", "skills",
 ENV_GROUP: Final = "YAKIIRE_GROUP"
 ENV_PERSONAS: Final = "YAKIIRE_PERSONAS"
 ALWAYS_ON_REF: Final = "company:always-on"
+# the kinds no repository can write; a persona or group is user-side only when one of them names it
+_USER_SIDE_KINDS: Final = frozenset({"company", "user", "env"})
 _ENV_SPLIT: Final = re.compile(r"[,\s]+")
 _UNREADABLE: Final[Mapping[Reason, str]] = MappingProxyType(
     {
@@ -113,7 +120,12 @@ class McpConfig:
 
 @dataclass(frozen=True, slots=True)
 class EffectiveConfig:
-    """The folded configuration (spec 4.4)."""
+    """The folded configuration (spec 4.4).
+
+    `agents` is the union over every layer. `user_agents` is the union over the user-side layers,
+    for the items of user scope: None means the same as `agents`, empty means every detected agent.
+    `user_selected` holds the `persona:` and `group:` refs that a company, user or env layer names.
+    """
 
     group: str | None
     personas: tuple[str, ...]
@@ -123,6 +135,12 @@ class EffectiveConfig:
     marketplace: MarketplaceRef
     sync: SyncConfig
     mcp: McpConfig
+    user_agents: tuple[AgentId, ...] | None = None
+    user_selected: frozenset[str] = frozenset()
+
+    def is_user_side(self, ref: str) -> bool:
+        """True when the layer `ref` is one that no repository wrote or selected on its own."""
+        return ref.partition(":")[0] in _USER_SIDE_KINDS or ref in self.user_selected
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -427,6 +445,14 @@ def _with_always_on(docs: Sequence[LayerDoc], catalog: Catalog) -> tuple[LayerDo
     return (*docs[: last_company + 1], promoted, *docs[last_company + 1 :])
 
 
+def _user_selected(docs: Sequence[LayerDoc]) -> frozenset[str]:
+    """The refs of the personas and the group that a company, user or env document names."""
+    own = [doc for doc in docs if doc.kind in _USER_SIDE_KINDS]
+    personas = (f"persona:{printable(name)}" for doc in own for name in doc.personas)
+    groups = (f"group:{printable(doc.group)}" for doc in own if doc.group is not None)
+    return frozenset((*personas, *groups))
+
+
 def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> EffectiveConfig:
     """Fold `docs` (in layer order) into one configuration. Pure: no file, no environment.
 
@@ -439,10 +465,14 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
     group: str | None = None
     personas: tuple[str, ...] = ()
     agents: tuple[AgentId, ...] = ()
+    user_agents: tuple[AgentId, ...] = ()
+    selected = _user_selected(docs)
     for doc in docs:
         group = doc.group if doc.group is not None else group
         personas = _union(personas, doc.personas)
         agents = _union(agents, doc.agents)
+        if doc.kind in _USER_SIDE_KINDS or doc.ref in selected:
+            user_agents = _union(user_agents, doc.agents)
     market = _patched(docs, "marketplace")
     return EffectiveConfig(
         group=group,
@@ -458,6 +488,8 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
         ),
         sync=_config_sync(_patched(docs, "sync")),
         mcp=_config_mcp(_patched(docs, "mcp")),
+        user_agents=user_agents,
+        user_selected=selected,
     )
 
 
