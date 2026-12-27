@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final, TypeVar
@@ -112,10 +113,26 @@ def open_store(path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+def _is_private_file(path: str) -> bool:
+    """True for a regular 0600 file, which is then never opened here.
+
+    Closing any descriptor of a file drops every POSIX lock this process holds on it, the
+    locks of an open SQLite connection included. Another process then believes it is alone,
+    deletes the `-wal` file, and what is written afterwards is lost.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == _FILE_MODE
+
+
 def _prepare_files(db_path: Path) -> None:
     """Create the 0700 parent, then the 0600 database file, in that order, without truncating."""
     try:
         db_path.parent.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
+        if _is_private_file(str(db_path)):
+            return
         fd = os.open(db_path, _NO_TRUNCATE_FLAGS, _FILE_MODE)
         try:
             os.fchmod(fd, _FILE_MODE)  # exactly 0600 even under umask 000
@@ -152,6 +169,8 @@ def tighten_modes(db_path: Path) -> None:
     """Set the database and its `-wal` and `-shm` files that exist to mode 0600."""
     for suffix in _SIDECARS:
         candidate = f"{db_path}{suffix}"
+        if _is_private_file(candidate):
+            continue
         try:
             fd = os.open(candidate, _CHMOD_FLAGS)
         except FileNotFoundError:
