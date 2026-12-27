@@ -32,7 +32,10 @@ row of THIS marketplace (`updates.scopes_of`), in this order:
    is not the hash the gate scanned) drops ITS ops only and is reported; the other keys go on. The
    gate is the one the caller injected; the bridge has no asker, so an `ask` is a refusal;
 4. one `apply_plan` call with the tokens of the passed keys. The context comes from the injected
-   `apply_context(scope_root)`; the bridge replaces its `tokens` and forces `options.force` off.
+   `apply_context(scope_root)`; the bridge replaces its `tokens`, forces `options.force` off and
+   sets `options.require_live_row`: the rows were read before the plan and the scan, so an item
+   the user removed since then is not updated (and so not brought back), it is reported with
+   `E_TARGET_NOT_MANAGED`.
 
 Nothing here prunes, forces, installs, repairs or removes, and nothing runs a reload hint: the
 hints of the ops that landed are returned for the caller to show (an op that landed and then failed,
@@ -51,6 +54,9 @@ Known limit of this wave (documented in `gate_plan`): a candidate op carries the
 the gate scans the release tree of the catalog, so `gate_plan` refuses it with `plan_gate_mismatch`
 until the experiment-aware gate (plan step 22, CT-08) exists. The candidate is then reported in
 `failures` and the release stays installed; no candidate tree is ever applied without a token.
+
+Known limit of the in-flight checks: a remove that lands during a run is seen, a pin ADDED during
+a run is not (the pins are read when the scope root is planned); the next sync honours it.
 
 Known limits of the pin check (the design of this check is closed; later findings are listed here):
 it holds back more than it must, never less. A pinned skill holds back every native install of its
@@ -511,7 +517,7 @@ class ReconcileUpdates:
                 base,
                 roots=scope.roots,
                 tokens=MappingProxyType(dict(tokens)),
-                options=replace(base.options, force=False),
+                options=replace(base.options, force=False, require_live_row=True),
             )
             report = self._apply(
                 replace(updates, ops=passed), self._adapters_for, self._db, ctx=ctx

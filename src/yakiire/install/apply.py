@@ -70,6 +70,13 @@ typed failure of one agent does not stop the others (the report then exits 4), e
 failure (`apply_report.is_security_failure`), after which the remaining ops are reported as skipped
 with the note `halted_after_security_failure`; the report keeps exit 3 or 1 (`ApplyReport`).
 
+THE APPLY LOCK (S03 exec-1 and jail-6). Every op that changes something, folder or native, runs
+under `<scope_root>/.yakiire/apply.lock`, record included, so a remove cannot slip in before the
+record; publish.lock and install.lock are separate files, only ever taken inside it. A busy lock
+fails that one op with `lock_busy`. With `options.require_live_row` (the updater) an update whose
+row is gone fails with E_TARGET_NOT_MANAGED `removed_meanwhile` before anything is published or
+written.
+
 RECORDING happens per op, before the next op runs, through `InstallRecorder.record` (one
 transaction per op): the second agent of a shared folder reads the first agent's row and finds the
 folder alone. A database failure after the swap leaves the directory and reports the op as failed
@@ -91,10 +98,12 @@ the later ops still run. A database error while recording a noop or skip op is k
 
 import sqlite3
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
+from yakiire.core.errors import ConfigError
 from yakiire.core.ids import UlidGenerator
 from yakiire.install import native_apply
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
@@ -136,6 +145,7 @@ from yakiire.install.reconcile import CLAUDE_DIR
 from yakiire.install.registry_guard import guard_destructive
 from yakiire.install.roots import Roots
 from yakiire.install.seam import AgentId, InstalledRow, OpResult, PlannedOp
+from yakiire.install.skillstore.locks import acquire_lock
 from yakiire.install.store import InstallRecorder, InstallStore, RecordOutcome
 from yakiire.install.targets import refuse_poisoned
 
@@ -160,6 +170,9 @@ class SkippedGateSink(Protocol):
 
 
 PASSIVE_OPS: Final = frozenset({"noop", "skip"})
+APPLY_LOCK_REL: Final = ".yakiire/apply.lock"
+APPLY_LOCK_TIMEOUT_S: Final = 30.0
+REASON_REMOVED_MEANWHILE: Final = "removed_meanwhile"
 REASON_SKIP_NOT_RECORDED: Final = "skip_not_recorded"
 REASON_POISONED_TARGET: Final = "poisoned_target"
 REASON_WITHDRAW_FAILED: Final = "withdraw_failed"
@@ -181,6 +194,8 @@ class ApplyOptions:
     force: bool = False
     dry_run: bool = False
     native_policy: NativePolicy = "verify"
+    require_live_row: bool = False  # an update of a removed item is refused (the updater)
+    lock_timeout_s: float = APPLY_LOCK_TIMEOUT_S
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,9 +448,56 @@ def _run_op(
     ctx: ApplyContext,
     folders: frozenset[Path],
 ) -> _Step:
+    """One op; a changing one runs under the apply lock of its scope, record included."""
     if op.op in PASSIVE_OPS:
         return _passive(op, ctx)
     adapter = adapters[op.agent]
+    try:
+        lock = _take_apply_lock(op, ctx)
+    except InstallError as error:
+        if error.details.get("reason") != LOCK_BUSY:
+            return _Step(OpOutcome(op, "failed", error=error))
+        busy = OpResult(op, False, error_code=error.code, notes=(LOCK_BUSY,))
+        return _failed_result(op, busy, ctx)
+    with lock:
+        gone = _removed_meanwhile(op, ctx)
+        if gone is not None:
+            return _Step(OpOutcome(op, "failed", error=gone))
+        return _locked_op(op, adapter, ctx, folders)
+
+
+def _take_apply_lock(op: PlannedOp, ctx: ApplyContext) -> AbstractContextManager[object]:
+    """The held apply lock of the scope of `op`; a busy one is InstallError reason `lock_busy`.
+
+    Roots without that scope take no lock: the applier refuses such an op itself.
+    """
+    try:
+        scope_root = ctx.roots.scope_root(op.scope)
+    except ConfigError:
+        return nullcontext()
+    jail = ctx.jail_for(op.scope, scope_root)
+    return acquire_lock(jail, rel=APPLY_LOCK_REL, timeout_s=ctx.options.lock_timeout_s)
+
+
+def _removed_meanwhile(op: PlannedOp, ctx: ApplyContext) -> InstallError | None:
+    """The refusal of an update whose item has no live row any more (`require_live_row`), else
+    None. Ask under the apply lock only."""
+    if not ctx.options.require_live_row or op.op != "update":
+        return None
+    row = _existing_row(ctx.store, op)
+    if row is not None and row.status != "removed":
+        return None
+    return install_error(
+        "E_TARGET_NOT_MANAGED",
+        f"{op.name} was removed after this update was planned: nothing was written",
+        {"reason": REASON_REMOVED_MEANWHILE, "item": _item_of(op)},
+    )
+
+
+def _locked_op(
+    op: PlannedOp, adapter: AgentAdapter, ctx: ApplyContext, folders: frozenset[Path]
+) -> _Step:
+    """The changing op itself; only `_run_op`, which holds the apply lock, calls it."""
     if op.mode == "native" and op.op in VERIFIED_OPS:
         return _published_native(op, adapter, ctx)
     step = _changed(op, adapter, ctx, folders)
