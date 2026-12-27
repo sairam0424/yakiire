@@ -15,11 +15,13 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
 5. reads `recorded_sha256` from the store AT CALL TIME (the live rows of that folder), so a second
    agent on the shared folder finds the first agent's row and gets `noop` or `adopted`; the hash
    the folder holds now wins when a row of it recorded it, so a stale link row refuses nothing;
-6. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
-7. maps the per-op install errors to a failed `OpResult`, and lets E_SECURITY_GATE, E_PATH_ESCAPE
-   and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
-8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`;
-   a foreign entry there is a failed result `E_TARGET_NOT_MANAGED`, the folder stays);
+6. for mode `symlink`, looks at `.claude/skills/<name>` first (`links.check_link`, reads only):
+   a foreign entry there is a failed result `E_TARGET_NOT_MANAGED` and no folder is placed, since
+   no row would record it;
+7. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
+8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`);
+   the per-op install errors of steps 6 to 8 become a failed `OpResult`, while E_SECURITY_GATE,
+   E_PATH_ESCAPE and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
 9. for a project scope, rewrites the managed exclude block with the full sorted union of the live
    project skills plus this one (the writer is injected; the default is `write_exclude_block`). A
    writer that refuses or meets an OSError is a note: the folder is placed and its row recorded.
@@ -46,7 +48,7 @@ from typing import Final
 
 from yakiire.core.errors import ConfigError
 from yakiire.core.ids import UlidGenerator
-from yakiire.install.adapters.base import AGENTS_SKILLS, require_skill_name
+from yakiire.install.adapters.base import AGENTS_SKILLS, CLAUDE_SKILLS, require_skill_name
 from yakiire.install.apply_report import UNDELETABLE_REASONS, detail_notes
 from yakiire.install.dir_links import (
     DIR_MODES,
@@ -68,6 +70,7 @@ from yakiire.install.reconcile import STORE_DIR
 from yakiire.install.roots import Roots, Scope
 from yakiire.install.seam import InstalledRow, OpResult, PlannedOp
 from yakiire.install.skillstore.exclude_block import ExcludeResult
+from yakiire.install.skillstore.links import check_link
 from yakiire.install.skillstore.locks import acquire_lock
 from yakiire.install.skillstore.stage import BeforeOpen
 from yakiire.install.skillstore.swap import (
@@ -200,6 +203,8 @@ class GatedDirectoryApplier:
     ) -> OpResult:
         notes = self._sweep_once(jail, op.scope, scope_root)
         try:
+            if op.mode == "symlink":
+                _require_free_link(jail, folder.name)
             placement = install_gated(
                 jail,
                 token,
@@ -335,6 +340,11 @@ def _require_supported(op: PlannedOp) -> None:
         f"the directory applier does not write a {op.op} op in mode {op.mode}",
         {"op": op.op, "mode": op.mode},
     )
+
+
+def _require_free_link(jail: FsJail, name: str) -> None:
+    """Raise before anything is placed when the Claude link path holds an entry that is not ours."""
+    check_link(jail, link_root=CLAUDE_SKILLS, canonical_root=AGENTS_SKILLS, name=name)
 
 
 def _require_gated_tree(op: PlannedOp, token: GateToken, skill: str) -> None:

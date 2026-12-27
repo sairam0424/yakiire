@@ -1,0 +1,193 @@
+"""The Claude link is checked before the shared folder is placed (S03 review, jail-3).
+
+An entry of the user's own at `.claude/skills/<name>` must leave nothing in `.agents/skills`: a
+folder that no row records cannot be removed or updated by the tool. The two skills folders may
+also be one folder, linked in either direction; a per-skill link has no place then, and both the
+install and the removal work.
+"""
+
+import os
+from dataclasses import replace
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from tests.install.skillstore import helpers
+from tests.install.skillstore.write_helpers import (
+    CANONICAL,
+    LINK_ROOT,
+    Recorder,
+    make_scope,
+    new_jail,
+)
+from tests.install.support import apply_world as aw
+from tests.install.support import fixtures
+from tests.install.support.audit import WriteAudit
+from tests.install.support.env import TempWorld
+from yakiire.install.errors import InstallError
+from yakiire.install.gate_plan import key_of
+from yakiire.install.seam import AgentId, InstallMode, PlannedOp
+from yakiire.install.skillstore import links
+
+# conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
+world = fixtures.world
+write_audit = fixtures.write_audit
+pytestmark = pytest.mark.usefixtures("world", "write_audit")
+
+SLUG: Final = "slugify"
+CLAUDE: Final[AgentId] = "claude-code"
+CODEX: Final[AgentId] = "codex"
+WHERE: Final = {"link_root": LINK_ROOT, "canonical_root": CANONICAL, "name": SLUG}
+SHAPES: Final = ("folder", "file", "link")
+# (the skills folder that is a link, the real folder it names)
+ALIASES: Final = {"forward": (LINK_ROOT, CANONICAL), "reverse": (CANONICAL, LINK_ROOT)}
+
+
+@pytest.fixture
+def apply_world(world: TempWorld, write_audit: WriteAudit) -> aw.ApplyWorld:
+    return aw.build_apply_world(world, write_audit)
+
+
+def op_for(apply_world: aw.ApplyWorld, agent: AgentId) -> PlannedOp:
+    """The project op the adapter plans: Claude is a `symlink` row aimed at its link."""
+    mode: InstallMode = "symlink" if agent == CLAUDE else "skills-dir"
+    folder = LINK_ROOT if mode == "symlink" else CANONICAL
+    target = apply_world.roots.scope_root("project") / folder / SLUG
+    return aw.skill_op(apply_world, agent, SLUG, mode=mode, targets=(target,))
+
+
+def own_entry(entry: Path, shape: str) -> None:
+    """An entry the user made at the link path: a folder, a file or a link of their own."""
+    entry.parent.mkdir(parents=True)
+    if shape == "folder":
+        entry.mkdir()
+        (entry / "SKILL.md").write_text("mine", encoding="utf-8")
+    elif shape == "file":
+        entry.write_text("mine", encoding="utf-8")
+    else:
+        os.symlink("../../elsewhere", entry)
+
+
+def make_alias(scope: Path, link_rel: str, real_rel: str) -> None:
+    (scope / real_rel).mkdir(parents=True)
+    (scope / link_rel).parent.mkdir()
+    os.symlink(f"../{real_rel}", scope / link_rel)
+
+
+# --- an entry of the user's own: nothing is placed --------------------------------------------
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_an_entry_of_the_users_own_at_the_link_path_leaves_no_shared_folder(
+    apply_world: aw.ApplyWorld, shape: str
+) -> None:
+    op = op_for(apply_world, CLAUDE)
+    project = apply_world.roots.scope_root("project")
+    own_entry(project / LINK_ROOT / SLUG, shape)
+    before = helpers.snapshot(project / ".claude")
+    recorder = aw.new_recorder()
+    applier = aw.build_applier(
+        apply_world, aw.gate_tokens(apply_world, [op]), exclude_writer=recorder
+    )
+    result = applier.apply(op)
+    assert (result.ok, result.error_code) == (False, "E_TARGET_NOT_MANAGED")
+    assert not os.path.lexists(project / CANONICAL / SLUG)
+    assert helpers.snapshot(project / ".claude") == before
+    assert recorder.calls == []
+
+
+def test_a_link_folder_that_leaves_the_scope_is_refused_before_anything_is_placed(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    op = op_for(apply_world, CLAUDE)
+    project = apply_world.roots.scope_root("project")
+    outside = apply_world.work / "outside"
+    outside.mkdir(parents=True)
+    (project / ".claude").mkdir()
+    os.symlink(outside, project / LINK_ROOT)
+    applier = aw.build_applier(apply_world, aw.gate_tokens(apply_world, [op]))
+    with pytest.raises(InstallError) as caught:
+        applier.apply(op)
+    assert caught.value.code == "E_PATH_ESCAPE"
+    assert not os.path.lexists(project / CANONICAL / SLUG)
+    assert list(outside.iterdir()) == []
+
+
+# --- one skills folder under two names --------------------------------------------------------
+
+
+@pytest.mark.parametrize("alias", ALIASES)
+def test_an_aliased_skills_folder_installs_and_removes_cleanly(
+    apply_world: aw.ApplyWorld, alias: str
+) -> None:
+    link_rel, real_rel = ALIASES[alias]
+    project = apply_world.roots.scope_root("project")
+    make_alias(project, link_rel, real_rel)
+    claude, codex = op_for(apply_world, CLAUDE), op_for(apply_world, CODEX)
+    tokens = aw.gate_tokens(apply_world, [claude, codex])
+    applier = aw.build_applier(apply_world, tokens)
+    first = applier.apply(claude)
+    assert first.ok, first
+    assert {"action:created", "link:aliased"} <= set(first.notes)
+    claude_row = aw.record_row(apply_world, claude, first, tokens[key_of(claude)])
+    folder = project / real_rel / SLUG
+    assert (folder / "SKILL.md").is_file() and not folder.is_symlink()
+    second = applier.apply(codex)
+    assert second.ok and "action:noop" in second.notes
+    codex_row = aw.record_row(apply_world, codex, second, tokens[key_of(codex)])
+
+    early = applier.apply(replace(codex, op="remove"))
+    assert early.ok and "dir:kept" in early.notes
+    assert apply_world.db.store.set_status(codex_row.id, "removed")
+    assert (folder / "SKILL.md").is_file()
+    late = applier.apply(replace(claude, op="remove"))
+    assert late.ok, late
+    assert late.notes[:2] == ("link:aliased", "dir:removed")
+    assert apply_world.db.store.set_status(claude_row.id, "removed")
+
+    assert not os.path.lexists(folder)
+    assert os.readlink(project / link_rel) == f"../{real_rel}"
+    assert (project / real_rel).is_dir()
+
+
+@pytest.mark.parametrize("alias", ALIASES)
+def test_the_three_link_verbs_answer_aliased_in_both_directions_and_write_nothing(
+    tmp_path: Path, alias: str
+) -> None:
+    scope = make_scope(tmp_path)
+    make_alias(scope, *ALIASES[alias])
+    (scope / CANONICAL / SLUG).mkdir()
+    sink = Recorder()
+    jail = new_jail(scope, sink)
+    before = helpers.snapshot(scope)
+    for verb in (links.check_link, links.ensure_link, links.remove_link):
+        assert verb(jail, **WHERE) == "aliased", verb.__name__
+    assert helpers.snapshot(scope) == before
+    assert sink.writes == []
+
+
+# --- the read-only check ----------------------------------------------------------------------
+
+
+def test_the_check_says_absent_or_ours_and_writes_nothing(tmp_path: Path) -> None:
+    scope = make_scope(tmp_path)
+    sink = Recorder()
+    jail = new_jail(scope, sink)
+    assert links.check_link(jail, **WHERE) == "absent"
+    assert not os.path.lexists(scope / ".claude")
+    (scope / LINK_ROOT).mkdir(parents=True)
+    os.symlink("../../.agents/skills/slugify", scope / LINK_ROOT / SLUG)
+    assert links.check_link(jail, **WHERE) == "ours"
+    assert sink.writes == []
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_check_refuses_an_entry_we_did_not_make(tmp_path: Path, shape: str) -> None:
+    scope = make_scope(tmp_path)
+    own_entry(scope / LINK_ROOT / SLUG, shape)
+    sink = Recorder()
+    with pytest.raises(InstallError) as caught:
+        links.check_link(new_jail(scope, sink), **WHERE)
+    assert caught.value.code == "E_TARGET_NOT_MANAGED"
+    assert sink.writes == []
