@@ -63,6 +63,7 @@ def serve(
     except OSError as exc:
         reason = printable(exc.strerror or type(exc).__name__)
         _fail(f"cannot serve the dashboard: {reason}", ExitCode.NEGATIVE)
+    server.reclaim_waiting = True  # at the limit a newcomer may take a slot outside the router
     with server, contextlib.suppress(KeyboardInterrupt):
         typer.echo(
             f"dashboard: http://{BIND_ADDRESS}:{server.server_port}/{prefix}/ (Ctrl-C stops it)"

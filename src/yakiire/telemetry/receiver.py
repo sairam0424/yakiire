@@ -9,6 +9,12 @@ The bounds:
 
 - a fixed number of connections at a time, the slot taken before a thread starts, else 503, and
   the accepting thread never waits for a refused sender;
+- with `reclaim_waiting` on, as the commands that serve turn it on, a newcomer at that limit takes
+  the slot of the oldest connection that is not inside the router, and that one is shut down. The
+  newcomer is told 503 when there is none, or when as many reclaimed ones as the limit are still
+  ending, so the threads stay bounded, and the accepting thread waits for none of them. Age counts
+  from the accept, or from the last return of the router, so an answer just made goes to the back
+  of that line;
 - one total deadline for the head of a request and one for its body, on the monotonic clock, so a
   sender of one byte at a time cannot hold a slot;
 - a cap on the lines and on the bytes of a head;
@@ -239,6 +245,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return True
 
     def _serve(self) -> None:
+        if not self.server.enter_router(self.connection):  # its slot is gone: nothing to answer
+            self.close_connection = True
+            return
         self._reader.expect_body(self.server.body_seconds)
         body = _Body(self._reader)
         try:
@@ -246,6 +255,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:  # a fault of the router: only its class name is reported
             self.server.report(f"handler failed: {type(exc).__name__}")
             reply = _plain_reply(_STATUS_FAULT)
+        finally:
+            self.server.leave_router(self.connection)  # a sender that reads nothing keeps no slot
         self._answer(reply)
 
     def _answer(self, reply: Reply) -> None:
@@ -309,7 +320,15 @@ class LocalServer(http.server.ThreadingHTTPServer):
         self.header_seconds = header_seconds
         self.body_seconds = body_seconds
         self._report = report
+        #: Set after construction by the commands that serve, so that a subclass with a signature
+        #: of its own keeps working.
+        self.reclaim_waiting = False
+        self._max_in_flight = max_in_flight
         self._slots = threading.BoundedSemaphore(max_in_flight)
+        self._lock = threading.Lock()  # over the three below, and the slots with them
+        self._held: dict[socket.socket, None] = {}  # those with a slot, the oldest first
+        self._routing: set[socket.socket] = set()  # inside the router: never reclaimed
+        self._ending: set[socket.socket] = set()  # reclaimed, their threads not yet over
         self._closers = threading.BoundedSemaphore(_MAX_CLOSERS)
         # Above the limit, so a connection over it is accepted and told 503.
         self.request_queue_size = max_in_flight * 2 + 8
@@ -340,13 +359,15 @@ class LocalServer(http.server.ThreadingHTTPServer):
     def process_request(
         self, request: socket.socket | tuple[bytes, socket.socket], client_address: object
     ) -> None:
-        if not self._slots.acquire(blocking=False):
+        if not isinstance(request, socket.socket):  # a stream server: never
+            return
+        if not self._take_slot(request):
             self._turn_away(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._slots.release()
+            self._give_back(request)
             raise
 
     def process_request_thread(
@@ -355,7 +376,60 @@ class LocalServer(http.server.ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            if isinstance(request, socket.socket):  # a stream server: always
+                self._give_back(request)
+
+    def _take_slot(self, request: socket.socket) -> bool:
+        """A slot for `request`: a free one, else one reclaimed; False when there is neither."""
+        with self._lock:
+            if not self._slots.acquire(blocking=False) and not self._reclaim():
+                return False
+            self._held[request] = None
+            return True
+
+    def _reclaim(self) -> bool:
+        """Shut down the oldest connection outside the router, whose slot passes to the caller.
+
+        The caller holds the lock. Nothing waits here: the thread of that connection ends by
+        itself, and until then it counts against the limit of those ending.
+        """
+        if not self.reclaim_waiting or len(self._ending) >= self._max_in_flight:
+            return False
+        oldest = next((held for held in self._held if held not in self._routing), None)
+        if oldest is None:
+            return False
+        del self._held[oldest]
+        self._ending.add(oldest)
+        with contextlib.suppress(OSError):  # the sender may be gone already
+            oldest.shutdown(socket.SHUT_RDWR)
+        return True
+
+    def _give_back(self, request: socket.socket) -> None:
+        """The end of one connection: its slot is free, unless a newcomer already has it."""
+        with self._lock:
+            if request in self._ending:
+                self._ending.remove(request)
+                return
+            del self._held[request]
             self._slots.release()
+
+    def enter_router(self, request: socket.socket) -> bool:
+        """Keep the slot of `request` while the router runs; False when it has lost it."""
+        with self._lock:
+            if request in self._ending:
+                return False
+            self._routing.add(request)
+            return True
+
+    def leave_router(self, request: socket.socket) -> None:
+        """The router has returned: the slot of `request` may be reclaimed again, as the youngest.
+
+        The answer is not written yet, so this one goes behind the connections that are waiting now.
+        """
+        with self._lock:
+            self._routing.discard(request)
+            del self._held[request]  # a dict keeps the order of insertion: this goes to the end
+            self._held[request] = None
 
     def shutdown_request(self, request: socket.socket | tuple[bytes, socket.socket]) -> None:
         if isinstance(request, socket.socket):  # a stream server: always
