@@ -21,12 +21,12 @@ last-wins. A layer file is read through `core.safeio` (no symlink, no pipe, 256 
 `core.strictyaml`. Given the catalog, `merge_layers` adds its always-on plugins as a synthetic
 company layer, `company:always-on`, after the company files (spec 5.3 step 5).
 
-A repository must not narrow what the user's own items are installed for (S03 gate-5), so the fold
-runs a second time over the user-side documents alone: company, user and env ones, plus a persona or
-group that one of those names. Repo, dir and local documents are left out, and so is a persona or
-group that only they select. That gives `user_agents`, `user_plugins` and `user_skills`. A project
-folder's local file is the one repository file that can replace the user's group (the group is
-last-wins): `group_displaced` says it did, so that a prune keeps the user's installs.
+A repository must not narrow or remove what the user's own items are installed for (S03 gate-5), so
+the fold runs a second time over the user-side documents alone: company, user and env ones, plus the
+personas and the group that those name. Repo, dir and local documents are left out, and so is a
+persona or group that only they select. That gives `user_agents`, `user_plugins` and `user_skills`.
+A project folder's local file is the one repository file that can replace the user's group (the
+group is last-wins). The replaced group's file is then still loaded, for this second fold alone.
 """
 
 import os
@@ -127,7 +127,6 @@ class EffectiveConfig:
     `agents` is the union over every layer. `user_agents` is the union over the user-side layers,
     for the items of user scope: None means the same as `agents`, empty means every detected agent.
     `user_plugins` and `user_skills` are the items as the user-side layers alone ask for them.
-    `group_displaced` is True when a project file replaced the group a user or env layer set.
     """
 
     group: str | None
@@ -141,7 +140,6 @@ class EffectiveConfig:
     user_agents: tuple[AgentId, ...] | None = None
     user_plugins: tuple[ItemRequest, ...] = ()
     user_skills: tuple[ItemRequest, ...] = ()
-    group_displaced: bool = False
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -306,8 +304,18 @@ def _unknown(code: str, what: str, name: str) -> InstallError:
     )
 
 
+def _last_group(docs: Sequence[LayerDoc]) -> str | None:
+    return next((doc.group for doc in reversed(docs) if doc.group is not None), None)
+
+
 def load_layers(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
-    """Every layer that exists for `ctx`, in the order of spec 5.3 step 3 (the fold's order)."""
+    """Every layer that exists for `ctx`, in the order of spec 5.3 step 3 (the fold's order).
+
+    When a project file replaced the group `user.yaml` names, that group's file is returned too, as
+    a `user` document before the group in effect; `merge_layers` folds it into the user-side view
+    alone (S03 gate-5). The env variable beats every file, so only the group of the user file can
+    be lost.
+    """
     cwd = real(ctx.cwd)
     root = repo_root.find_repo_root(cwd)
     company = _company_docs(ctx)
@@ -316,11 +324,15 @@ def load_layers(ctx: ResolveContext) -> tuple[LayerDoc, ...]:
     local = (*_local_docs(root, cwd), *_home_local_docs(ctx))
     env = _env_docs(ctx.env)
     prepass = (*company, *project, *user, *local, *env)
-    group = next((d.group for d in reversed(prepass) if d.group is not None), None)
+    own_group = _last_group([d for d in prepass if d.kind in _USER_SIDE_KINDS])
+    group = _last_group(prepass)
     names = tuple(dict.fromkeys(n for d in prepass for n in d.personas))
     personas = tuple(_persona_doc(ctx, name) for name in names)
+    replaced: tuple[LayerDoc, ...] = ()
+    if own_group is not None and own_group != group:
+        replaced = (replace(_group_doc(ctx, own_group), kind="user"),)
     groups = () if group is None else (_group_doc(ctx, group),)
-    return (*company, *personas, *groups, *project, *user, *local, *env)
+    return (*company, *personas, *replaced, *groups, *project, *user, *local, *env)
 
 
 # --- folding ------------------------------------------------------------------------------------
@@ -464,15 +476,17 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
     """
     if catalog is not None:
         docs = _with_always_on(docs, catalog)
-    group: str | None = None
+    own = _user_side(docs)
+    group, own_group = _last_group(docs), _last_group(own)
+    if own_group is not None and own_group != group:
+        # the replaced group of the user is part of the user-side view and of nothing else
+        replaced = f"group:{printable(own_group)}"
+        docs = tuple(doc for doc in docs if doc.ref != replaced)
     personas: tuple[str, ...] = ()
     agents: tuple[AgentId, ...] = ()
     for doc in docs:
-        group = doc.group if doc.group is not None else group
         personas = _union(personas, doc.personas)
         agents = _union(agents, doc.agents)
-    own = _user_side(docs)
-    own_group = next((doc.group for doc in reversed(own) if doc.group is not None), None)
     market = _patched(docs, "marketplace")
     return EffectiveConfig(
         group=group,
@@ -491,7 +505,6 @@ def merge_layers(docs: Sequence[LayerDoc], catalog: Catalog | None = None) -> Ef
         user_agents=tuple(dict.fromkeys(a for doc in own for a in doc.agents)),
         user_plugins=_fold_items(own, "plugin"),
         user_skills=_fold_items(own, "skill"),
-        group_displaced=own_group is not None and own_group != group,
     )
 
 
