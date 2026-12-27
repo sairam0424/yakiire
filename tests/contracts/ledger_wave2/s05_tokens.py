@@ -8,13 +8,17 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import code
+from tests.contracts.test_docs_ledger_checks import cmd, code
 from tests.contracts.test_docs_ledger_support import Entry
 
 CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry("- The hook also treats `EVAL", (code("EVAL_YAKIIRE=1"),)),
 )
 
+README_TOKENS: Final[tuple[Entry, ...]] = (
+    Entry("| `yakiire dash` | A local d", (cmd("", "yakiire dash"),)),
+)
+
 TOKENS: Final[Mapping[str, tuple[Entry, ...]]] = MappingProxyType(
-    {"CHANGELOG.md": CHANGELOG_TOKENS}
+    {"CHANGELOG.md": CHANGELOG_TOKENS, "README.md": README_TOKENS}
 )

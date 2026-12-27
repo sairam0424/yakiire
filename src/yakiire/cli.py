@@ -3,7 +3,7 @@
 import functools
 import json
 import signal
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from typing import Annotated, Any, Final
 
@@ -73,7 +73,68 @@ def _root(
         ctx.obj = context_for(ctx.obj)
 
 
-app.add_typer(telemetry_app, name="telemetry")
+class _TelemetryCommands(MutableMapping[str, Any]):
+    """The shipped `telemetry` commands, and the added ones, built when one is looked for.
+
+    A name of the shipped app is answered from its own table, so `telemetry status` and
+    `telemetry disable` import no pipeline module: an import fault there cannot stop anyone from
+    turning collection off. Any other name, listing and counting build the added commands, once.
+    Writing and deleting go to the shipped table.
+    """
+
+    def __init__(
+        self, shipped: MutableMapping[str, Any], build: Callable[[], Mapping[str, Any]]
+    ) -> None:
+        self._shipped = shipped
+        self._build = build
+
+    @functools.cached_property
+    def _added(self) -> Mapping[str, Any]:
+        return self._build()
+
+    def __getitem__(self, name: str) -> Any:
+        if name in self._shipped:
+            return self._shipped[name]
+        return self._added[name]
+
+    def __setitem__(self, name: str, command: Any) -> None:
+        self._shipped[name] = command
+
+    def __delitem__(self, name: str) -> None:
+        del self._shipped[name]
+
+    def __iter__(self) -> Iterator[str]:
+        yield from self._shipped
+        yield from (name for name in self._added if name not in self._shipped)
+
+    def __len__(self) -> int:
+        return len(self._shipped.keys() | self._added.keys())
+
+
+class _TelemetryGroup(TyperGroup):
+    """The `telemetry` group: the shipped app, with the pipeline commands and `serve` added."""
+
+    @property
+    def commands(self) -> MutableMapping[str, Any]:
+        return self._table
+
+    @commands.setter
+    def commands(self, value: MutableMapping[str, Any]) -> None:
+        self._table = _TelemetryCommands(value, self._added_commands)
+
+    def _added_commands(self) -> Mapping[str, Any]:
+        from yakiire.telemetry.cli_pipeline import register_pipeline_commands
+        from yakiire.telemetry.cli_serve import register_serve_command
+
+        holder = typer.Typer(
+            rich_markup_mode=self.rich_markup_mode, suggest_commands=self.suggest_commands
+        )
+        register_pipeline_commands(holder)
+        register_serve_command(holder)
+        return typer.main.get_group(holder).commands
+
+
+app.add_typer(telemetry_app, name="telemetry", cls=_TelemetryGroup)
 # The two read-only commands also work at the top level; the same functions, so no option is
 # defined twice and the two spellings cannot differ.
 app.command("top")(top)
@@ -294,6 +355,23 @@ app.add_typer(typer.Typer(cls=_DeferredMarket, short_help=_MARKET_SUMMARY), name
 # [wave 2 install (S03)] end
 #
 # [wave 2 telemetry and dash (S05)] begin
+
+
+class _DeferredDash(_DeferredGroup):
+    """The `dash` group (`build` and `serve`), built when it is first needed."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.telemetry.cli_dash_serve import build_dash_app
+
+        return build_dash_app()
+
+
+# The one line the group shows in the root `--help`. A copy of the help of `dash.cli.dash_app`,
+# because reading that one would import the package; a test keeps the copy equal to the original.
+_DASH_SUMMARY: Final = "A local dashboard over the telemetry pipeline."
+
+app.add_typer(typer.Typer(cls=_DeferredDash, short_help=_DASH_SUMMARY), name="dash")
+
 # [wave 2 telemetry and dash (S05)] end
 #
 # [wave 2 lock and scan baseline (S12)] begin
