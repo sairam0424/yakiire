@@ -2,6 +2,7 @@
 
 import functools
 import json
+import os
 import signal
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from pathlib import Path
@@ -73,6 +74,11 @@ def _root(
         ctx.obj = context_for(ctx.obj)
 
 
+def _can_load_the_pipeline() -> bool:
+    """The pipeline and dashboard modules use a POSIX file call when imported (Windows has none)."""
+    return hasattr(os, "O_NOFOLLOW")
+
+
 class _TelemetryCommands(MutableMapping[str, Any]):
     """The shipped `telemetry` commands, and the added ones, built when one is looked for.
 
@@ -123,6 +129,8 @@ class _TelemetryGroup(TyperGroup):
         self._table = _TelemetryCommands(value, self._added_commands)
 
     def _added_commands(self) -> Mapping[str, Any]:
+        if not _can_load_the_pipeline():
+            return {}
         from yakiire.telemetry.cli_pipeline import register_pipeline_commands
         from yakiire.telemetry.cli_serve import register_serve_command
 
@@ -361,6 +369,8 @@ class _DeferredDash(_DeferredGroup):
     """The `dash` group (`build` and `serve`), built when it is first needed."""
 
     def _build(self) -> typer.Typer:
+        if not _can_load_the_pipeline():
+            return typer.Typer(help=f"{_DASH_SUMMARY} It needs Linux or macOS.")
         from yakiire.telemetry.cli_dash_serve import build_dash_app
 
         return build_dash_app()

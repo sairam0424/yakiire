@@ -37,12 +37,14 @@ WIDE: Final = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"}
 ANSI: Final = re.compile(r"\x1b\[[0-9;]*m")
 #: Runs command lines one after the other and says, after each, how it ended and what is loaded.
 PROBE: Final = """
-import json, sys
-blocked, commands = json.loads(sys.argv[1])
+import json, os, sys
+blocked, commands, removed = json.loads(sys.argv[1])
 for name in blocked:
     sys.modules[name] = None
 from typer.testing import CliRunner
 from yakiire.cli import app
+for name in removed:
+    delattr(os, name)
 seen = []
 for words in commands:
     result = CliRunner().invoke(app, words)
@@ -64,10 +66,17 @@ class Ran:
     loaded: frozenset[str]
 
 
-def probe(home: Path, commands: Sequence[Sequence[str]], blocked: Sequence[str] = ()) -> list[Ran]:
-    """What each of `commands` did, all of them run in one fresh interpreter."""
+def probe(
+    home: Path,
+    commands: Sequence[Sequence[str]],
+    blocked: Sequence[str] = (),
+    removed: Sequence[str] = (),
+) -> list[Ran]:
+    """What each of `commands` did, all of them run in one fresh interpreter. The modules of
+    `blocked` cannot be imported; the names of `removed` are taken off `os` once the CLI is."""
+    request = json.dumps([list(blocked), list(commands), list(removed)])
     done = subprocess.run(
-        [sys.executable, "-I", "-c", PROBE, json.dumps([list(blocked), list(commands)])],
+        [sys.executable, "-I", "-c", PROBE, request],
         capture_output=True,
         text=True,
         check=False,
@@ -174,6 +183,20 @@ def test_collection_can_be_turned_off_when_the_pipeline_cannot_be_imported(tmp_p
     identity = json.loads((state / "telemetry" / "identity.json").read_text(encoding="utf-8"))
     assert identity["enabled"] is False
     assert ingest.raised == "ModuleNotFoundError"  # the fault is real for an added command
+
+
+def test_help_still_works_where_a_posix_file_call_is_missing(tmp_path: Path) -> None:
+    """Windows has no os.O_NOFOLLOW, and the pipeline modules read it when they are imported."""
+    telemetry, dash, rollup = probe(
+        tmp_path,
+        [["telemetry", "--help"], ["dash", "--help"], ["telemetry", "rollup"]],
+        removed=("O_NOFOLLOW",),
+    )
+    assert (telemetry.code, dash.code) == (0, 0), (telemetry.raised, dash.raised)
+    assert PIPELINE_MODULE not in telemetry.loaded
+    assert of_the_dashboard(dash.loaded) == []
+    assert "Linux or macOS" in " ".join(dash.output.split())
+    assert (rollup.code, rollup.raised) == (2, "SystemExit")
 
 
 # --- the dash group -----------------------------------------------------------------------------
