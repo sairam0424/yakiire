@@ -19,8 +19,10 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
    a foreign entry there is a failed result `E_TARGET_NOT_MANAGED` and no folder is placed, since
    no row would record it;
 7. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
-8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`);
-   the per-op install errors of steps 6 to 8 become a failed `OpResult`, while E_SECURITY_GATE,
+8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`).
+   A link that fails takes back the folder step 7 created, never one that was there before
+   (`dir_links.drop_created_folder`). The per-op install errors of steps 6 to 8 become a failed
+   `OpResult`, as does a link folder that cannot be written, while E_SECURITY_GATE, every other
    E_PATH_ESCAPE and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
 9. for a project scope, rewrites the managed exclude block with the full sorted union of the live
    project skills plus this one (the writer is injected; the default is `write_exclude_block`). A
@@ -49,10 +51,11 @@ from typing import Final
 from yakiire.core.errors import ConfigError
 from yakiire.core.ids import UlidGenerator
 from yakiire.install.adapters.base import AGENTS_SKILLS, CLAUDE_SKILLS, require_skill_name
-from yakiire.install.apply_report import UNDELETABLE_REASONS, detail_notes
+from yakiire.install.apply_report import UNDELETABLE_REASONS, detail_notes, is_security_failure
 from yakiire.install.dir_links import (
     DIR_MODES,
     apply_exclude,
+    drop_created_folder,
     exclude_names,
     exclude_notes,
     installed_hashes,
@@ -217,13 +220,33 @@ class GatedDirectoryApplier:
                 after_gate=self._hooks.after_gate,
                 before_open=self._hooks.before_open,
             )
-            if op.mode == "symlink":
-                notes = (*notes, f"link:{link_claude(jail, folder.name)}")
         except InstallError as error:
             if error.code in _PER_OP_CODES:
                 return OpResult(op, False, error_code=error.code, notes=(*notes, error.message))
             raise
-        return self._placed(op, placement, scope_root, notes)
+        if op.mode != "symlink":
+            return self._placed(op, placement, scope_root, notes)
+        return self._linked(op, jail, placement, scope_root, folder.name, notes)
+
+    def _linked(
+        self,
+        op: PlannedOp,
+        jail: FsJail,
+        placement: GatedPlacement,
+        scope_root: Path,
+        name: str,
+        notes: tuple[str, ...],
+    ) -> OpResult:
+        """Link the placed folder for Claude; a failed link takes a folder it created back."""
+        try:
+            link = link_claude(jail, name)
+        except (InstallError, OSError) as error:
+            left = drop_created_folder(jail, scope_root, name, placement.outcome.action)
+            if not isinstance(error, InstallError) or is_security_failure(error):
+                raise
+            notes = (*notes, *left, *detail_notes(error.details), error.message)
+            return OpResult(op, False, error_code=error.code, notes=notes)
+        return self._placed(op, placement, scope_root, (*notes, f"link:{link}"))
 
     def _placed(
         self, op: PlannedOp, placement: GatedPlacement, scope_root: Path, notes: tuple[str, ...]

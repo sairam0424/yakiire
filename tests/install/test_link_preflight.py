@@ -9,10 +9,11 @@ install and the removal work.
 import os
 from dataclasses import replace
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
+from tests.install import test_apply as base
 from tests.install.skillstore import helpers
 from tests.install.skillstore.write_helpers import (
     CANONICAL,
@@ -25,8 +26,13 @@ from tests.install.support import apply_world as aw
 from tests.install.support import fixtures
 from tests.install.support.audit import WriteAudit
 from tests.install.support.env import TempWorld
-from yakiire.install.errors import InstallError
+from yakiire.install import dir_applier
+from yakiire.install.apply import apply_plan
+from yakiire.install.dir_applier import ApplyHooks
+from yakiire.install.dir_links import link_claude
+from yakiire.install.errors import InstallError, install_error
 from yakiire.install.gate_plan import key_of
+from yakiire.install.plan_model import InstallPlan
 from yakiire.install.seam import AgentId, InstallMode, PlannedOp
 from yakiire.install.skillstore import links
 
@@ -208,3 +214,123 @@ def test_the_check_refuses_an_entry_we_did_not_make(tmp_path: Path, shape: str) 
         links.check_link(new_jail(scope, sink), **WHERE)
     assert caught.value.code == "E_TARGET_NOT_MANAGED"
     assert sink.writes == []
+
+
+# --- a link that fails after the folder was placed --------------------------------------------
+
+# Failures of the link call that are not the op's own result: both pass to the caller.
+LINK_RAISES: Final = (
+    FileExistsError("taken"),
+    install_error("E_PATH_ESCAPE", "refused", {"reason": "final_symlink"}),
+)
+
+
+def taken_after_the_check(project: Path, shape: str) -> ApplyHooks:
+    """An entry of the user's own that appears after the preflight looked and found nothing."""
+    return ApplyHooks(after_gate=lambda: own_entry(project / LINK_ROOT / SLUG, shape))
+
+
+def test_a_read_only_claude_skills_folder_leaves_no_shared_folder_and_no_row(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    planned = op_for(apply_world, CLAUDE)
+    tokens = aw.gate_tokens(apply_world, [planned])
+    op = replace(planned, source_sha256=tokens[key_of(planned)].source_sha256)
+    project = apply_world.roots.scope_root("project")
+    (project / LINK_ROOT).mkdir(parents=True)
+    (project / LINK_ROOT).chmod(0o500)
+    try:
+        report = apply_plan(
+            InstallPlan((op,)),
+            base.Probe().adapters_for,
+            apply_world.db.conn,
+            ctx=base.build_ctx(apply_world, tokens),
+        )
+    finally:
+        (project / LINK_ROOT).chmod(0o755)
+    (outcome,) = report.outcomes
+    assert outcome.status == "failed"
+    error = outcome.error
+    assert error is not None
+    assert (error.code, error.details["reason"]) == ("E_PATH_ESCAPE", "not_writable")
+    assert not os.path.lexists(project / CANONICAL / SLUG)
+    assert apply_world.db.store.installs() == ()
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_an_entry_that_appears_after_the_check_takes_the_new_folder_back(
+    apply_world: aw.ApplyWorld, shape: str
+) -> None:
+    op = op_for(apply_world, CLAUDE)
+    project = apply_world.roots.scope_root("project")
+    recorder = aw.new_recorder()
+    applier = aw.build_applier(
+        apply_world,
+        aw.gate_tokens(apply_world, [op]),
+        hooks=taken_after_the_check(project, shape),
+        exclude_writer=recorder,
+    )
+    result = applier.apply(op)
+    assert (result.ok, result.error_code) == (False, "E_TARGET_NOT_MANAGED")
+    assert not os.path.lexists(project / CANONICAL / SLUG)
+    assert os.path.lexists(project / LINK_ROOT / SLUG)
+    assert recorder.calls == []
+
+
+def test_a_folder_that_was_there_before_survives_a_failing_link(
+    apply_world: aw.ApplyWorld,
+) -> None:
+    claude, codex = op_for(apply_world, CLAUDE), op_for(apply_world, CODEX)
+    project = apply_world.roots.scope_root("project")
+    tokens = aw.gate_tokens(apply_world, [claude, codex])
+    first = aw.build_applier(apply_world, tokens).apply(codex)
+    aw.record_row(apply_world, codex, first, tokens[key_of(codex)])
+    before = helpers.snapshot(project / CANONICAL / SLUG)
+    hooks = taken_after_the_check(project, "folder")
+    result = aw.build_applier(apply_world, tokens, hooks=hooks).apply(claude)
+    assert (result.ok, result.error_code) == (False, "E_TARGET_NOT_MANAGED")
+    assert helpers.snapshot(project / CANONICAL / SLUG) == before
+
+
+def test_a_new_folder_that_cannot_be_removed_keeps_the_link_error_and_is_named(
+    apply_world: aw.ApplyWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    op = op_for(apply_world, CLAUDE)
+    project = apply_world.roots.scope_root("project")
+    folder = project / CANONICAL / SLUG
+
+    def lock_the_folder_then_link(*args: Any) -> Any:
+        folder.chmod(0o500)
+        return link_claude(*args)
+
+    monkeypatch.setattr(dir_applier, "link_claude", lock_the_folder_then_link)
+    applier = aw.build_applier(
+        apply_world,
+        aw.gate_tokens(apply_world, [op]),
+        hooks=taken_after_the_check(project, "folder"),
+    )
+    try:
+        result = applier.apply(op)
+    finally:
+        folder.chmod(0o755)
+    assert (result.ok, result.error_code) == (False, "E_TARGET_NOT_MANAGED")
+    assert f"folder-left:{folder}" in result.notes
+    assert result.notes[-1].startswith(f"{LINK_ROOT}/{SLUG} exists")
+    assert (folder / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("raised", LINK_RAISES, ids=("os-error", "path-refusal"))
+def test_a_link_call_that_raises_takes_the_new_folder_back_and_passes_the_error_on(
+    apply_world: aw.ApplyWorld, monkeypatch: pytest.MonkeyPatch, raised: Exception
+) -> None:
+    def refuse(*args: Any) -> Any:
+        raise raised
+
+    monkeypatch.setattr(dir_applier, "link_claude", refuse)
+    op = op_for(apply_world, CLAUDE)
+    project = apply_world.roots.scope_root("project")
+    applier = aw.build_applier(apply_world, aw.gate_tokens(apply_world, [op]))
+    with pytest.raises(type(raised)) as caught:
+        applier.apply(op)
+    assert caught.value is raised
+    assert not os.path.lexists(project / CANONICAL / SLUG)

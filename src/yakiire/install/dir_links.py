@@ -15,6 +15,9 @@ because a link row keeps the old hash after another agent updated the shared fol
 `write_exclude_block` REPLACES the whole managed block, so the names handed to it are always the
 full sorted union of the live project skills (`exclude_names`), never only the skill of the op.
 
+An install whose link step fails takes back the folder it created (`drop_created_folder`): no row
+is recorded for a failed op, so the tool could neither remove nor update that folder later.
+
 Every write goes through the skill store (`links.ensure_link`, `links.remove_link`,
 `swap.remove_skill_dir`), which use `FsJail`; this module calls no destructive verb itself.
 """
@@ -24,7 +27,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from yakiire.install.adapters.base import AGENTS_SKILLS, CLAUDE_SKILLS
-from yakiire.install.errors import install_error
+from yakiire.install.errors import InstallError, install_error
 from yakiire.install.fsjail import FsJail
 from yakiire.install.plan_model import PlanWarning
 from yakiire.install.reconcile import CLAUDE_DIR, STORE_DIR
@@ -36,7 +39,7 @@ from yakiire.install.skillstore.exclude_block import (
     write_exclude_block,
 )
 from yakiire.install.skillstore.links import ensure_link, remove_link
-from yakiire.install.skillstore.swap import KeepEdits, kept_copy_rel, remove_skill_dir
+from yakiire.install.skillstore.swap import Action, KeepEdits, kept_copy_rel, remove_skill_dir
 
 DIR_MODES: Final = frozenset({"skills-dir", "symlink"})
 REASON_POISONED: Final = "poisoned_target"
@@ -119,6 +122,27 @@ def exclude_notes(result: ExcludeResult, warning: PlanWarning | None) -> tuple[s
 def link_claude(jail: FsJail, name: str) -> Literal["created", "noop", "aliased"]:
     """Make `.claude/skills/<name>` the relative link to the shared folder (see `links`)."""
     return ensure_link(jail, link_root=CLAUDE_SKILLS, canonical_root=AGENTS_SKILLS, name=name)
+
+
+def drop_created_folder(
+    jail: FsJail, scope_root: Path, name: str, action: Action
+) -> tuple[str, ...]:
+    """Delete the shared folder an install has just `created`, after its link step failed.
+
+    Any other `action` means the folder was there before the op and may be another agent's, so it
+    stays as it is. A removal that fails is the note `folder-left:<path>`, never an error: the
+    caller keeps the error of the link step.
+    """
+    if action != "created":
+        return ()
+    folder = scope_root.joinpath(*STORE_DIR, name)
+    try:
+        remove_skill_dir(
+            jail, skills_root=AGENTS_SKILLS, name=name, stored_target=folder, is_last_row=True
+        )
+    except (InstallError, OSError):
+        return (f"folder-left:{folder}",)
+    return ()
 
 
 def stored_target_of(stored: tuple[Path, ...], derived: Path) -> Path:

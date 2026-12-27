@@ -422,3 +422,22 @@ def test_a_busy_apply_lock_stops_a_native_op_before_the_publish_lock(
     for report in reports:
         assert_busy(report)
     assert (asked, plugin.claude.ran) == ([], ran)
+
+
+# --- the wait of the apply lock ---------------------------------------------------------------
+
+
+def test_the_lock_timeout_of_the_options_is_the_wait_for_the_apply_lock(
+    folder: Folder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+
+    def noted(*args: Any, **kwargs: Any) -> InstallLock:
+        if kwargs.get("rel") == APPLY_LOCK:
+            waits.append(kwargs["timeout_s"])
+        return acquire_lock(*args, **kwargs)
+
+    monkeypatch.setattr("yakiire.install.apply.acquire_lock", noted)
+
+    assert base.statuses(folder.remove(lock_timeout_s=7.5)) == ["applied"]
+    assert waits == [7.5]
