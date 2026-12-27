@@ -7,6 +7,7 @@ install and the removal work.
 """
 
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -218,11 +219,14 @@ def test_the_check_refuses_an_entry_we_did_not_make(tmp_path: Path, shape: str) 
 
 # --- a link that fails after the folder was placed --------------------------------------------
 
-# Failures of the link call that are not the op's own result: both pass to the caller.
-LINK_RAISES: Final = (
-    FileExistsError("taken"),
-    install_error("E_PATH_ESCAPE", "refused", {"reason": "final_symlink"}),
+# Failures of the link call that are not the op's own result: all pass to the caller. Factories,
+# so a note added to one test's error never reaches the next test.
+LINK_RAISES: Final[tuple[Callable[[], BaseException], ...]] = (
+    lambda: FileExistsError("taken"),
+    lambda: install_error("E_PATH_ESCAPE", "refused", {"reason": "final_symlink"}),
+    KeyboardInterrupt,
 )
+LINK_RAISE_IDS: Final = ("os-error", "path-refusal", "interrupt")
 
 
 def taken_after_the_check(project: Path, shape: str) -> ApplyHooks:
@@ -319,10 +323,14 @@ def test_a_new_folder_that_cannot_be_removed_keeps_the_link_error_and_is_named(
     assert (folder / "SKILL.md").is_file()
 
 
-@pytest.mark.parametrize("raised", LINK_RAISES, ids=("os-error", "path-refusal"))
+@pytest.mark.parametrize("make", LINK_RAISES, ids=LINK_RAISE_IDS)
 def test_a_link_call_that_raises_takes_the_new_folder_back_and_passes_the_error_on(
-    apply_world: aw.ApplyWorld, monkeypatch: pytest.MonkeyPatch, raised: Exception
+    apply_world: aw.ApplyWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[], BaseException],
 ) -> None:
+    raised = make()
+
     def refuse(*args: Any) -> Any:
         raise raised
 
@@ -334,3 +342,31 @@ def test_a_link_call_that_raises_takes_the_new_folder_back_and_passes_the_error_
         applier.apply(op)
     assert caught.value is raised
     assert not os.path.lexists(project / CANONICAL / SLUG)
+    assert getattr(raised, "__notes__", []) == []
+
+
+@pytest.mark.parametrize("make", LINK_RAISES, ids=LINK_RAISE_IDS)
+def test_a_folder_left_behind_is_named_on_the_error_that_passes_on(
+    apply_world: aw.ApplyWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    make: Callable[[], BaseException],
+) -> None:
+    raised = make()
+    op = op_for(apply_world, CLAUDE)
+    project = apply_world.roots.scope_root("project")
+    folder = project / CANONICAL / SLUG
+
+    def lock_the_folder_then_raise(*args: Any) -> Any:
+        folder.chmod(0o500)
+        raise raised
+
+    monkeypatch.setattr(dir_applier, "link_claude", lock_the_folder_then_raise)
+    applier = aw.build_applier(apply_world, aw.gate_tokens(apply_world, [op]))
+    try:
+        with pytest.raises(type(raised)) as caught:
+            applier.apply(op)
+    finally:
+        folder.chmod(0o755)
+    assert caught.value is raised
+    assert getattr(raised, "__notes__", []) == [f"folder-left:{folder}"]
+    assert (folder / "SKILL.md").is_file()

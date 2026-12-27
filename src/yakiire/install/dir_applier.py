@@ -20,10 +20,11 @@ hands an op to, so no adapter file is edited. For an `install`, `update` or `rep
    no row would record it;
 7. calls `gated_stage.install_gated`, the only caller of `stage_skill` and `install_staged`;
 8. for mode `symlink`, links `.claude/skills/<name>` to the shared folder (`dir_links.link_claude`).
-   A link that fails takes back the folder step 7 created, never one that was there before
-   (`dir_links.drop_created_folder`). The per-op install errors of steps 6 to 8 become a failed
-   `OpResult`, as does a link folder that cannot be written, while E_SECURITY_GATE, every other
-   E_PATH_ESCAPE and every `BaseException` (Ctrl-C after the swap unwound) pass to `apply_plan`;
+   A link that fails in any way, Ctrl-C included, takes back the folder step 7 created, never
+   one that was there before (`dir_links.drop_created_folder`). The per-op install errors of
+   steps 6 to 8 become a failed `OpResult`, as does a link folder that cannot be written, while
+   E_SECURITY_GATE, every other E_PATH_ESCAPE and every `BaseException` (Ctrl-C after the swap
+   unwound) pass to `apply_plan`;
 9. for a project scope, rewrites the managed exclude block with the full sorted union of the live
    project skills plus this one (the writer is injected; the default is `write_exclude_block`). A
    writer that refuses or meets an OSError is a note: the folder is placed and its row recorded.
@@ -237,12 +238,18 @@ class GatedDirectoryApplier:
         name: str,
         notes: tuple[str, ...],
     ) -> OpResult:
-        """Link the placed folder for Claude; a failed link takes a folder it created back."""
+        """Link the placed folder for Claude; a failed link takes a folder it created back.
+
+        Every failure of the link step does, Ctrl-C included. An error that passes on carries the
+        name of a folder that could not be deleted as its own note, since it has no result.
+        """
         try:
             link = link_claude(jail, name)
-        except (InstallError, OSError) as error:
+        except BaseException as error:
             left = drop_created_folder(jail, scope_root, name, placement.outcome.action)
             if not isinstance(error, InstallError) or is_security_failure(error):
+                for note in left:
+                    error.add_note(note)
                 raise
             notes = (*notes, *left, *detail_notes(error.details), error.message)
             return OpResult(op, False, error_code=error.code, notes=notes)
