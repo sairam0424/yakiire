@@ -34,7 +34,8 @@ app = typer.Typer(
         "Reads your own session files; nothing leaves the machine unless you pass --skillspector "
         "to scan skill or scan plugin, which may send hashes to OSV. The market command is the "
         "exception: it writes to a marketplace repository, and its release and sync steps can "
-        "run git against a remote you name."
+        "run git against a remote you name. sync writes too: it creates the database of the "
+        "state folder, and would run git for a marketplace recorded there."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -360,6 +361,110 @@ app.add_typer(typer.Typer(cls=_DeferredMarket, short_help=_MARKET_SUMMARY), name
 # [wave 2 market (S02)] end
 #
 # [wave 2 install (S03)] begin
+# The six installer apps are mounted over their INERT dependencies: no composition root exists yet,
+# so every command of theirs refuses with "not wired in this build". A composition root must pass
+# `install.native_apply.SHIPPED_NATIVE_POLICY`.
+
+
+class _DeferredInstaller(_DeferredGroup):
+    """One of `plugin`, `skill`, `agent`, `config` and `persona`, built when it is first needed."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.install.cli import build_install_apps
+
+        group: typer.Typer = getattr(build_install_apps(), str(self.name))
+        return group
+
+
+class _DeferredSync(_DeferredGroup):
+    """The `sync` group, built from `yakiire.install.cli_sync` when it is first needed."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.install.cli_sync import sync_app
+
+        return sync_app
+
+    @property
+    def params(self) -> list[Any]:
+        # `sync` has options of its own, unlike the other groups: show those of the real one
+        return self._real.params
+
+    @params.setter
+    def params(self, value: object) -> None:
+        pass
+
+
+class _DeferredMcp(_DeferredGroup):
+    """The `mcp` group, built from `yakiire.install.mcp.cli_mcp` when it is first needed."""
+
+    def _build(self) -> typer.Typer:
+        from yakiire.install.mcp.cli_mcp import mcp_app
+
+        return mcp_app
+
+
+# The one line each shows in the root `--help`: copies of the help of the commands, because reading
+# those would import the installer; a test keeps the copies equal to the originals.
+_INSTALL_SUMMARY: Final = (
+    "Install the given references, or bring every detected agent in line with the "
+    "configuration when none is given."
+)
+_GROUP_SUMMARIES: Final = (
+    ("plugin", "Add, remove, list and inspect plugins."),
+    ("skill", "Add, remove, list and inspect skills."),
+    (
+        "agent",
+        "List the known agents, detect the installed ones, or bring one up to date and run it.",
+    ),
+    ("config", "Show, check and locate the effective configuration."),
+    ("persona", "List, show, set and unset the persona."),
+)
+_SYNC_SUMMARY: Final = "Refresh the marketplaces: fetch the release, read the feed, apply updates."
+_MCP_SUMMARY: Final = (
+    "Call, list and search the tools of the MCP gateway, or register it with an agent."
+)
+
+
+class _DeferredInstall(TyperCommand):
+    """The `install` command, built from `yakiire.install` when it is run or looked into."""
+
+    @functools.cached_property
+    def _real(self) -> TyperCommand:
+        from yakiire.install.cli import build_install_apps
+
+        real = typer.main.get_command(build_install_apps().install)
+        assert isinstance(real, TyperCommand)
+        return real
+
+    @property
+    def params(self) -> list[Any]:
+        return self._real.params
+
+    @params.setter
+    def params(self, value: object) -> None:
+        pass
+
+    def make_context(
+        self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
+    ) -> Any:
+        return self._real.make_context(info_name, args, parent=parent, **extra)
+
+
+def _install_placeholder() -> None:
+    """Never called: `_DeferredInstall` answers with the real command."""
+
+
+def register_install_commands(root: typer.Typer) -> None:
+    """Add `install`, the five installer groups, `sync` and `mcp` to `root`, importing nothing."""
+    root.command("install", cls=_DeferredInstall, help=_INSTALL_SUMMARY)(_install_placeholder)
+    for name, summary in _GROUP_SUMMARIES:
+        root.add_typer(typer.Typer(cls=_DeferredInstaller, short_help=summary), name=name)
+    root.add_typer(typer.Typer(cls=_DeferredSync, short_help=_SYNC_SUMMARY), name="sync")
+    root.add_typer(typer.Typer(cls=_DeferredMcp, short_help=_MCP_SUMMARY), name="mcp")
+
+
+register_install_commands(app)
+
 # [wave 2 install (S03)] end
 #
 # [wave 2 telemetry and dash (S05)] begin

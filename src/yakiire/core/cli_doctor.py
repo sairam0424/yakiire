@@ -25,7 +25,10 @@ ModuleOption = Annotated[
     typer.Option(
         "--module",
         metavar="NAME",
-        help="Run only the checks of this module; repeat it for more. Only core has checks so far.",
+        help=(
+            "Run only the checks of this module; repeat it for more. "
+            "core, install and telemetry have checks."
+        ),
     ),
 ]
 JsonOption = Annotated[
@@ -53,13 +56,14 @@ def doctor(
     Prints one line for each check, with the status pass, warn, fail or skip. A skip means that
     there is nothing to check yet or that the module is not built, and a warn is counted and is
     not a failure. Exit status 0 when no check fails, 1 when one does and 2 for a usage error.
-    Only the module core has checks so far; install, telemetry, gateway, papercut and scan are
-    listed as not built, and asking for one of them with --module is a usage error.
+    The modules core, install and telemetry have checks; gateway, papercut and scan are listed
+    as not built, and asking for one of them with --module is a usage error.
 
-    It reads config.yaml and the first bytes of yakiire.db in the state folder and nothing else:
-    no session file and no settings.json. It opens no database, writes nothing and makes no
-    network connection. The names of the checks, the status words and the JSON are this
-    project's own proposal.
+    It reads config.yaml, the first bytes of yakiire.db, the files under state/ and the folders
+    they record as installed, and looks at permission bits and at the names of the OTEL_LOG_*
+    variables. It reads no session file and no settings.json. It opens no database, writes
+    nothing and makes no network connection. The names of the checks, the status words and the
+    JSON are this project's own proposal.
     """
     from yakiire.core.doctor import (
         DoctorContext,
