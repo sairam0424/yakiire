@@ -453,14 +453,12 @@ def test_the_dependency_files_are_protected(name: str, tmp_path: Path) -> None:
 def test_the_protected_files_are_the_ones_of_a3_and_the_three_of_the_base() -> None:
     assert A3_PATHS == (
         "src/yakiire/core/store_schema.sql",
-        "src/yakiire/core/folderhash.py",
         "src/yakiire/core/redact.py",
         ".github/workflows/ci.yml",
     )
     assert set(PROTECTED) == {
         ".github/",
         "src/yakiire/core/store_schema.sql",
-        "src/yakiire/core/folderhash.py",
         "src/yakiire/core/redact.py",
         "pyproject.toml",
         "uv.lock",
@@ -475,7 +473,6 @@ def test_the_protected_files_against_main_are_those_the_base_of_the_wave_left_al
     assert set(PROTECTED) == {
         ".github/",
         "src/yakiire/core/store_schema.sql",
-        "src/yakiire/core/folderhash.py",
         "src/yakiire/core/redact.py",
         "pyproject.toml",
         "uv.lock",
@@ -499,6 +496,9 @@ def test_the_allowed_lists_are_the_ones_of_the_plan() -> None:
         "README.md",
         "CHANGELOG.md",
         "SECURITY.md",
+        # Temporary (OD24): a follow-up pull request removes these two.
+        "src/yakiire/core/folderhash.py",
+        "NOTICE",
     } == A2_ALLOWED_VS_MAIN
     assert {"README.md", "CHANGELOG.md", "SECURITY.md", "src/yakiire/cli.py"} == DOC_FILES
     assert {

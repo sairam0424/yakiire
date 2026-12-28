@@ -190,7 +190,23 @@ PINS: Final = {
         "test_rows": 0,
         "test_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     },
+    "T16": {
+        "base": "ae63273fe721ce7f71063ce933fd147d572934ef",
+        "src_rows": 0,
+        "src_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "test_rows": 34,
+        "test_digest": "6abff05b337a9550a2453386a4718a4c7523f26b0b93990dd368d1b5c1693aa5",
+    },
 }
+
+# The JSON files a tranche may name, each written out: never a suffix, never a folder.
+JSON_ROWS: Final = frozenset(
+    {
+        "tests/market/fixtures/market-min/signals/data-analyst-fail-error.json",
+        "tests/market/fixtures/market-min/signals/data-analyst-low-n.json",
+        "tests/market/fixtures/market-min/signals/data-analyst-pass.json",
+    }
+)
 
 
 def digest(listed: Mapping[str, str]) -> str:
@@ -208,7 +224,7 @@ def path_problems(path: str, folder: str) -> list[str]:
         problems.append("not a clean relative path")
     if WILDCARDS & set(path):
         problems.append("a pattern")
-    if not path.startswith(folder) or not path.endswith(".py"):
+    if not path.startswith(folder) or not (path.endswith(".py") or path in JSON_ROWS):
         problems.append(f"not a python file under {folder}")
     if path.startswith(NEVER_ALLOWED_PREFIXES) or path in NEVER_ALLOWED_FILES:
         problems.append("a workflow, a fixture, a support module or a helper of the judge")
@@ -389,6 +405,11 @@ def test_every_row_is_a_clean_python_file_that_may_be_allowed() -> None:
         ("tests/contracts/diff_base.py", "tests/", "a workflow, a fixture"),
         ("tests/conftest.py", "tests/", "a file that configures how the tests run"),
         ("tests\\install\\x.py", "tests/", "not a clean relative path"),
+        (
+            "tests/market/fixtures/market-min/signals/data-analyst-other.json",
+            "tests/",
+            "not a python file",
+        ),
     ],
 )
 def test_a_row_that_is_a_pattern_a_judge_file_or_out_of_place_is_refused(
@@ -504,7 +525,8 @@ def test_every_other_file_is_still_blamed_beside_the_rows(tmp_path: Path) -> Non
 @pytest.mark.parametrize("name", sorted(SEGMENT2_TEST_EDITS))
 def test_a_row_is_blamed_when_its_file_is_deleted_or_moved_away(tmp_path: Path, name: str) -> None:
     repo = seed(tmp_path)
-    git(repo, "mv", name, name.replace(".py", "_moved.py"))
+    old = PurePosixPath(name)  # a row is a .py file or one of JSON_ROWS
+    git(repo, "mv", name, old.with_name(f"{old.stem}_moved{old.suffix}").as_posix())
     commit_all(repo, "move it")
     assert blamed_by_ic_20(repo) == [("D", name)]
     assert ("D", name) in blamed_by_a2(repo)
