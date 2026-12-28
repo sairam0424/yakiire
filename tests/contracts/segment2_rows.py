@@ -645,6 +645,52 @@ T14: Final = Tranche(
     ),
 )
 
+# Tranche T15 (27 December 2026): fixes that follow the S05 security read, in the telemetry
+# receiver, the rollup and the creation of the state folder, ahead of the registration of the
+# commands. The owner's answer of 27 December 2026 ("All 8 rows"). The base is main as merged
+# with PR #56.
+T15: Final = Tranche(
+    name="T15",
+    base="ae63273fe721ce7f71063ce933fd147d572934ef",
+    src=MappingProxyType(
+        {
+            "src/yakiire/telemetry/receiver.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "a full set of waiting connections gives a new sender a slot"
+            ),
+            "src/yakiire/telemetry/cli_serve.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "telemetry serve turns that slot reclaim on"
+            ),
+            "src/yakiire/telemetry/cli_dash_serve.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "dash serve turns that slot reclaim on"
+            ),
+            "src/yakiire/telemetry/inv_ownership.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "token and cost sums stop at the largest value the store holds"
+            ),
+            "src/yakiire/telemetry/measures.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "the database sums of cost and latency do not overflow"
+            ),
+            "src/yakiire/telemetry/pseudonym.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "a state root made for the key is private"
+            ),
+            "src/yakiire/telemetry/receiver_guard.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "a state root made for the token is private"
+            ),
+            "src/yakiire/telemetry/cli_pipeline.py": (
+                "OD22: owner-approved 27 December 2026, tranche T15, S05 review: "
+                "a state root made by a pipeline command is private"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -660,6 +706,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T12,
     T13,
     T14,
+    T15,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
