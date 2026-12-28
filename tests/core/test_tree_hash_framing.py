@@ -113,6 +113,12 @@ def test_a_change_to_one_file_changes_the_hash(tmp_path: Path, changed: Files) -
     assert folder_hash(before) != folder_hash(after)
 
 
+def test_any_execute_bit_counts_not_only_the_owners(tmp_path: Path) -> None:
+    tree = make_tree(tmp_path / "tree", {"run.sh": (b"echo ok\n", False)})
+    (tree / "run.sh").chmod(0o654)  # the group may execute it, the owner may not
+    assert folder_hash(tree) == reference.folder_hash(tree)
+
+
 def test_a_nested_tree_matches_the_independent_reference(tmp_path: Path) -> None:
     tree = make_tree(
         tmp_path / "tree",

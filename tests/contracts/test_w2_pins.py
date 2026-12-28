@@ -10,9 +10,11 @@ values are the oracle, because the spec literals for the first two trees do not 
 How. Nothing is read from a committed fixture and no value is taken on trust:
 
 - every tree is built in `tmp_path` at test time from the bytes of the spec, file by file;
-- the folder-hash formula is restated here and not taken from the program (as in IC-19): the paths
-  sorted by their bytes, and for each file its path, a line feed, `1` or `0` for the execute bit, a
-  line feed and its bytes. It gives each pin;
+- the folder hash is computed by the second implementation in
+  `tests/core/tree_hash_reference.py` and not by the program (as in IC-19). It gives each pin;
+- the formula of the earlier id `adr-skill-sha256-v1` is restated here for two checks only: that
+  each tree opens with the digits the plan and the spec state, and that no known-wrong spec literal
+  is the hash of any tree under it;
 - `yakiire.core.folderhash.folder_hash` gives the same value for the same tree;
 - the ledger hashes are `sha256` of the canonical JSON of the event without its `hash`, the
   `basic` hash in the event being the one recomputed from its tree, not the pin;
@@ -21,8 +23,8 @@ How. Nothing is read from a committed fixture and no value is taken on trust:
 - every pin is 64 lowercase hex digits, the pins are pairwise different, and `w2_pins` stays data
   only (upper-case string constants, no function and no class).
 
-The one-entry lock golden of S12 6.4 is not pinned (its text gives 839 bytes where the spec says
-842), so nothing here rebuilds it; see the docstring of `w2_pins`.
+The one-entry lock golden of S12 6.4 is not pinned here (the digests the spec states for it do not
+reproduce), so nothing here rebuilds it; see the docstring of `w2_pins`.
 """
 
 import hashlib
@@ -37,6 +39,7 @@ from typing import Final
 import pytest
 
 from tests.contracts import w2_pins
+from tests.core.tree_hash_reference import folder_hash as restated_folder_hash
 from yakiire.core.folderhash import folder_hash
 
 PLAIN_MODE: Final = 0o644
@@ -67,7 +70,8 @@ HEALME_PINS: Final[dict[str, str]] = {
     "installed": w2_pins.HEALME_INSTALLED_SHA256,
     "edited": w2_pins.HEALME_EDITED_SHA256,
 }
-# The first eight digits that the plan (step 2) and the spec state for each pin.
+# The first eight digits that the plan (step 2) and the spec state for each tree. They are of the
+# earlier folder-hash id, `adr-skill-sha256-v1`, and are checked with `earlier_folder_hash`.
 STATED_PREFIXES: Final[dict[str, str]] = {
     "source": "ab2b0252",
     "race": "55a9e7c8",
@@ -105,10 +109,11 @@ def build_tree(root: Path, parts: Parts) -> Path:
     return root
 
 
-def restated_folder_hash(folder: Path) -> str:
-    """The folder hash, from the formula of S12 2.1 and not from the program: regular files only,
-    their relative paths sorted by bytes, and for each `<path>\\n<x>\\n` and its bytes, `x` being
-    `1` when any execute bit is set."""
+def earlier_folder_hash(folder: Path) -> str:
+    """The folder hash of the earlier id `adr-skill-sha256-v1`, from the formula of S12 2.1: regular
+    files only, their relative paths sorted by bytes, and for each `<path>\\n<x>\\n` and its bytes,
+    `x` being `1` when any execute bit is set. No pin is made with it: it holds the digits and the
+    literals that the plan and the spec state."""
     members = sorted(
         (
             Path(directory, name).relative_to(folder).as_posix()
@@ -153,8 +158,10 @@ def test_core_folder_hash_gives_the_healme_pin(name: str, tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("name", HEALME_TREES)
-def test_each_healme_pin_opens_with_the_digits_the_plan_states(name: str) -> None:
-    assert HEALME_PINS[name].startswith(STATED_PREFIXES[name])
+def test_each_healme_pin_opens_with_the_digits_the_plan_states(name: str, tmp_path: Path) -> None:
+    """The stated digits are of the earlier id, so they are held by the tree under that id."""
+    tree = build_tree(tmp_path / name, HEALME_TREES[name])
+    assert earlier_folder_hash(tree).startswith(STATED_PREFIXES[name])
 
 
 def test_the_race_differs_from_the_source_only_in_case_yaml() -> None:
@@ -192,6 +199,10 @@ def test_no_known_wrong_literal_is_the_hash_of_any_tree(tmp_path: Path) -> None:
     }
     assert len(recomputed) == len(HEALME_TREES)
     assert recomputed.isdisjoint(KNOWN_WRONG.values())
+    # The literals were given for the earlier id, so that is where one of them could be right.
+    earlier = {earlier_folder_hash(tmp_path / name) for name in HEALME_TREES}
+    assert len(earlier) == len(HEALME_TREES)
+    assert earlier.isdisjoint(KNOWN_WRONG.values())
 
 
 # --- the S12 goldens that reproduce --------------------------------------------------------------

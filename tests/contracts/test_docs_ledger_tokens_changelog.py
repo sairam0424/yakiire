@@ -78,7 +78,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         "- `yakiire scan hash`: the c",
         (
             cmd("", "yakiire scan hash"),
-            code("adr-skill-sha256-v1", "symlinks_skipped", "special_skipped"),
+            code("yakiire-tree-sha256-v2", "symlinks_skipped", "special_skipped"),
             opt("scan hash", "--files", "--json", "--verify", "--allow-links"),
         ),
     ),
@@ -539,6 +539,14 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             opt("scan baseline add", "--tier"),
             cmd("", "scan baseline add"),
             code("lock_write_failed"),
+        ),
+    ),
+    Entry(
+        "- The folder hash has a new",
+        (
+            code("yakiire-tree-sha256-v2", "skills.lock", "forbidden_indicators", "content_hash"),
+            absent("", "adr-skill-sha256-v1"),
+            printed("reason: lock_corrupt"),
         ),
     ),
 )

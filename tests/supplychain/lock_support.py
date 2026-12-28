@@ -5,9 +5,9 @@ file, so that each test fails on its own while a module is absent. `golden_objec
 `golden_text` are the tests' own restatement of the lock format of S12 4.2 in plain JSON: they share
 no code with `yakiire.supplychain.lockfile`.
 
-The one-entry lock of S12 6.4 is pinned here at the value that reproduces: 839 bytes, not the 842
-bytes of the spec text (`tests/contracts/w2_pins.py` documents that the spec value does not
-reproduce; correcting the spec is an owner action).
+The one-entry lock of S12 6.4 is pinned here at the bytes the code writes: 842 bytes, the size the
+spec states, with a sha256 that is not the spec's (`tests/contracts/w2_pins.py` documents the spec's
+digests; correcting the spec is an owner action).
 """
 
 import contextlib
@@ -25,8 +25,8 @@ if TYPE_CHECKING:
     from yakiire.supplychain.views import RevocationHit
 
 BASIC_KEY: Final = "skill:basic@local"
-GOLDEN_BYTES: Final = 839
-GOLDEN_SHA256: Final = "b713b7c8d2f7c65d6abe590990cc43baef4dc3778c446dd01f8e3a458cb6f7b3"
+GOLDEN_BYTES: Final = 842
+GOLDEN_SHA256: Final = "cebfcd6e3c2fda95c6cebf899cc60dccf1c40df954c2de4aac44ad60df61248b"
 SENTINEL: Final = "SENTINEL-" + "7f3a91c2"
 HEX_A: Final = "a" * 64
 HEX_B: Final = "b" * 64
@@ -60,7 +60,7 @@ def golden_object() -> dict[str, Any]:
     }
     return {
         "entries": {BASIC_KEY: entry},
-        "hashAlgorithm": "adr-skill-sha256-v1",
+        "hashAlgorithm": "yakiire-tree-sha256-v2",
         "lockVersion": 1,
     }
 

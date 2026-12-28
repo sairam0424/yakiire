@@ -15,7 +15,7 @@ import json
 from typing import Final
 
 from tests.core.lint.jsonview import obj, objs, parse, skills_of
-from tests.support.goldens import CHECKING_API_HEALTH_HASH, PLUG_SKILL_HASH
+from tests.core.tree_hash_goldens_v2 import CHECKING_API_HEALTH_HASH, PLUG_SKILL_HASH
 from tests.support.paths import REPO_ROOT
 from yakiire.core.clock import FixedClock, parse_utc
 from yakiire.core.lint.engine import lint_paths

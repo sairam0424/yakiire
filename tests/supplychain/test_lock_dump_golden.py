@@ -1,7 +1,7 @@
 """S12 step 6: the canonical dump of `skills.lock` (S12 4.2, 6.4).
 
-The one-entry lock of 6.4 is pinned at 839 bytes (the spec text says 842; that value does not
-reproduce, see `tests/supplychain/lock_support.py`). The dump is `json.dumps(sort_keys=True,
+The one-entry lock of 6.4 is pinned at 842 bytes, the size the spec text states; the spec's sha256
+does not reproduce, see `tests/supplychain/lock_support.py`. The dump is `json.dumps(sort_keys=True,
 indent=2, ensure_ascii=False) + "\\n"`: sorted keys, UTF-8 not `\\u` escapes, one final LF, no
 timestamp, optional keys omitted and never `null`, `external_urls` always written.
 """
@@ -173,7 +173,7 @@ def test_the_dump_carries_the_hash_algorithm_and_lock_version() -> None:
     from yakiire.supplychain.lockfile import dump_lock
 
     body = json.loads(dump_lock(lock_of()))
-    assert body == {"entries": {}, "hashAlgorithm": "adr-skill-sha256-v1", "lockVersion": 1}
+    assert body == {"entries": {}, "hashAlgorithm": "yakiire-tree-sha256-v2", "lockVersion": 1}
     assert BASIC_FOLDER_HASH not in json.dumps(body)
 
 

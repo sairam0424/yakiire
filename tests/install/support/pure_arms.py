@@ -18,12 +18,12 @@ SERIAL: Final = 7
 PREFIX: Final = "sha256:"
 EXP_ID: Final = "01JEXP"
 SKILL: Final = "slugify"
-CONTROL: Final = "340531647aebfd63ad0880479c1a1ade8ab39348f17c4d50c868aa14e610070f"
-CANDIDATE: Final = "16011a56dae505bfbd02afeab428ae7e67b1dbb906f5009b6cb34bffc205e13e"
+CONTROL: Final = "133c5bdedf4a6ed62157db36e8997b9b1099a4839d5cfa6c86f11d4268ff2a0b"
+CANDIDATE: Final = "6d63bfce7035db04d650a09b0c0c91b8fe3e57c4d8cabfb0d4a5221b91c61ef7"
 PR_EXP_ID: Final = "01JEXQ"
 PR_SKILL: Final = "pr-review"
-PR_CONTROL: Final = "e03a0de34c806060e1c16ae2af6ea2f56e3402a0072daf78d96a38942e8dfbde"
-PR_CANDIDATE: Final = "bb8b341d6b8bfff419a83677a37a6852b039eeb1fdb3eadc798384d9a7ab460b"
+PR_CONTROL: Final = "ad04966900958026a9804a2c73ea02a364db00f3d89506a2ac9c1a47f09947d0"
+PR_CANDIDATE: Final = "537af1cf50ad51959bda8b65840ff75760ac79793835fbe46a33f17d65ede75b"
 
 # (user, arm, bucket, subject) of experiment 01JEXP at weight 5000 (S07 T11 and T29).
 T28_USERS: Final[tuple[tuple[str, Arm, int, str], ...]] = (

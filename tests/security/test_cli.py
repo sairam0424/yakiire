@@ -57,7 +57,7 @@ F02_ROWS: Final = [
     "SKILL.md:1:1 | medium | SCAN-DOC-001 | scripts use the network, "
     "SKILL.md never mentions it | conf 0.5 | +5.0",
 ]
-F02_REPORT_SHA256: Final = "d130de7a496eb00bb660588756b898c6a586c69dfa1588bc466783445c30659d"
+F02_REPORT_SHA256: Final = "e9aea3f69cd0202ffb2421050324b106c9ef0324290fcdc17dd90dc0e6ef4411"
 GROUP_COMMANDS: Final = ["hash", "skill", "plugin", "text", "rules", "explain", "baseline"]
 OPTIONS_IT_HAS_NOT: Final = ["--record", "--output", "--skillspector", "--baseline", "--tier"]
 F02_RELATIVE: Final = "tests/fixtures/security/f02-curlbash"
