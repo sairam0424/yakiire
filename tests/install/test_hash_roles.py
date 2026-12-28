@@ -40,20 +40,20 @@ world = fixtures.world
 write_audit = fixtures.write_audit
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
-EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-ONLY_SHA256 = "d8f095da02396d2259d735dc23590fa2f90388e531869a9d85a67f250cc973f4"
+EMPTY_SHA256 = "7361eb2d971bb918bb883829f6c1dc5ae10d1164237e0a3ff6690fa07f4b25f6"
+ONLY_SHA256 = "3592205889552b1bbc28cfe6d3fbe049475fed69e5a5fa2df3916f7164f9bad7"
 FILE_NAMES = ["a", "b", "c", "d", "e", "sub/f", "sub/g"]
 
 
 def test_at_s03_01_the_basic_skill_hashes_to_the_adr_golden(tmp_path: Path) -> None:
     assert folder_hash(build_basic(tmp_path / "basic")) == BASIC_FOLDER_HASH
-    assert BASIC_FOLDER_HASH == "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d"
+    assert BASIC_FOLDER_HASH == "9ecd729b4c0564bd75e95ecf909830e65815db95ef32bee652c4f94a054029ab"
 
 
 def test_at_s03_02_an_empty_directory_hashes_to_the_sha256_of_nothing(tmp_path: Path) -> None:
     (tmp_path / "empty").mkdir()
     assert folder_hash(tmp_path / "empty") == EMPTY_SHA256
-    assert hashlib.sha256(b"").hexdigest() == EMPTY_SHA256
+    assert hashlib.sha256(b"yakiire-tree-sha256-v2\0").hexdigest() == EMPTY_SHA256
 
 
 def test_at_s03_03_a_skill_md_only_skill_hashes_the_name_the_mode_and_the_body(
@@ -62,7 +62,13 @@ def test_at_s03_03_a_skill_md_only_skill_hashes_the_name_the_mode_and_the_body(
     root = build_only(tmp_path / "only")
     assert folder_hash(root) == ONLY_SHA256
     body = (root / "SKILL.md").read_bytes()
-    assert hashlib.sha256(b"SKILL.md\n0\n" + body).hexdigest() == ONLY_SHA256
+    record = (
+        (8).to_bytes(8, "big")
+        + b"SKILL.md\x00"
+        + len(body).to_bytes(8, "big")
+        + hashlib.sha256(body).digest()
+    )
+    assert hashlib.sha256(b"yakiire-tree-sha256-v2\0" + record).hexdigest() == ONLY_SHA256
 
 
 @settings(

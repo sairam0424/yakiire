@@ -83,10 +83,10 @@ EXPECTED_FILES: Final[dict[str, tuple[int, str]]] = {
 
 # DERIVED pins: the bare adrhash digest of each plugin and skill folder of market-clean.
 TREE_HASHES: Final = {
-    PR_TOOLS: "e5c3de70c8e8f5392a489ed5c1c94a0eee16d047529583c5c872ec6f6d65fc7b",
-    REVIEW_PR: "452568709b9a1d1b7e8e0c86b25af9f90d64f1d630e832a55363d7677a8ec7bd",
-    DATA_ANALYST: "5e1d1671e90f9019e85a9cafefd52e471ff6d59ce4b0b695a829833b7d594f5b",
-    RUN_QUERY: "7fd9b4ab321a4436b17c3d7f6bc059cf0ec026ebc1ab160c0a5d1c1a57f49525",
+    PR_TOOLS: "6337c3da0cd78d2d290746a037a3fa43b224cdf851b934c4b538d8ad88c0b898",
+    REVIEW_PR: "5be38bc861b2f58ea2b055ba3cba5a2823360e44dc8695099e2ed7112f58e76a",
+    DATA_ANALYST: "d55ad3d3038fa51169ea2a99da014b2fd55584110428b9a76c2922e5318322b3",
+    RUN_QUERY: "a12495542a7717eba1a364541ae93e651d1ca4846a113b587fb41dadfe22cf56",
 }
 MIN_TREE_HASHES: Final = {
     PR_TOOLS: oracles.PLUGIN_HASHES["pr-tools"],

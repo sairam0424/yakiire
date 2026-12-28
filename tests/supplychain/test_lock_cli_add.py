@@ -132,7 +132,11 @@ def _expected_lock_text(
         "tier": tier,
         "total_bytes": sum(each.stat().st_size for each in folder.rglob("*") if each.is_file()),
     }
-    document = {"entries": {key: entry}, "hashAlgorithm": "adr-skill-sha256-v1", "lockVersion": 1}
+    document = {
+        "entries": {key: entry},
+        "hashAlgorithm": "yakiire-tree-sha256-v2",
+        "lockVersion": 1,
+    }
     return json.dumps(document, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
 
 

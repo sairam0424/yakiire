@@ -16,24 +16,24 @@ NOW: Final = "2026-12-20T00:00:00Z"
 # --- hash goldens (S02 section 6 table and section 2.3), as FULL 64-hex values ----------------
 
 PLUGIN_HASHES: Final = {
-    "pr-tools": "0fac42fc7a4791f7296bda1c9ae09223876daf07a2046bf26790b7b010638192",
-    "data-analyst": "ee2726737249153f9e98b3fbb7126b93b9362ef3ad416d748e260115fa5c8672",
+    "pr-tools": "a722f00466e5b11591bf3cb53d051da26cb4c55b6face832f42be59dfe8db549",
+    "data-analyst": "4078945b223bb9efd6b4c7ddc99e803fce19af408c53579c4a062d6287699d7c",
 }
 SKILL_HASHES: Final = {
-    "review-pr": "5da33f0b934f7d8f79bcd3a5eeab92fc670d2a70df74153f131732b907cbb4a0",
-    "run-query": "215632db4810ddc3ae00da206769cb52cf105bbfa1730f1143e6d54e2b58f768",
+    "review-pr": "e58d5fc5417d230df2fd0ce0819156fd5943bf3ace162d7362f43dde368efd35",
+    "run-query": "2c98611a222ac3bb794bf50981cee12b537977d70b6852ea9328b235d1ee0cf5",
 }
 PLUGIN_HASHES_PREFIXED: Final = {
     name: HASH_PREFIX + digest for name, digest in PLUGIN_HASHES.items()
 }
 SKILL_HASHES_PREFIXED: Final = {name: HASH_PREFIX + digest for name, digest in SKILL_HASHES.items()}
 DATA_ANALYST_RUN_SH_0644_HASH: Final = (
-    "a42ca0eba88b7591e7e113abac3733a66013ed59e67308943764e4c36df984c7"
+    "85da901e79643ef56b4bc1ad135658c717b1f4e173cea743c5192e5924aaf01e"
 )
-PR_TOOLS_1_0_1_HASH: Final = "ee6891f57da0215061b2cb1efe2a843cec5519000381b0215588303b0c48a003"
+PR_TOOLS_1_0_1_HASH: Final = "402420fd715a8e0a95ccf12a7e75059d3ae07ab4c30f0f3c7e506cdcf82458c5"
 ADR_GOLDENS: Final = {
-    "basic": "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d",
-    "empty": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "basic": "9ecd729b4c0564bd75e95ecf909830e65815db95ef32bee652c4f94a054029ab",
+    "empty": "7361eb2d971bb918bb883829f6c1dc5ae10d1164237e0a3ff6690fa07f4b25f6",
     "byte_order": "93cb6b93d59b2855498256f38cd5379c06dc21324b5ce0ce5978d3b81958066c",
 }
 
@@ -181,17 +181,17 @@ EXPECTED_FILES: Final[dict[str, tuple[int, str, int]]] = {
     ),
     "signals/data-analyst-fail-error.json": (
         976,
-        "90f71e8061e9f1901bb62dd730b2d27377541a06063b2e9a07ed7c88efece625",
+        "ba360493ab4c9814c069e992a1334d7d5a2ed86ffcd94733a04e3a0d905660f6",
         0o644,
     ),
     "signals/data-analyst-low-n.json": (
         976,
-        "54b5deab3ac952538e34ddd735cc835c43c64c2a11cc4149a09750626f7e61a7",
+        "177f935d7f4473efaea162df2acf647471b4b7035705368da355c381a5c0c0d5",
         0o644,
     ),
     "signals/data-analyst-pass.json": (
         976,
-        "5c931281dc95398faa919b6f75a999c25baa8051793bfeb106031cab2a1aaa2a",
+        "4b4de8f64ac1602b3d3fb15aa0e9dc00cff8fb80d0939d773f98f5fbc2391680",
         0o644,
     ),
     "yakiire.market.yaml": (

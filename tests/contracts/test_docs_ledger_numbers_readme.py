@@ -90,7 +90,12 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("(This [one] is a", R_DET),
     prose("the next [two] sections. The", R_COUNT),
     # line 116
-    prose("assume the [two] give equal", R_COUNT),
+    prose("own, `yakiire-tree-sha256-v2`: [one] SHA-256 over", R_DET),
+    prose("`yakiire-tree-sha256-v2`: one SHA-[256] over a", R_NAME),
+    prose("and the SHA-[256] of its", R_NAME),
+    prose("move from [one] file to", R_DET),
+    prose("lengths; the [two] give different", R_COUNT),
+    prose("the new [one]. A `skills.lock`", R_DET),
     prose("names the [first] three; `--json`", R_ORDINARY),
     tie("the first [three]; `--json` reports", t.HASH_NOTE_NAMES),
     tie("HASH` exits [1] on a", t.EXIT_NEGATIVE),

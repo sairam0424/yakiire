@@ -16,12 +16,10 @@ of their own, is built by them and is not a fixture with a golden.
   `tests/support/goldens.py`; the two security fixtures, which the spec (S12 6.2 and H12) gives as
   text, are restated here from the spec's own words, byte for byte, and the three canned answers
   of `claude plugin validate` are pinned at the size and digest they have at wave A;
-- the folder hash: a restatement of the formula (the paths sorted by their bytes, and for each
-  file its path, a line feed, `1` or `0` for the execute bit, a line feed and its bytes), written
-  here and not taken from the program, gives the folder hash of each fixture folder that the plan
-  and the spec state: plug-skill, checking-api-health, the copy of plug-skill inside the minimal
-  plugin, and the F01 and F02 folders of S12 (H12: 6cf57afd... of 87 bytes and 8250908d... of 136
-  bytes);
+- the folder hash: the second implementation of `yakiire-tree-sha256-v2`
+  (`tests/core/tree_hash_reference.py`), not the program, gives the pinned folder hash of each
+  fixture folder: plug-skill, checking-api-health, the copy of plug-skill inside the minimal
+  plugin, and the F01 and F02 folders of S12 (87 and 136 bytes);
 - the modes: on disk every fixture file is 0644 except `install.sh`, which is 0755 (the execute bit
   is part of the hash); in git (`git ls-files -s`) `install.sh` is 100755 and every other fixture
   file is 100644 and none is a link. This part is skipped, with the reason printed, where the
@@ -42,12 +40,12 @@ from typing import Final
 
 import pytest
 
+from tests.core.tree_hash_goldens_v2 import CHECKING_API_HEALTH_HASH, PLUG_SKILL_HASH
+from tests.core.tree_hash_reference import folder_hash as restated_folder_hash
 from tests.support.goldens import (
     CHECKING_API_HEALTH_FILES,
-    CHECKING_API_HEALTH_HASH,
     MINIMAL_PLUGIN_FILES,
     PLUG_SKILL_FILES,
-    PLUG_SKILL_HASH,
 )
 from tests.support.paths import FIXTURES, REPO_ROOT
 
@@ -72,8 +70,8 @@ SPEC_FILES: Final[dict[str, bytes]] = {
     ),
 }
 FRONTMATTER_BYTES: Final = 62
-F01_HASH: Final = "6cf57afd081f7810623fbd7ed2c348c585126aa3d29162311f74d8722ff8a6b9"
-F02_HASH: Final = "8250908da2550d16b0e55c6e0ee0024b21d6d2552875fcbc2b052f4348343312"
+F01_HASH: Final = "6bd8e35750825456c31a2d029e31cfa03c182b2367e72872d78b5cb9e4526a49"
+F02_HASH: Final = "f67db8dadaa754ff86cdd2a755e25f29b6cfb7f0145bbbef5ed4260fa3aa2b9a"
 F01_BYTES: Final = 87
 F02_BYTES: Final = 136
 
@@ -125,27 +123,6 @@ def fixture_files(root: Path = FIXTURES) -> list[str]:
         for directory, _, names in os.walk(root / name):
             found.extend(Path(directory, each).relative_to(root).as_posix() for each in names)
     return sorted(found)
-
-
-def restated_folder_hash(folder: Path) -> str:
-    """The folder hash, from the formula of S12 2.1 and not from the program: regular files only,
-    their relative paths sorted by bytes, and for each `<path>\\n<x>\\n` and its bytes, `x` being
-    `1` when any execute bit is set."""
-    members = sorted(
-        (
-            Path(directory, name).relative_to(folder).as_posix()
-            for directory, _, names in os.walk(folder)
-            for name in names
-        ),
-        key=os.fsencode,
-    )
-    digest = hashlib.sha256()
-    for rel in members:
-        path = folder / rel
-        executable = bool(path.stat().st_mode & 0o111)
-        digest.update(rel.encode() + b"\n" + (b"1" if executable else b"0") + b"\n")
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 # --- the set and the bytes ------------------------------------------------------------------------

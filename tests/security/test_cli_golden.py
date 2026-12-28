@@ -26,7 +26,7 @@ from tests.security import fixtures
 from tests.security.cli_helpers import F01_DIR, F02_DIR, build, json_lines, run
 
 GOLDEN_LINES: Final = (
-    "skill demo  folder_hash 8250908da2550d16b0e55c6e0ee0024b21d6d2552875fcbc2b052f4348343312"
+    "skill demo  folder_hash f67db8dadaa754ff86cdd2a755e25f29b6cfb7f0145bbbef5ed4260fa3aa2b9a"
     "  (2 files, 136 bytes)",
     "DO_NOT_INSTALL  score 63 (HIGH)  scan_status fail  complete yes  risk R3  mode static"
     "  ruleset 1.0.0",
@@ -44,7 +44,7 @@ CONF_COLUMN: Final = 102  # the offset at which `conf` starts on both rows
 SEPARATOR_BLANKS: Final = 2
 
 F01_GOLDEN: Final = (
-    "skill demo  folder_hash 6cf57afd081f7810623fbd7ed2c348c585126aa3d29162311f74d8722ff8a6b9"
+    "skill demo  folder_hash 6bd8e35750825456c31a2d029e31cfa03c182b2367e72872d78b5cb9e4526a49"
     "  (1 files, 87 bytes)\n"
     "SAFE  score 0 (LOW)  scan_status pass  complete yes  risk R0  mode static  ruleset 1.0.0\n"
 )

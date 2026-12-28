@@ -532,7 +532,7 @@ def test_top_without_a_spool_says_so(tmp_path: Path) -> None:
 
 # --- scan hash ------------------------------------------------------------------------------------
 
-BASIC_HASH = "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d"
+BASIC_HASH = "9ecd729b4c0564bd75e95ecf909830e65815db95ef32bee652c4f94a054029ab"
 
 
 def _basic(tmp_path: Path) -> Path:

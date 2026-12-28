@@ -195,7 +195,7 @@ def test_an_empty_folder_is_a_complete_scan_of_nothing(tmp_path: Path) -> None:
     assert result.completeness.coverage_percent == 100.0
     assert (result.risk.score, result.features.risk_class) == (0, "R0")
     assert result.target.folder_hash == (
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        "7361eb2d971bb918bb883829f6c1dc5ae10d1164237e0a3ff6690fa07f4b25f6"
     )
 
 

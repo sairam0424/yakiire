@@ -343,7 +343,16 @@ def test_spec_hash_goldens_hold_through_the_independent_hasher(
 
 def test_the_review_pr_hash_is_the_single_file_identity() -> None:
     body = (PR_TOOLS / "skills/review-pr/SKILL.md").read_bytes()
-    assert hashlib.sha256(b"SKILL.md\n0\n" + body).hexdigest() == oracles.SKILL_HASHES["review-pr"]
+    record = (
+        (8).to_bytes(8, "big")
+        + b"SKILL.md\x00"
+        + len(body).to_bytes(8, "big")
+        + hashlib.sha256(body).digest()
+    )
+    assert (
+        hashlib.sha256(b"yakiire-tree-sha256-v2\0" + record).hexdigest()
+        == oracles.SKILL_HASHES["review-pr"]
+    )
 
 
 def test_bumping_the_pr_tools_version_gives_the_spec_golden(tmp_path: Path) -> None:
@@ -369,7 +378,7 @@ def test_the_empty_directory_digest_is_the_spec_golden(tmp_path: Path) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()
     assert adrhash.folder_hash(empty) == oracles.ADR_GOLDENS["empty"]
-    assert hashlib.sha256(b"").hexdigest() == oracles.ADR_GOLDENS["empty"]
+    assert hashlib.sha256(b"yakiire-tree-sha256-v2\0").hexdigest() == oracles.ADR_GOLDENS["empty"]
 
 
 def test_canonical_json_golden_is_the_sha256_of_sorted_compact_json() -> None:
@@ -404,7 +413,14 @@ def test_adrhash_feeds_x_one_for_any_execute_bit(tmp_path: Path, mode: int, flag
     target.write_bytes(b"data")
     target.chmod(mode)
     fed = 0 if sys.platform == "win32" else flag
-    expected = hashlib.sha256(b"f\n" + str(fed).encode("ascii") + b"\ndata").hexdigest()
+    record = (
+        (1).to_bytes(8, "big")
+        + b"f"
+        + bytes([fed])
+        + (4).to_bytes(8, "big")
+        + hashlib.sha256(b"data").digest()
+    )
+    expected = hashlib.sha256(b"yakiire-tree-sha256-v2\0" + record).hexdigest()
     assert adrhash.folder_hash(tree) == expected
 
 
@@ -416,9 +432,11 @@ def test_adrhash_sorts_by_the_utf8_bytes_of_the_joined_path(tmp_path: Path) -> N
         path = tree / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
-    expected = hashlib.sha256()
+    expected = hashlib.sha256(b"yakiire-tree-sha256-v2\0")
     for rel, body in (("Z", b"0"), ("a-b", b"1"), ("a/x", b"2"), ("\u20ac", b"3")):
-        expected.update(rel.encode("utf-8") + b"\n0\n" + body)
+        name = rel.encode("utf-8")
+        expected.update(len(name).to_bytes(8, "big") + name + b"\x00")
+        expected.update(len(body).to_bytes(8, "big") + hashlib.sha256(body).digest())
     assert adrhash.folder_hash(tree) == expected.hexdigest()
 
 

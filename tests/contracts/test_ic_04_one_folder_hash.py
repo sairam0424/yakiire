@@ -12,8 +12,8 @@ their own boundary): the function `core.folderhash.folder_hash`, `FolderHasher()
 `folder_hash` of `yakiire scan hash --json`, the field `skill_sha256` of the skill in the report of
 `yakiire lint check --json`, and the field `target.folder_hash` of `yakiire scan skill --json`.
 
-The four committed fixtures are checked against the digests the plan states (`tests/support/
-goldens.py` for the two skill fixtures, the S12 fixture oracles of the plan for F01 and F02), so
+The four committed fixtures are checked against pinned digests (`tests/core/
+tree_hash_goldens_v2.py` for the two skill fixtures, two constants here for F01 and F02), so
 five wrong answers that agree with each other still fail. The same five are then compared on
 trees built here, where the identity must follow the content and the execute bit (and nothing
 else: not the place of the folder, not a symlink beside the files). A plugin root has the same
@@ -40,13 +40,13 @@ from tests.contracts.helpers_a import (
     scan_report,
     skill_md,
 )
-from tests.support.goldens import CHECKING_API_HEALTH_HASH, PLUG_SKILL_HASH
+from tests.core.tree_hash_goldens_v2 import CHECKING_API_HEALTH_HASH, PLUG_SKILL_HASH
 from tests.support.paths import FIXTURES
 from tests.support.trees import FileSpec, write_tree
 from yakiire.core.folderhash import FolderHasher, folder_hash
 
-F01_HASH: Final = "6cf57afd081f7810623fbd7ed2c348c585126aa3d29162311f74d8722ff8a6b9"
-F02_HASH: Final = "8250908da2550d16b0e55c6e0ee0024b21d6d2552875fcbc2b052f4348343312"
+F01_HASH: Final = "6bd8e35750825456c31a2d029e31cfa03c182b2367e72872d78b5cb9e4526a49"
+F02_HASH: Final = "f67db8dadaa754ff86cdd2a755e25f29b6cfb7f0145bbbef5ed4260fa3aa2b9a"
 EXECUTABLE: Final = 0o755
 
 FIXTURE_HASHES: Final = (

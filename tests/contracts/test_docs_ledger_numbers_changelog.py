@@ -220,13 +220,12 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("(S12, section [5.3]) makes the", R_NAME),
     prose("read of [one] physical line", R_DET),
     prose("or a [second] line of", R_ORDINARY),
-    # the bullet on the size of the lock file of the example of the design document
-    tie("example is [839] bytes.** The", GOLDEN_BYTES),
+    # the bullet on the lock file of the example of the design document
     prose("The document (S[12], section 6.4)", R_NAME),
-    prose("(S12, section [6.4]) says 842;", R_NAME),
-    prose("6.4) says [842]; the text", R_DESIGN_FIGURE),
-    tie("example has [839], so the", GOLDEN_BYTES),
-    tie("pinned at [839].", GOLDEN_BYTES),
+    prose("(S12, section [6.4]) says 842", R_NAME),
+    tie("6.4) says [842] bytes. The", GOLDEN_BYTES),
+    tie("version is [842] bytes, but", GOLDEN_BYTES),
+    tie("pinned at [842] bytes and", GOLDEN_BYTES),
     # line 41
     prose("key, about [1] in 64", R_ONE_IN),
     tie("1 in [64] random base64", t.ONE_IN_BASE64),
@@ -255,4 +254,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("MiB, so [one] of 3", R_DET),
     tie("one of [3] MiB or", BUDGET_MIB),
     tie("uses the [60] seconds and", t.SCAN_SECONDS),
+    # the folder-hash bullet under Security
+    prose("The new [one] records the", R_DET),
+    prose("the old [one]: remove a", R_DET),
 )

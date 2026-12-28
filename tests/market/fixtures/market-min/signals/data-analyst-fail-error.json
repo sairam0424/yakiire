@@ -1,4 +1,4 @@
-{"plugin":"data-analyst","version":"0.3.0","content_hash":"sha256:ee2726737249153f9e98b3fbb7126b93b9362ef3ad416d748e260115fa5c8672","current_tier":"domain",
+{"plugin":"data-analyst","version":"0.3.0","content_hash":"sha256:4078945b223bb9efd6b4c7ddc99e803fce19af408c53579c4a062d6287699d7c","current_tier":"domain",
  "first_released_at":"2026-11-01T00:00:00Z","hash_first_seen_at":"2026-12-01T00:00:00Z","tier_entered_at":"2026-11-01T00:00:00Z",
  "lint":{"blocking_failures":0,"nonblocking_passed":9,"nonblocking_total":10},"eval":{"runs_passed":20,"runs_total":20,"last_pass_at":"2026-12-17T00:00:00Z"},
  "ablation":[{"skill":"run-query","verdicts":{"us.anthropic.claude-sonnet-5-5":"helps"}}],"supported_models":["us.anthropic.claude-sonnet-5-5"],
