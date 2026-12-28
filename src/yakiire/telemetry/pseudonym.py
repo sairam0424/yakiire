@@ -91,7 +91,7 @@ def load_key(telemetry_dir: Path) -> bytes:
 
 def _ensure_directory(telemetry_dir: Path) -> None:
     try:
-        os.makedirs(telemetry_dir.parent, exist_ok=True)
+        os.makedirs(telemetry_dir.parent, mode=_DIR_MODE, exist_ok=True)
         os.mkdir(telemetry_dir, _DIR_MODE)
     except FileExistsError:
         return

@@ -291,6 +291,7 @@ def serve_command(
             return handle(method, target, headers, body, config)
 
         server = LocalServer(route, port=port, host=host)  # no request before `serve_forever`
+        server.reclaim_waiting = True  # at the limit a newcomer may take a slot outside the router
         try:
             writer = ReceiverWriter(where.db, where.telemetry_dir, rollup_every_ms=every_ms)
             config = RouterConfig(
