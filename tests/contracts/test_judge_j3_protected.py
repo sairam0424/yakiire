@@ -81,10 +81,10 @@ def write(repo: Path, name: str, text: str) -> None:
 
 
 def test_the_protected_files_are_the_seven_of_a3_and_the_base_of_the_wave() -> None:
-    # The name is kept: OD24 (28 December 2026) took core/folderhash.py off, six are left.
     assert set(PROTECTED) == {
         ".github/",
         "src/yakiire/core/store_schema.sql",
+        "src/yakiire/core/folderhash.py",
         "src/yakiire/core/redact.py",
         "pyproject.toml",
         "uv.lock",
@@ -126,7 +126,7 @@ def test_what_main_changed_and_the_branch_merged_is_not_blamed_on_the_branch(
         (".github/workflows/new.yml", "name: new\n"),
         (".github/CODEOWNERS", "* @someone\n"),
         (REDACT, "x = 2\n"),
-        (".github/dependabot.yml", "version: 2\n"),
+        ("src/yakiire/core/folderhash.py", "h = 1\n"),
         ("src/yakiire/core/store_schema.sql", "create table t (x);\n"),
     ],
 )

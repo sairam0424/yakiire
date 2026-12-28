@@ -108,11 +108,6 @@ A2_ALLOWED_VS_MAIN: Final = frozenset(
         "README.md",
         "CHANGELOG.md",
         "SECURITY.md",
-        # Temporary (OD24, 28 December 2026): the move of the folder hash to
-        # yakiire-tree-sha256-v2 and the sentence of NOTICE that names the algorithm. A follow-up
-        # pull request removes both.
-        "src/yakiire/core/folderhash.py",
-        "NOTICE",
     }
 )
 # A3 of the acceptance script, and the files the lanes may not touch at all: against `main` too,
@@ -121,16 +116,16 @@ A2_ALLOWED_VS_MAIN: Final = frozenset(
 PROTECTED: Final = (
     ".github/",
     "src/yakiire/core/store_schema.sql",
+    "src/yakiire/core/folderhash.py",
     "src/yakiire/core/redact.py",
     "pyproject.toml",
     "uv.lock",
     ".gitattributes",
 )
-# A3 of the acceptance script, less core/folderhash.py for one change only (OD24, 28 December
-# 2026: the folder hash moved to yakiire-tree-sha256-v2, and a follow-up pull request puts the file
-# back): the three files that no branch may touch.
+# A3 of the acceptance script as written: the four files that no branch may touch.
 A3_PATHS: Final = (
     "src/yakiire/core/store_schema.sql",
+    "src/yakiire/core/folderhash.py",
     "src/yakiire/core/redact.py",
     ".github/workflows/ci.yml",
 )
