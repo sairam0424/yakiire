@@ -39,6 +39,8 @@ The commands, with the words of `yakiire --help`:
 
 The market command works on a marketplace repository: it writes files and git objects there when you ask, and its release and remote sync steps run git, which talks to the remote you name. Its sync step stores releases in the database of your state folder, and its score step stores weekly scores there.
 
+The gates, graduate, demote and score steps read their evidence from the signals file you pass to them, and they refuse a file whose content hash is not that of the content they judge: the plugin folder for gates, graduate and demote, the stored release for score. The message of the refusal says how to get the value to write.
+
 A *skill* here is a folder with a `SKILL.md` file. yakiire looks in three places: your own skills in `<config>/skills/`, the `skills/` folder of each installed plugin (named `plugin:skill`), and any folder you pass with `--skills-dir` (for example a project's `.claude/skills`). `<config>` is `~/.claude`, or `$CLAUDE_CONFIG_DIR` if you set it.
 
 ### Which skills are available but unused

@@ -35,6 +35,7 @@ from typer.testing import CliRunner, Result
 from tests.market import oracles
 from tests.market.support import fixtures, gitrepo, prworld, releaserig
 from tests.market.support.fakeremote import FakeRemote, ancestry_of
+from tests.market.test_cli_moves import _measured
 from yakiire.market.config_load import load_config
 from yakiire.market.errors import GitError
 from yakiire.market.evidence_write import render_evidence_file
@@ -388,7 +389,7 @@ def _evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, byt
         patched.setenv("GIT_AUTHOR_NAME", "Ada Lovelace")
         patched.setenv("GIT_AUTHOR_EMAIL", "ada@example.invalid")
         argv = ["graduate", "data-analyst", "--to", "core", "--root", str(scratch.root)]
-        argv += ["--signals-file", str(PASS_SIGNALS)]
+        argv += ["--signals-file", str(_measured(tmp_path))]
         result = runner.invoke(market_app, argv)
     assert result.exit_code == 0, result.output
     commit = result.stdout.splitlines()[0].removeprefix("commit: ")

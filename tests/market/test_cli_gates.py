@@ -6,14 +6,15 @@ hasher are the real ones; only the clock of the command ports is replaced. What 
 - the text is the gate line and the RESULT line of the library, with the digest the evidence file
   of a graduation at the same instant would carry; exit 0 for a pass and 1 for a fail;
 - `--json` prints the result model;
-- the content hash and the current tier come from the plugin, never from the signals file;
-- a file about another plugin or version is refused;
+- the content hash a file names has to be the one of the plugin, and the current tier comes from
+  the plugin, never from the signals file;
+- a file about another plugin, version or content is refused;
 - a usage error and a missing capability are refused before anything is read, so nothing is
   written and no FAIL row is shown.
 
-Mutation check: a fail that exits 0, a `--to` that is not required, a content hash taken from the
-signals file, an always-on target that is evaluated and a file source that answers for any plugin
-each turn a test red.
+Mutation check: a fail that exits 0, a `--to` that is not required, a file that names other content
+and is judged all the same, an always-on target that is evaluated and a file source that answers
+for any plugin each turn a test red.
 """
 
 import json
@@ -154,10 +155,14 @@ def test_json_prints_the_result_model(root: Path, signals: Path, code: int) -> N
 
 
 def test_the_content_hash_and_the_tier_come_from_the_plugin(root: Path, tmp_path: Path) -> None:
-    disagreeing = _altered(tmp_path, content_hash="sha256:" + "0" * 64, current_tier="core")
-    result = _judge(root, disagreeing)
+    result = _judge(root, _altered(tmp_path, current_tier="core"))
     assert result.exit_code == 0, result.output
     assert result.stdout == _expected(root, PASS_SIGNALS)
+
+    other = _judge(root, _altered(tmp_path, content_hash="sha256:" + "0" * 64))
+    assert other.exit_code == 2, other.output
+    assert other.stdout == ""
+    assert other.stderr.startswith("error: signals unavailable from: ")
 
 
 @pytest.mark.parametrize("changes", [{"plugin": "pr-tools"}, {"version": "0.3.1"}])
