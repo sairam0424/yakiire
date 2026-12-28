@@ -195,8 +195,12 @@ _VALUES_SQL: Final[Mapping[str, str]] = MappingProxyType(
         for column in _VALUE_COLUMNS
     }
 )
+#: The cost and latency sums add REAL values: an integer SUM raises once it passes int64, a REAL
+#: one does not, and CAST stops at the int64 limits. Exact while the running sum is within 2^53.
 _COST_PARTS_SQL: Final[str] = (
-    "SELECT SUM(cost_decision_micros), SUM(cost_window_micros), SUM(cost_tag_micros)"
+    "SELECT CAST(SUM(cost_decision_micros * 1.0) AS INTEGER),"
+    " CAST(SUM(cost_window_micros * 1.0) AS INTEGER),"
+    " CAST(SUM(cost_tag_micros * 1.0) AS INTEGER)"
     " FROM tel_invocation WHERE skill_key = :skill AND " + _INV_FILTER
 )
 _ERRORS_SQL: Final[str] = (
@@ -265,8 +269,9 @@ _IDENTITY_KEYS: Final[frozenset[str]] = frozenset(
 )
 _DAILY_FILTER: Final[str] = "day = :day AND is_eval = 0 AND name_redacted = 0"
 _DAILY_AGGREGATES: Final[str] = (
-    "COUNT(*), COUNT(DISTINCT user_key), SUM(cost_inv_micros), COUNT(cost_inv_micros),"
-    " COUNT(CASE WHEN error_count >= 1 THEN 1 END), SUM(latency_ms), COUNT(latency_ms)"
+    "COUNT(*), COUNT(DISTINCT user_key), CAST(SUM(cost_inv_micros * 1.0) AS INTEGER),"
+    " COUNT(cost_inv_micros), COUNT(CASE WHEN error_count >= 1 THEN 1 END),"
+    " CAST(SUM(latency_ms * 1.0) AS INTEGER), COUNT(latency_ms)"
 )
 #: One row per skill and agent, then one per skill for the agent `'*'` (its users are counted over
 #: every agent, so they are not the sum of the agent rows); an agent literally named `*` is `'*'`.

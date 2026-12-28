@@ -42,6 +42,8 @@ total is split `total // k` with the first `total % k` ranks getting one more. T
 None only when the batch owns no decision request; the window share is never None. `inv` is
 `coalesce(decision, 0) + window`; `tag` is the cost of the requests the activation itself owns that
 carry its own skill as `tag_skill` (PROPOSAL: the spec is silent). No tie is ever broken by an id.
+A cost or context column that would pass the int64 limits of the database holds the limit: ingest
+bounds every value it stores, not a sum of them.
 
 `derive_invocations` (spec 5.4 steps 7 to 9) joins the three steps above and fills every column of
 `Invocation` except `inv_key`, which stage C assigns (it is '' here). Rows: `input_side` is
@@ -91,6 +93,7 @@ from yakiire.telemetry.invocations import (
     norm_ts,
     step7_key,
 )
+from yakiire.telemetry.otel_allow import INT64_MAX, INT64_MIN
 
 OTEL_API_ERROR: Final[str] = "api_error"
 OTEL_COMPACTION: Final[str] = "compaction"
@@ -391,6 +394,11 @@ def _batch_ids(activations: Sequence[Activation], batches: Sequence[BatchSlot]) 
     return tuple(ids[index] for index in range(len(activations)))
 
 
+def _storable(value: int) -> int:
+    """`value`, or the int64 limit it passes (the database holds no larger integer)."""
+    return max(INT64_MIN, min(INT64_MAX, value))
+
+
 def _share(total: int, slot: BatchSlot) -> int:
     """The share of `slot` in `total`: `total // size` and one more for the first `total % size`."""
     return total // slot.size + (1 if slot.rank < total % slot.size else 0)
@@ -441,7 +449,7 @@ def provisional_costs(
     `batches` must come from `plan_batches` for the same activations, else `ValueError`. A session
     without OTel has no costs: every field of every result is None. Otherwise the cost of every
     owned request is in exactly one batch total, so the `inv` values plus the cost of the unowned
-    requests add up to the cost of all requests.
+    requests add up to the cost of all requests, unless a column stopped at an int64 limit.
     """
     if len(batches) != len(activations):
         raise ValueError("batches must have one slot per activation")
@@ -463,7 +471,10 @@ def provisional_costs(
         window = _share(window_totals.get(batch, 0), slot)
         parts.append(
             CostParts(
-                decision=decision, window=window, inv=(decision or 0) + window, tag=tags[index]
+                decision=decision,  # within int64: at most one decision request per member
+                window=_storable(window),
+                inv=_storable((decision or 0) + window),
+                tag=_storable(tags[index]),
             )
         )
     return tuple(parts)
@@ -614,7 +625,7 @@ def _ctx_added(
     if bisect_right(compactions, high) > bisect_left(compactions, low):
         return None
     delta = _input_side(first) - _input_side(baseline)
-    return delta if delta >= 0 else None
+    return _storable(delta) if delta >= 0 else None
 
 
 def _tool_counts(events: Sequence[EventRow]) -> tuple[int, str, int]:
@@ -645,7 +656,7 @@ def _metrics(a: Activation, t0_ms: int, owned: _Owned, view: _View) -> _Metrics:
     return _Metrics(
         t1_ms=t1_ms,
         latency_ms=t1_ms - t0_ms,
-        ctx_abs=None if anchor is None else _input_side(anchor),
+        ctx_abs=None if anchor is None else _storable(_input_side(anchor)),
         ctx_added=_ctx_added(
             prior if decision is None else decision, first, view.compactions.get(a.lane, ())
         ),

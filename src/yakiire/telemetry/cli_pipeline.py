@@ -518,7 +518,7 @@ def otel_env_command(
 
 def _ensure_telemetry_dir(telemetry_dir: Path) -> None:
     """Make the telemetry folder with mode 0700 when it is missing; an existing one is kept."""
-    os.makedirs(telemetry_dir.parent, exist_ok=True)
+    os.makedirs(telemetry_dir.parent, mode=TELEMETRY_DIR_MODE, exist_ok=True)
     try:
         os.mkdir(telemetry_dir, TELEMETRY_DIR_MODE)
     except FileExistsError:
