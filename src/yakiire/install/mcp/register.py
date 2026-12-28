@@ -4,7 +4,9 @@ What each agent gets is fixed by what is known about its config:
 
 - Codex: the real command `codex mcp add NAME --url URL --bearer-token-env-var VAR`, run through
   the injected runner (the argv holds the NAME of the variable, never its value). `codex mcp add`
-  edits the user config, so the project scope is refused (PROPOSAL).
+  edits the user config, so the project scope is refused (PROPOSAL). It replaces an entry of the
+  same name, so `config.toml` is read first: the same entry is a `noop`; another one, or a file
+  that cannot be read, is `refused` unless `force` is given.
 - Cursor: a merge into `<scope_root>/.cursor/mcp.json`, atomic or not at all. A file the strict
   parse cannot vouch for is reported as `refused` with the snippet to paste by hand.
 - Claude Code, OpenCode and Gemini: the text is printed and nothing is written. Header
@@ -22,14 +24,17 @@ would be written in either case and the report says why.
 """
 
 import json
+import os
 import shlex
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
 from yakiire.install.adapters.base import vet_gateway_url, vet_token_env
-from yakiire.install.adapters.codex import CodexAdapter, mcp_add_argv
+from yakiire.install.adapters.claude import read_small_regular
+from yakiire.install.adapters.codex import CONFIG_DIR_NAME, CodexAdapter, mcp_add_argv
 from yakiire.install.adapters.cursor import CursorAdapter
 from yakiire.install.adapters.gemini import GeminiAdapter
 from yakiire.install.adapters.jsonmerge import ENTRY_KEY, snippet_text
@@ -48,6 +53,14 @@ SERVER_NAME: Final = ENTRY_KEY
 CLAUDE_COMMAND: Final = ("claude", "mcp", "add-json", SERVER_NAME)
 CODEX_CONFIG_VARIABLE: Final = "CODEX_HOME"
 CODEX_CONFIG_FILE: Final = "config.toml"
+CODEX_SERVERS_TABLE: Final = "mcp_servers"
+MAX_CODEX_CONFIG_BYTES: Final = 1024 * 1024
+# Written out or left out, these mean the same to Codex.
+CODEX_ENTRY_DEFAULTS: Final[Mapping[str, bool]] = {"enabled": True, "required": False}
+CODEX_SAME_NOTE: Final = "already registered: nothing was run"
+CODEX_REPLACE_NOTE: Final = (
+    "nothing was run; to replace it, run `codex mcp remove yakiire` and register again"
+)
 INTERPOLATION_NOTE: Final = "header interpolation is unverified (K-S03-10)"
 OPENCODE_NOTE: Final = "the OpenCode config may be JSONC, so it is never edited automatically"
 BEARER_PREFIX: Final = "Bear" + "er "
@@ -121,7 +134,7 @@ def register_agent(
     check_scope(scope, roots)
     _require_agent(agent)
     if agent == "codex":
-        return _register_codex(runner, server, scope, roots, dry_run=dry_run)
+        return _register_codex(runner, server, scope, roots, dry_run=dry_run, force=force)
     if agent == "cursor":
         return _register_cursor(runner, server, scope, roots, dry_run=dry_run, force=force)
     if agent == "gemini":
@@ -143,6 +156,7 @@ def _register_codex(
     roots: Roots,
     *,
     dry_run: bool,
+    force: bool,
 ) -> RegisterOutcome:
     if scope.scope == "project":
         raise install_error(
@@ -152,11 +166,56 @@ def _register_codex(
         )
     argv = mcp_add_argv(server)
     text = shlex.join(argv)
+    config_dir = roots.agent_dir(CODEX_CONFIG_VARIABLE) or roots.home / CONFIG_DIR_NAME
+    config = config_dir / CODEX_CONFIG_FILE
+    state = _codex_entry_state(config, server)
+    if state == "same":
+        return RegisterOutcome("codex", "noop", text, None, config, (CODEX_SAME_NOTE,))
+    if state != "absent" and not force:
+        notes = (f"refused: {state}", CODEX_REPLACE_NOTE)
+        return RegisterOutcome("codex", "refused", text, None, config, notes)
     if dry_run:
         return RegisterOutcome("codex", "printed", text, argv, None, ())
-    adapter = CodexAdapter(runner, config_dir=roots.agent_dir(CODEX_CONFIG_VARIABLE))
+    adapter = CodexAdapter(runner, config_dir=config_dir)
     edit = adapter.register_mcp(server, scope, roots)
     return RegisterOutcome("codex", "ran", text, argv, edit.path, ())
+
+
+def _codex_entry_state(
+    config: Path, server: McpServerRecord
+) -> Literal["absent", "same", "different_entry", "unreadable"]:
+    """How the entry of this name in the Codex config stands to the one `mcp add` would write.
+    The file is only read, through a link if it is one, as Codex itself would."""
+    try:
+        os.stat(config)
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unreadable"
+    raw = read_small_regular(Path(os.path.realpath(config)), MAX_CODEX_CONFIG_BYTES)
+    if raw is None:
+        return "unreadable"
+    try:
+        servers = tomllib.loads(raw.decode("utf-8")).get(CODEX_SERVERS_TABLE, {})
+    except (ValueError, RecursionError):
+        return "unreadable"
+    if not isinstance(servers, dict):
+        return "unreadable"
+    if server.name not in servers:
+        return "absent"
+    entry = servers[server.name]
+    if not isinstance(entry, dict):
+        return "different_entry"
+    meant = {
+        key: value
+        for key, value in entry.items()
+        if key not in CODEX_ENTRY_DEFAULTS or value is not CODEX_ENTRY_DEFAULTS[key]
+    }
+    wanted = {
+        "url": vet_gateway_url(server.url),
+        "bearer_token_env_var": vet_token_env(server.token_env),
+    }
+    return "same" if meant == wanted else "different_entry"
 
 
 def _register_cursor(
