@@ -12,8 +12,9 @@ event, so a refusal leaves the disk exactly as it was:
 3. an item whose token says the scan was skipped (`--no-scan`) needs a ledger sink in the context,
    else `skip_not_recorded`; a native install, update or repair needs `ctx.registry_for` (it
    verifies the registered copy: ValueError without it). When `options.native_policy` is
-   `refuse`, such an op becomes a skip with `W_COMPONENT_NOT_INSTALLED` and the other ops run; a
-   plan of nothing else is refused with `native_installs_refused`;
+   `refuse`, such an op is held back instead (`native_policy`): it is reported as failed, the
+   other ops run and the report is never 0; a plan of nothing else but skips is refused with
+   `native_installs_refused`;
 4. `targets.refuse_poisoned(plan.ops, roots)` checks every remove op (E_PATH_ESCAPE) and returns the
    folders that may be deleted; a remove op is run only when its folder is a MEMBER of that set, the
    result is never zipped with the plan by position (a native remove has no folder, so a positional
@@ -23,7 +24,8 @@ event, so a refusal leaves the disk exactly as it was:
    remove needs `ctx.registry_for`, else ValueError).
 
 A DRY RUN runs that same preflight (so it refuses what the real run would refuse) and then returns
-one outcome per op: `would_apply` for a change or remove, `noop` and `skipped` as planned. It never
+one outcome per op: `would_apply` for a change or remove, `noop` and `skipped` as planned, `failed`
+for a held-back op. It never
 calls `adapters_for`, builds no applier, stages nothing, opens no database transaction and records
 nothing, so it creates neither the database nor a state file nor a skills folder.
 
@@ -100,7 +102,7 @@ from pathlib import Path
 from typing import Final, Literal, Protocol
 
 from yakiire.core.ids import UlidGenerator
-from yakiire.install import native_apply
+from yakiire.install import native_apply, native_policy
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
 from yakiire.install.adapters.claude import RegisteredPlugin, RegistryRead
 from yakiire.install.apply_locks import APPLY_LOCK_TIMEOUT_S, removed_meanwhile, take_apply_lock
@@ -129,7 +131,6 @@ from yakiire.install.gate import UNSCANNED_WARNING
 from yakiire.install.gate_plan import GATED_OPS, GateKey, key_of
 from yakiire.install.gate_token import GateToken
 from yakiire.install.native_gate import (
-    REASON_REFUSED,
     VERIFIED_OPS,
     NativePolicy,
     NativeVerdict,
@@ -177,7 +178,6 @@ NOTE_ROLLBACK_FAILED: Final = "native_rollback_failed"
 NOTE_KEPT_UNVERIFIED: Final = "native_kept_unverified"
 CODE_LOCAL_MODIFICATION: Final = "E_LOCAL_MODIFICATION"
 CODE_NO_CODE: Final = "E_AGENT_CMD_FAILED"  # a failed result that names no code of its own
-NATIVE_SKIP_WARNING: Final = "W_COMPONENT_NOT_INSTALLED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +218,7 @@ class _Checked:
     ops: tuple[PlannedOp, ...]
     warnings: tuple[PlanWarning, ...]
     folders: frozenset[Path]
+    held: tuple[PlannedOp, ...]  # not run, each reported as failed (`native_policy`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +241,11 @@ def apply_plan(
     """Apply `plan` op by op (see the module text); the preflight raises before any write."""
     checked = _preflight(plan, db, ctx)
     if ctx.options.dry_run:
-        return ApplyReport(tuple(_would(op) for op in checked.ops), checked.warnings)
+        would = tuple(
+            native_policy.held_outcome(op) if op in checked.held else _would(op)
+            for op in checked.ops
+        )
+        return ApplyReport(would, checked.warnings)
     applier = GatedDirectoryApplier(
         ctx.roots,
         ctx.tokens,
@@ -252,7 +257,7 @@ def apply_plan(
         exclude_writer=ctx.exclude_writer,
     )
     adapters = adapters_for(applier)
-    _require_adapters(checked.ops, adapters)
+    _require_adapters(tuple(op for op in checked.ops if op not in checked.held), adapters)
     return _execute(checked, adapters, ctx)
 
 
@@ -267,10 +272,12 @@ def _preflight(plan: InstallPlan, db: sqlite3.Connection, ctx: ApplyContext) -> 
         _require_evidence(op, ctx)
     if ctx.skipped_gate is None:
         _require_no_skipped_gate(changes, ctx)
-    allowed, refusals = _require_native_ready(plan.ops, ctx)
-    folders = frozenset(refuse_poisoned(allowed, ctx.roots))
-    ops, warnings = _guard_registry(allowed, ctx)
-    return _Checked(ops, (*plan.warnings, *refusals, *warnings), folders)
+    held, refusals = native_policy.held_back_ops(
+        plan.ops, ctx.options.native_policy, has_registry=ctx.registry_for is not None
+    )
+    folders = frozenset(refuse_poisoned(plan.ops, ctx.roots))
+    ops, warnings = _guard_registry(plan, ctx)
+    return _Checked(ops, (*plan.warnings, *refusals, *warnings), folders, held)
 
 
 def _item_of(op: PlannedOp) -> str:
@@ -309,42 +316,6 @@ def _require_no_skipped_gate(changes: tuple[PlannedOp, ...], ctx: ApplyContext) 
             )
 
 
-def _require_native_ready(
-    ops: tuple[PlannedOp, ...], ctx: ApplyContext
-) -> tuple[tuple[PlannedOp, ...], tuple[PlanWarning, ...]]:
-    """The ops that may run, and a warning for each one held back. A native change op needs a
-    registry reader to verify its copy. Under the policy `refuse` it becomes a skip and the other
-    ops run; a plan of nothing else is refused whole, so it cannot end as a success."""
-    natives = tuple(op for op in ops if op.mode == "native" and op.op in GATED_OPS)
-    if not natives:
-        return ops, ()
-    if ctx.options.native_policy != "refuse":
-        if ctx.registry_for is None:
-            raise ValueError("a native install, update or repair needs ctx.registry_for")
-        return ops, ()
-    if len(natives) == len(ops):
-        op = natives[0]
-        raise install_error(
-            "E_SECURITY_GATE",
-            f"{op.name}: native installs are refused by the run's policy: nothing was written",
-            {"reason": REASON_REFUSED, "plugin": op.plugin or op.name, "item": _item_of(op)},
-        )
-    kept = tuple(
-        replace(op, op="skip", notes=(*op.notes, REASON_REFUSED)) if op in natives else op
-        for op in ops
-    )
-    warnings = dict.fromkeys(
-        PlanWarning(
-            NATIVE_SKIP_WARNING,
-            op.agent,
-            scrub_text(f"{op.plugin or op.name}@{op.marketplace}"),
-            f"{REASON_REFUSED}: {op.op} not done",
-        )
-        for op in natives
-    )
-    return kept, tuple(warnings)
-
-
 def _would(op: PlannedOp) -> OpOutcome:
     """What a dry run reports for `op`: the plan's own noop and skip, `would_apply` otherwise."""
     result = OpResult(op, True, notes=(NOTE_DRY_RUN,))
@@ -356,13 +327,13 @@ def _would(op: PlannedOp) -> OpOutcome:
 
 
 def _guard_registry(
-    ops: tuple[PlannedOp, ...], ctx: ApplyContext
+    plan: InstallPlan, ctx: ApplyContext
 ) -> tuple[tuple[PlannedOp, ...], tuple[PlanWarning, ...]]:
-    if not any(op.op == "remove" and op.mode == "native" for op in ops):
-        return ops, ()
+    if not any(op.op == "remove" and op.mode == "native" for op in plan.ops):
+        return plan.ops, ()
     if ctx.registry_for is None:
         raise ValueError("a plan with a native remove needs ctx.registry_for to read the registry")
-    return guard_destructive(ops, ctx.registry_for(ctx.roots))
+    return guard_destructive(plan.ops, ctx.registry_for(ctx.roots))
 
 
 def _require_adapters(ops: tuple[PlannedOp, ...], adapters: Mapping[AgentId, AgentAdapter]) -> None:
@@ -386,6 +357,9 @@ def _execute(
     for op in checked.ops:
         if halted:
             outcomes.append(_halted(op))
+            continue
+        if op in checked.held:
+            outcomes.append(native_policy.held_outcome(op))
             continue
         step = _run_op(op, adapters, ctx, checked.folders)
         key = _untraced_key(step, ctx, traced)

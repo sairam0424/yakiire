@@ -1,5 +1,5 @@
-"""apply_plan under the native policy `refuse`: the native op is skipped with a warning and the
-other ops of the plan run; no native install, update or repair happens.
+"""apply_plan under the native policy `refuse`: the native op is not done and is reported as
+failed with a warning, the other ops of the plan run and the run is a partial result.
 
 The world and the doubles are those of `test_apply_native`.
 """
@@ -36,7 +36,7 @@ def _codex_op(apply_world: aw.ApplyWorld) -> tuple[PlannedOp, dict[GateKey, Gate
 
 
 @pytest.mark.parametrize("kind", ["install", "update", "repair"])
-def test_a_refused_native_op_is_skipped_with_a_warning_and_the_others_run(
+def test_a_refused_native_op_fails_without_halting_and_the_others_run(
     apply_world: aw.ApplyWorld, native: natives.Native, kind: OpKind
 ) -> None:
     other, tokens = _codex_op(apply_world)
@@ -49,8 +49,14 @@ def test_a_refused_native_op_is_skipped_with_a_warning_and_the_others_run(
         extra_tokens=tokens,
         options=REFUSE,
     )
-    assert base.statuses(report) == ["skipped", "applied"]
-    assert report.exit_status == 0
+    assert base.statuses(report) == ["failed", "applied"]
+    assert report.exit_status == 4
+    error = report.outcomes[0].error
+    assert error is not None
+    assert (error.code, error.details["reason"]) == (
+        "E_UNENFORCED_CONTROL",
+        "native_installs_refused",
+    )
     assert report.warnings == (
         PlanWarning(
             "W_COMPONENT_NOT_INSTALLED",
@@ -67,7 +73,7 @@ def test_a_refused_native_op_is_skipped_with_a_warning_and_the_others_run(
     assert not native.cache.registry.exists()
 
 
-def test_a_dry_run_reports_the_refused_native_op_as_skipped(
+def test_a_dry_run_reports_the_refused_native_op_as_the_real_run_would(
     apply_world: aw.ApplyWorld, native: natives.Native
 ) -> None:
     other, tokens = _codex_op(apply_world)
@@ -80,7 +86,8 @@ def test_a_dry_run_reports_the_refused_native_op_as_skipped(
         extra_tokens=tokens,
         options=replace(REFUSE, dry_run=True),
     )
-    assert base.statuses(report) == ["would_apply", "skipped"]
+    assert base.statuses(report) == ["would_apply", "failed"]
+    assert report.exit_status == 4
     assert [warning.code for warning in report.warnings] == ["W_COMPONENT_NOT_INSTALLED"]
     base.assert_nothing_written(apply_world, probe)
 
@@ -95,4 +102,18 @@ def test_a_plan_of_refused_native_ops_only_is_refused_whole(
     )
     assert error.code == "E_SECURITY_GATE"
     assert error.details["reason"] == "native_installs_refused"
+    base.assert_nothing_written(apply_world, probe)
+
+
+def test_a_skip_op_beside_refused_native_ops_does_not_make_the_plan_a_partial_one(
+    apply_world: aw.ApplyWorld, native: natives.Native
+) -> None:
+    probe = natives.NativeProbe(native.cache)
+    unusable = replace(native.op, agent="codex", op="skip", mode="skills-dir")
+    error = base.refusal_of(
+        lambda: natives.run_native(
+            apply_world, native, [native.op, unusable], probe, options=REFUSE
+        )
+    )
+    assert (error.code, error.details["reason"]) == ("E_SECURITY_GATE", "native_installs_refused")
     base.assert_nothing_written(apply_world, probe)
