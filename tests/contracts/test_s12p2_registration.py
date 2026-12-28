@@ -468,8 +468,9 @@ def test_the_changelog_names_the_choices_and_the_golden_difference() -> None:
         assert f"`{reason}`" in choices, reason
         assert reason in known_reasons, reason
     golden = _the_bullet_holding(differences, "lock file")
-    assert golden.count(str(GOLDEN_BYTES)) == 3
-    assert golden.count(SPEC_GOLDEN_BYTES) == 1
+    # The example now has the size the document states: one figure, three times, and no other.
+    assert str(GOLDEN_BYTES) == SPEC_GOLDEN_BYTES
+    assert re.findall(r"\b\d{3}\b", golden) == [SPEC_GOLDEN_BYTES] * 3
 
 
 def test_the_changelog_no_longer_says_that_no_command_records_an_approval() -> None:

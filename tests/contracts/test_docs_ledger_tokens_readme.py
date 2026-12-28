@@ -8,6 +8,7 @@ from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
 from tests.contracts.test_docs_ledger_checks import (
+    absent,
     cmd,
     code,
     escape,
@@ -255,8 +256,12 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "The hash covers the regular",
         (
+            absent("", "adr-skill-sha256-v1"),
+            printed("reason: lock_corrupt"),
             code(
-                "adr-skill-sha256-v1",
+                "yakiire-tree-sha256-v2",
+                "skills.lock",
+                "forbidden_indicators",
                 "symlinks_skipped",
                 "special_skipped",
                 "x",

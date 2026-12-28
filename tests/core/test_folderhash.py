@@ -13,6 +13,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from tests.core.tree_hash_reference import TAG, stream_of
 from yakiire.core import folderhash
 from yakiire.core.folderhash import (
     MAX_FILE_BYTES,
@@ -34,8 +35,8 @@ BASIC: Files = {
     "scripts/run.sh": (b"#!/bin/sh\necho hi\n", 0o755),
     "references/notes.md": (b"notes\n", 0o644),
 }
-H1 = "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d"
-H2_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+H1 = "9ecd729b4c0564bd75e95ecf909830e65815db95ef32bee652c4f94a054029ab"
+H2_EMPTY = "7361eb2d971bb918bb883829f6c1dc5ae10d1164237e0a3ff6690fa07f4b25f6"
 
 
 def make_tree(root: Path, files: Files) -> Path:
@@ -72,19 +73,20 @@ def test_h1_adr_basic_vector(tmp_path: Path) -> None:
 def test_h2_empty_directory(tmp_path: Path) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert folder_hash(empty) == H2_EMPTY == hashlib.sha256(b"").hexdigest()
+    assert folder_hash(empty) == H2_EMPTY == hashlib.sha256(TAG).hexdigest()
 
 
 def test_h3_skill_md_only_equals_the_formula(tmp_path: Path) -> None:
     tree = make_tree(tmp_path / "skill", {"SKILL.md": (SKILL_BODY, 0o644)})
-    assert folder_hash(tree) == hashlib.sha256(b"SKILL.md\n0\n" + SKILL_BODY).hexdigest()
+    expected = hashlib.sha256(stream_of([(b"SKILL.md", False, SKILL_BODY)])).hexdigest()
+    assert folder_hash(tree) == expected
 
 
 def test_h4_run_sh_without_the_execute_bit(tmp_path: Path) -> None:
     changed = {**BASIC, "scripts/run.sh": (b"#!/bin/sh\necho hi\n", 0o644)}
     assert (
         folder_hash(make_tree(tmp_path / "t", changed))
-        == "fe5b16f5361922cc019dac82ade2e6890c8ef2db7c824f332021b52c05236ae7"
+        == "2fb8f436cfb0db1652ec2b646094ae0d4f8069cc05c0bda42830cad8a23fb952"
     )
 
 
@@ -92,7 +94,7 @@ def test_h5_crlf_is_not_normalised(tmp_path: Path) -> None:
     crlf = {**BASIC, "SKILL.md": (b"---\r\nname: basic\r\n---\r\nbody\r\n", 0o644)}
     assert (
         folder_hash(make_tree(tmp_path / "t", crlf))
-        == "450d289ac9eacfc7b94a1dcee060caf4c52f08090c4ad4ad2070efc68ad4ca4e"
+        == "d4c1668dd84d90e25da5cfdb3b08aaea17f09c1816b14f783288e0a5593fa50f"
     )
 
 
@@ -100,7 +102,7 @@ def test_h6_dotfiles_count(tmp_path: Path) -> None:
     with_ds_store = {**BASIC, ".DS_Store": (b"\x00\x00\x00\x01Bud1", 0o644)}
     assert (
         folder_hash(make_tree(tmp_path / "t", with_ds_store))
-        == "c6a0f628ab5cc016c8541003caf20f7420303a10235155c6b691eb4033586175"
+        == "f29cafe58a47e9f2b022fa8ca8a2ddef79fd5df25af96b4b0cc74da3571766e4"
     )
 
 
@@ -108,7 +110,7 @@ def test_h7_ordering_is_by_bytes(tmp_path: Path) -> None:
     names = ["B", "a-b", "a.b", "a/b", "ä"]
     tree = make_tree(tmp_path / "t", {n: (f"{n}\n".encode(), 0o644) for n in names})
     assert [f.rel for f in tree_manifest(tree).files] == names
-    assert folder_hash(tree) == "99d1685254475b3ce8f95b9a400a3b3bbfb9fa37dc5c5544e1d8b9f73c23f31b"
+    assert folder_hash(tree) == "f1feba772d6fc5cd781bdced79c5935e01454bc0dd22bb447843b4f8ac0afcd0"
 
 
 # --- identity properties ----------------------------------------------------------------------

@@ -247,7 +247,7 @@ def test_scan_hash_still_works_beside_the_new_commands(tmp_path: Path) -> None:
     result = runner.invoke(app, ["scan", "hash", str(folder)])
     assert result.exit_code == 0, result.output
     assert result.stdout.startswith(
-        "d8f095da02396d2259d735dc23590fa2f90388e531869a9d85a67f250cc973f4"
+        "3592205889552b1bbc28cfe6d3fbe049475fed69e5a5fa2df3916f7164f9bad7"
     )
 
 

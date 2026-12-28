@@ -263,7 +263,7 @@ def _names_final(annotation: ast.expr) -> bool:
 # --- the lock-plus-ledger transaction (unit U3) -------------------------------------------------
 
 LOCK_CHANGED_NAME: Final = "security.lock.changed"
-BASIC_HEX: Final = "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d"
+BASIC_HEX: Final = "9ecd729b4c0564bd75e95ecf909830e65815db95ef32bee652c4f94a054029ab"
 # The payload of `security.lock.changed` for `lock add` of the golden entry: the key order is the
 # one of `events.PAYLOAD_KEYS`, the hash is bare hex (it survives `events.clean_text` unchanged).
 GOLDEN_LOCK_CHANGED: Final[Mapping[str, object]] = {

@@ -1,11 +1,18 @@
-"""Content identity of a skill folder: the uber/ADR folder hash (D-S12-1).
+"""Content identity of a skill folder: the folder hash (D-S12-1).
 
-The algorithm id is adr-skill-sha256-v1.
+The algorithm id is yakiire-tree-sha256-v2.
 
-One running sha256 over the regular files of a tree, sorted by their relative path as bytes.
-For each file it feeds ``<rel>\\n<x>\\n`` where ``x`` is ``1`` if any execute bit is set and ``0``
-otherwise, then the raw file bytes (no line-ending normalisation). Trees that are equal hash
-equal wherever they sit; symlinks, empty directories and special files add nothing.
+One SHA-256 over a tag (the id and a NUL byte, which no file name can hold) and then, for each
+regular file of the tree, sorted by its relative path as bytes:
+
+- the length of the path bytes, 8 bytes big-endian, and the path bytes (UTF-8);
+- one byte, 1 if any execute bit is set and 0 otherwise;
+- the size of the file, 8 bytes big-endian, and the SHA-256 of its content, 32 bytes (the raw
+  bytes: no line-ending normalisation).
+
+Every variable part carries its length, so bytes cannot move between two files or into a name
+without changing the hash. Trees that are equal hash equal wherever they sit; symlinks, empty
+directories, special files and mode bits other than execute add nothing.
 
 Standard library only: this module is imported by the hook path's neighbours and must stay light.
 The zip helpers of S12 (zip_content_sha256, write_deterministic_zip) are not part of this file yet.
@@ -20,11 +27,13 @@ from pathlib import Path
 
 from yakiire.core.errors import YakiireError
 
-HASH_ALGORITHM_ID = "adr-skill-sha256-v1"
+HASH_ALGORITHM_ID = "yakiire-tree-sha256-v2"
 MAX_FILES = 10_000
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_TOTAL_BYTES = 100 * 1024 * 1024
 _CHUNK = 1 << 20
+_DOMAIN_TAG = HASH_ALGORITHM_ID.encode("ascii") + b"\0"
+_LENGTH_BYTES = 8
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
@@ -129,6 +138,19 @@ def _walk(root: Path | str) -> _Listing:
     return _Listing(tuple(members), tuple(sorted(symlinks)), tuple(sorted(special)), total)
 
 
+def _record(rel: bytes, executable: bool, size: int, content_digest: bytes) -> bytes:
+    """What the folder hash reads for one file; each variable part is preceded by its length."""
+    return b"".join(
+        (
+            len(rel).to_bytes(_LENGTH_BYTES, "big"),
+            rel,
+            b"\x01" if executable else b"\x00",
+            size.to_bytes(_LENGTH_BYTES, "big"),
+            content_digest,
+        )
+    )
+
+
 def _hash_tree(root: Path | str, budget_bytes: int | None) -> TreeManifest:
     listing = _walk(root)
     if budget_bytes is not None and listing.total_bytes > budget_bytes:
@@ -136,7 +158,7 @@ def _hash_tree(root: Path | str, budget_bytes: int | None) -> TreeManifest:
             HashRefusalReason.HASH_BUDGET_EXHAUSTED,
             f"tree is {listing.total_bytes} bytes, budget is {budget_bytes}",
         )
-    folder = hashlib.sha256()
+    folder = hashlib.sha256(_DOMAIN_TAG)
     digests: list[FileDigest] = []
     for member in sorted(listing.members, key=lambda m: os.fsencode(m.rel)):
         try:
@@ -164,13 +186,11 @@ def _hash_tree(root: Path | str, budget_bytes: int | None) -> TreeManifest:
                 )
             executable = bool(info.st_mode & 0o111)
             file_hash = hashlib.sha256()
-            folder.update(rel_bytes + b"\n" + (b"1" if executable else b"0") + b"\n")
             read = 0
             while chunk := os.read(fd, _CHUNK):
                 read += len(chunk)
                 if read > info.st_size:
                     break
-                folder.update(chunk)
                 file_hash.update(chunk)
             if read != info.st_size:
                 raise HashRefused(
@@ -178,6 +198,7 @@ def _hash_tree(root: Path | str, budget_bytes: int | None) -> TreeManifest:
                 )
         finally:
             os.close(fd)
+        folder.update(_record(rel_bytes, executable, info.st_size, file_hash.digest()))
         digests.append(FileDigest(member.rel, info.st_size, executable, file_hash.hexdigest()))
     return TreeManifest(
         files=tuple(digests),

@@ -23,7 +23,7 @@ from tests.core.lint.cli_helpers import (
     lint,
     skill_with_unknown_keys,
 )
-from tests.support.goldens import CHECKING_API_HEALTH_HASH
+from tests.core.tree_hash_goldens_v2 import CHECKING_API_HEALTH_HASH
 from tests.support.paths import REPO_ROOT
 from yakiire.core.lint.store import latest_result_for_hash
 

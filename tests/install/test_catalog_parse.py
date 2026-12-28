@@ -32,7 +32,7 @@ world = fixtures.world
 write_audit = fixtures.write_audit
 pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
-BASIC_GOLDEN: Final = "43b6a6ccd05d30187a02a4882ae3854577abd83cb2e759f02267a113a467c12d"
+BASIC_GOLDEN: Final = "9ecd729b4c0564bd75e95ecf909830e65815db95ef32bee652c4f94a054029ab"
 ACME_PLUGINS: Final = (
     ("core-pr", "always-on", ("pr-review",)),
     ("core-chat", "always-on", ("chat",)),

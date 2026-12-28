@@ -7,8 +7,8 @@ hashes, inodes, rows, event counts, folder listings) as plain data. The neutral 
 twice. The only doubles are the seams the code under test offers: the apply hooks, the device probe
 of the jail, a recorder that raises, and the exclude recorder.
 
-The hashes the tests compare with are restated here from the definition of the folder hash (sorted
-relative names, an executable flag, the bytes) and never read back from the code under test.
+The hashes the tests compare with come from the second implementation of the folder hash in
+`tests.core.tree_hash_reference` and are never read back from the code under test.
 """
 
 import errno
@@ -24,6 +24,7 @@ from typing import Any, Final
 
 import pytest
 
+from tests.core.tree_hash_reference import stream_of
 from tests.install.skillstore.persist_helpers import Db, make_db
 from tests.install.support import apply_world as aw
 from tests.install.support.runner import FakeRunner
@@ -61,12 +62,9 @@ OLD_LEFTOVER_AGE_S: Final = 7200.0
 
 
 def restated_hash(files: Mapping[str, bytes], executable: frozenset[str] = frozenset()) -> str:
-    """sha256 over, for each file in byte order of its name: name, LF, flag 0 or 1, LF, content."""
-    digest = hashlib.sha256()
-    for rel in sorted(files, key=os.fsencode):
-        flag = b"1" if rel in executable else b"0"
-        digest.update(rel.encode("utf-8") + b"\n" + flag + b"\n" + files[rel])
-    return digest.hexdigest()
+    """The folder hash of `files` (relative name to bytes), from the reference implementation."""
+    records = [(rel.encode("utf-8"), rel in executable, data) for rel, data in files.items()]
+    return hashlib.sha256(stream_of(records)).hexdigest()
 
 
 def read_files(root: Path) -> tuple[dict[str, bytes], frozenset[str]]:

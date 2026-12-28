@@ -3,7 +3,7 @@
 The folder hash includes each file's execute bit and its raw bytes, so a fixture that git
 normalised (line endings), a tool re-saved (final newline) or a checkout made executable would
 silently change every golden built on it. These tests pin, per file, the size and the sha256, and
-restate the folder-hash formula independently of `yakiire.core.folderhash`.
+check the folder hash with a second implementation, `tests/core/tree_hash_reference.py`.
 
 Only the fixture folders named here are checked: other lanes add their own folders beside them.
 """
@@ -16,12 +16,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.core.tree_hash_goldens_v2 import CHECKING_API_HEALTH_HASH, PLUG_SKILL_HASH
+from tests.core.tree_hash_reference import folder_hash as reference_hash
 from tests.support.goldens import (
     CHECKING_API_HEALTH_FILES,
-    CHECKING_API_HEALTH_HASH,
     MINIMAL_PLUGIN_FILES,
     PLUG_SKILL_FILES,
-    PLUG_SKILL_HASH,
     FixtureFile,
 )
 from tests.support.paths import FIXTURES
@@ -49,22 +49,6 @@ def _files_below(root: Path) -> list[str]:
 
 def _expected(prefix: str) -> list[FixtureFile]:
     return sorted(entry for entry in ALL_FILES if entry[0].startswith(prefix))
-
-
-def adr_hash(root: Path) -> str:
-    """The adr-skill-sha256-v1 formula, restated: sorted relative paths, execute bit, raw bytes."""
-    digest = hashlib.sha256()
-    members = sorted(
-        Path(directory, name).relative_to(root).as_posix()
-        for directory, _, names in os.walk(root)
-        for name in names
-    )
-    for rel in members:
-        path = root / rel
-        executable = bool(path.stat().st_mode & 0o111)
-        digest.update(rel.encode() + b"\n" + (b"1" if executable else b"0") + b"\n")
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 @pytest.mark.parametrize("fixture_dir", FIXTURE_DIRS, ids=lambda path: path.name)
@@ -102,9 +86,9 @@ def test_no_fixture_folder_holds_a_symlink_or_an_empty_directory() -> None:
 
 
 def test_the_hashes_follow_from_the_pinned_files_by_the_independent_formula() -> None:
-    assert adr_hash(PLUG_SKILL_DIR) == PLUG_SKILL_HASH
-    assert adr_hash(CHECKING_DIR) == CHECKING_API_HEALTH_HASH
-    assert adr_hash(MINIMAL_PLUGIN_DIR / "skills" / "plug-skill") == PLUG_SKILL_HASH
+    assert reference_hash(PLUG_SKILL_DIR) == PLUG_SKILL_HASH
+    assert reference_hash(CHECKING_DIR) == CHECKING_API_HEALTH_HASH
+    assert reference_hash(MINIMAL_PLUGIN_DIR / "skills" / "plug-skill") == PLUG_SKILL_HASH
 
 
 def test_the_plugin_copy_of_plug_skill_is_the_skill_fixture_byte_for_byte() -> None:

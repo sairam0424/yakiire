@@ -691,6 +691,160 @@ T15: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T16 (28 December 2026): the folder hash moved from adr-skill-sha256-v1 to the
+# length-framed yakiire-tree-sha256-v2. The rows are the existing files that pin the old
+# values or the old protection. The base is main as merged with PR #56.
+# It has test rows only: core/folderhash.py and NOTICE are temporary entries of
+# guards_b.A2_ALLOWED_VS_MAIN, which a follow-up pull request removes.
+T16: Final = Tranche(
+    name="T16",
+    base="ae63273fe721ce7f71063ce933fd147d572934ef",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/test_ic_04_one_folder_hash.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the fixture and "
+                "F01/F02 folder hashes are the v2 values"
+            ),
+            "tests/contracts/test_ic_19_fixture_integrity.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the restated v1 "
+                "formula becomes the test reference, so the folder-hash check still says "
+                "something"
+            ),
+            "tests/contracts/test_judge_j3_protected.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, core/folderhash.py "
+                "is off the protected list for this change only (a follow-up puts it "
+                "back), so the pin of the list and its changed-file case follow"
+            ),
+            "tests/contracts/test_s12p2_registration.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the changelog bullet on "
+                "the example lock file states 842 bytes, so its two size assertions follow"
+            ),
+            "tests/contracts/test_w2_pins.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the "
+                "recomputation of the pins moves to the test reference; a v1 restatement "
+                "stays for the stated 8-digit prefixes and the known-wrong literals"
+            ),
+            "tests/contracts/w2_pins.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the healme, basic and "
+                "ledger-event pins are the v2 values"
+            ),
+            "tests/core/lint/test_cli_check_record.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, a fixture hash is "
+                "imported from the v2 goldens module"
+            ),
+            "tests/core/lint/test_report_golden.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, two fixture hashes "
+                "are imported from the v2 goldens module"
+            ),
+            "tests/core/test_folderhash.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the pins of the v1 "
+                "folder hash move to yakiire-tree-sha256-v2 values"
+            ),
+            "tests/core/test_folderhash_goldens.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the pins of the v1 "
+                "folder hash move to yakiire-tree-sha256-v2 values"
+            ),
+            "tests/install/support/apply_scenarios.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, restated_hash frames "
+                "as the test reference does"
+            ),
+            "tests/install/support/pure_arms.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the four experiment "
+                "arm hashes are the v2 values"
+            ),
+            "tests/install/test_catalog_parse.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the basic golden is "
+                "the v2 value"
+            ),
+            "tests/install/test_hash_roles.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the pins of the v1 "
+                "folder hash move to yakiire-tree-sha256-v2 values"
+            ),
+            "tests/market/fixtures/market-min/signals/data-analyst-fail-error.json": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the content_hash of a "
+                "signals record is the v2 hash of its plugin folder"
+            ),
+            "tests/market/fixtures/market-min/signals/data-analyst-low-n.json": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the content_hash of a "
+                "signals record is the v2 hash of its plugin folder"
+            ),
+            "tests/market/fixtures/market-min/signals/data-analyst-pass.json": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the content_hash of a "
+                "signals record is the v2 hash of its plugin folder"
+            ),
+            "tests/market/oracles.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the folder-hash "
+                "goldens and the three signals file pins move with them"
+            ),
+            "tests/market/support/adrhash.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the second v1 hasher "
+                "becomes a re-export of the test reference"
+            ),
+            "tests/market/test_fixture_market_clean.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the four market-clean "
+                "tree hashes are the v2 values"
+            ),
+            "tests/market/test_fixture_market_min.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, four inline v1 "
+                "restatements frame as v2"
+            ),
+            "tests/market/test_oracles_stdlib.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, four inline v1 "
+                "restatements frame as v2"
+            ),
+            "tests/security/fixtures.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the F01, F02, F19 and "
+                "F20 folder hashes are the v2 values"
+            ),
+            "tests/security/test_cli_golden.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the folder hashes in "
+                "the golden text are the v2 values"
+            ),
+            "tests/security/test_fixtures_oracles.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the F02 report digest "
+                "covers the v2 folder hash"
+            ),
+            "tests/security/test_scanner.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the empty-folder hash "
+                "is the v2 one"
+            ),
+            "tests/supplychain/ledger_support.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the two ledger "
+                "goldens include the v2 folder hash"
+            ),
+            "tests/supplychain/lock_cli_support.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the basic folder hash "
+                "is the v2 value"
+            ),
+            "tests/supplychain/lock_support.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the golden lock names "
+                "the v2 id, with its bytes and digest"
+            ),
+            "tests/supplychain/test_lock_cli_add.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the expected lock "
+                "text names the v2 id"
+            ),
+            "tests/supplychain/test_lock_dump_golden.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the expected "
+                "empty-lock body names the v2 id"
+            ),
+            "tests/supplychain/test_lock_parse.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the duplicate-key "
+                "text names the v2 id, else the test cannot fail"
+            ),
+            "tests/telemetry/test_cli.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the basic folder hash "
+                "is the v2 value"
+            ),
+            "tests/test_fixture_integrity.py": (
+                "OD24: owner-approved 28 December 2026, tranche T16, the second v1 hasher "
+                "becomes the test reference, so the check still says something"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -707,6 +861,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T13,
     T14,
     T15,
+    T16,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))

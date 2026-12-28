@@ -98,7 +98,13 @@ def test_core_hash_agrees_with_the_independent_hasher_and_the_spec_golden(
 def test_the_review_pr_hash_is_the_single_file_identity_for_core() -> None:
     skill = PR_TOOLS / "skills/review-pr"
     body = (skill / "SKILL.md").read_bytes()
-    identity = hashlib.sha256(b"SKILL.md\n0\n" + body).hexdigest()
+    identity = hashlib.sha256(
+        b"yakiire-tree-sha256-v2\0"
+        + (8).to_bytes(8, "big")
+        + b"SKILL.md\x00"
+        + len(body).to_bytes(8, "big")
+        + hashlib.sha256(body).digest()
+    ).hexdigest()
     assert HASHER.hash(skill) == identity
     assert identity == oracles.SKILL_HASHES["review-pr"]
 
@@ -112,9 +118,14 @@ def test_core_feeds_x_one_for_any_execute_bit_in_a_single_file_tree(
     (tree / "SKILL.md").write_bytes(b"body\n")
     (tree / "SKILL.md").chmod(mode)
     fed = "0" if not HAS_EXECUTE_BIT else flag
-    assert (
-        HASHER.hash(tree) == hashlib.sha256(b"SKILL.md\n" + fed.encode() + b"\nbody\n").hexdigest()
+    record = (
+        (8).to_bytes(8, "big")
+        + b"SKILL.md"
+        + bytes([int(fed)])
+        + (5).to_bytes(8, "big")
+        + hashlib.sha256(b"body\n").digest()
     )
+    assert HASHER.hash(tree) == hashlib.sha256(b"yakiire-tree-sha256-v2\0" + record).hexdigest()
 
 
 def test_core_hash_of_run_sh_without_the_execute_bit_is_the_spec_golden(tmp_path: Path) -> None:
@@ -156,7 +167,7 @@ def test_the_empty_directory_digest_is_the_spec_golden_for_core(tmp_path: Path) 
     empty = tmp_path / "empty"
     empty.mkdir()
     assert HASHER.hash(empty) == oracles.ADR_GOLDENS["empty"]
-    assert HASHER.hash(empty) == hashlib.sha256(b"").hexdigest()
+    assert HASHER.hash(empty) == hashlib.sha256(b"yakiire-tree-sha256-v2\0").hexdigest()
 
 
 def test_core_sorts_by_the_utf8_bytes_of_the_joined_path(tmp_path: Path) -> None:
@@ -167,9 +178,11 @@ def test_core_sorts_by_the_utf8_bytes_of_the_joined_path(tmp_path: Path) -> None
     for rel, body in bodies:
         (tree / rel).parent.mkdir(parents=True, exist_ok=True)
         (tree / rel).write_bytes(body)
-    expected = hashlib.sha256()
+    expected = hashlib.sha256(b"yakiire-tree-sha256-v2\0")
     for rel, body in sorted(bodies, key=lambda item: item[0].encode("utf-8")):
-        expected.update(rel.encode("utf-8") + b"\n0\n" + body)
+        name = rel.encode("utf-8")
+        expected.update(len(name).to_bytes(8, "big") + name + b"\x00")
+        expected.update(len(body).to_bytes(8, "big") + hashlib.sha256(body).digest())
     assert [rel for rel, _ in sorted(bodies, key=lambda item: item[0].encode())] == [
         "Z",
         "a-b",

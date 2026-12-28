@@ -217,7 +217,7 @@ def test_a_duplicate_entry_key_is_refused_even_when_the_values_agree() -> None:
     body = json.dumps(golden_object()["entries"][BASIC_KEY])
     text = (
         f'{{"entries": {{"skill:basic@local": {body}, "skill:basic@local": {body}}}, '
-        '"hashAlgorithm": "adr-skill-sha256-v1", "lockVersion": 1}'
+        '"hashAlgorithm": "yakiire-tree-sha256-v2", "lockVersion": 1}'
     )
     with pytest.raises(LockCorrupt):
         _parse(text)

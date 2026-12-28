@@ -5,8 +5,9 @@ This product includes ideas and patterns from the following projects.
 
 1. uber/ADR (Apache License 2.0, https://github.com/uber/ADR)
 
-   The skill folder-hash algorithm (algorithm id adr-skill-sha256-v1) in
-   src/yakiire/core/folderhash.py is reimplemented from ADR's documented behaviour. No ADR
+   The skill folder-hash algorithm that Yakiire first used (algorithm id adr-skill-sha256-v1)
+   was reimplemented from ADR's documented behaviour. Its successor, yakiire-tree-sha256-v2, in
+   src/yakiire/core/folderhash.py keeps the walk, order and caps of that algorithm. No ADR
    source code is copied; the credit is given as a courtesy.
 
 2. gitleaks, snags and hov-stack (MIT License)

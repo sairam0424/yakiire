@@ -8,6 +8,7 @@ from typing import Final
 
 import tests.contracts.test_docs_ledger_truth as t
 from tests.contracts.test_docs_ledger_checks import (
+    absent,
     chars,
     cmd,
     code,
@@ -620,7 +621,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
         "- **`scan hash` is a content",
         (
             cmd("", "scan hash"),
-            code("adr-skill-sha256-v1"),
+            code("yakiire-tree-sha256-v2", "skills.lock"),
+            absent("", "adr-skill-sha256-v1"),
             opt("scan hash", "--json", "--verify", "--allow-links"),
         ),
     ),
