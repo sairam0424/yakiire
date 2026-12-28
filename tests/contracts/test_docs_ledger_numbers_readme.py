@@ -28,6 +28,7 @@ from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
+from yakiire.install.exitmap import EXIT_FAILURE
 
 README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
@@ -42,6 +43,8 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("macOS (Python [3.13]); Windows has", t.MAC_PYS[0]),
     # line 19
     tie("gives you [three] commands: `yakiire`,", t.N_SCRIPTS),
+    prose("or bring [one] up to", "a pronoun in the help of `agent`, not a count"),
+    tie("exit status [1], and changes", EXIT_FAILURE),
     # line 35
     prose("looks in [three] places: your", R_COUNT),
     # line 52
@@ -298,7 +301,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("status is [0] when no", t.EXIT_OK),
     tie("check fails, [1] when a", t.EXIT_NEGATIVE),
     tie("fails and [2] for a", t.EXIT_USAGE),
-    tie("and the [16] bytes at", len(SQLITE_HEADER)),
+    tie("`config.yaml`, the [16] bytes at", len(SQLITE_HEADER)),
     prose("text: YAML [1.2], at most", R_NAME),
     tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
     prose("256 KiB, UTF-[8] without a", R_NAME),

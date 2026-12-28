@@ -39,6 +39,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 "lint check --claude-validate",
                 "scan skill",
                 "scan plugin",
+                "sync",
             ),
             opt("lint check", "--output", "--record"),
             opt("scan skill", "--output", "--record", "--skillspector"),
