@@ -6,7 +6,10 @@ What each agent gets is fixed by what is known about its config:
   the injected runner (the argv holds the NAME of the variable, never its value). `codex mcp add`
   edits the user config, so the project scope is refused (PROPOSAL). It replaces an entry of the
   same name, so `config.toml` is read first: the same entry is a `noop`; another one, or a file
-  that cannot be read, is `refused` unless `force` is given.
+  that cannot be read, is `refused` unless `force` is given. The command is told the directory
+  that was read: with a `CODEX_HOME` that is not `~/.codex`, or with `command_env`, it runs with
+  exactly `command_env` plus that `CODEX_HOME`. An explicit environment replaces the runner's
+  own, so such a caller passes what the command needs (`PATH`, `HOME`) in `command_env`.
 - Cursor: a merge into `<scope_root>/.cursor/mcp.json`, atomic or not at all. A file the strict
   parse cannot vouch for is reported as `refused` with the snippet to paste by hand.
 - Claude Code, OpenCode and Gemini: the text is printed and nothing is written. Header
@@ -80,6 +83,23 @@ class RegisterOutcome:
     notes: tuple[str, ...]
 
 
+class _InEnv:
+    """`runner`, with every command run in `env`."""
+
+    def __init__(self, runner: CommandRunner, env: Mapping[str, str]) -> None:
+        self._runner = runner
+        self._env = dict(env)
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> CommandOutput:
+        return self._runner.run(argv, cwd=cwd, env=self._env)
+
+
 class _NoProcess:
     """The runner of a pure snippet: any attempt to start a process is an internal error."""
 
@@ -128,13 +148,17 @@ def register_agent(
     *,
     dry_run: bool = False,
     force: bool = False,
+    command_env: Mapping[str, str] | None = None,
 ) -> RegisterOutcome:
     """Register `server` for `agent`. The scope is checked first, for every agent, before any
-    runner call or write; an unknown agent is `E_GATEWAY_BAD_ARGS`."""
+    runner call or write; an unknown agent is `E_GATEWAY_BAD_ARGS`. `command_env` is the
+    environment of the Codex command (see the module)."""
     check_scope(scope, roots)
     _require_agent(agent)
     if agent == "codex":
-        return _register_codex(runner, server, scope, roots, dry_run=dry_run, force=force)
+        return _register_codex(
+            runner, server, scope, roots, dry_run=dry_run, force=force, command_env=command_env
+        )
     if agent == "cursor":
         return _register_cursor(runner, server, scope, roots, dry_run=dry_run, force=force)
     if agent == "gemini":
@@ -157,6 +181,7 @@ def _register_codex(
     *,
     dry_run: bool,
     force: bool,
+    command_env: Mapping[str, str] | None,
 ) -> RegisterOutcome:
     if scope.scope == "project":
         raise install_error(
@@ -166,7 +191,8 @@ def _register_codex(
         )
     argv = mcp_add_argv(server)
     text = shlex.join(argv)
-    config_dir = roots.agent_dir(CODEX_CONFIG_VARIABLE) or roots.home / CONFIG_DIR_NAME
+    default_dir = roots.home / CONFIG_DIR_NAME
+    config_dir = roots.agent_dir(CODEX_CONFIG_VARIABLE) or default_dir
     config = config_dir / CODEX_CONFIG_FILE
     state = _codex_entry_state(config, server)
     if state == "same":
@@ -176,6 +202,8 @@ def _register_codex(
         return RegisterOutcome("codex", "refused", text, None, config, notes)
     if dry_run:
         return RegisterOutcome("codex", "printed", text, argv, None, ())
+    if command_env is not None or config_dir != default_dir:
+        runner = _InEnv(runner, {**(command_env or {}), CODEX_CONFIG_VARIABLE: str(config_dir)})
     adapter = CodexAdapter(runner, config_dir=config_dir)
     edit = adapter.register_mcp(server, scope, roots)
     return RegisterOutcome("codex", "ran", text, argv, edit.path, ())

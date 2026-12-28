@@ -2,6 +2,7 @@
 of the name is not replaced without `force`."""
 
 import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -11,6 +12,8 @@ from tests.install.mcp import test_register as base
 from tests.install.support import fixtures
 from tests.install.support.env import TempWorld
 from yakiire.install.mcp.register import RegisterOutcome, register_agent
+from yakiire.install.roots import Roots
+from yakiire.install.runner import CommandOutput
 
 # conftest.py is a judge file the guards refuse, so the temp world is bound here, not collected.
 world = fixtures.world
@@ -132,3 +135,53 @@ def test_the_entries_of_other_servers_do_not_matter(world: TempWorld) -> None:
     outcome, ran = _register(world)
     assert outcome.action == "ran"
     assert ran == [base.CODEX_ARGV]
+
+
+class _EnvRunner:
+    """The clean-exit runner; it notes the environment each command was given."""
+
+    def __init__(self) -> None:
+        self.inner = base.ok_runner()
+        self.envs: list[Mapping[str, str] | None] = []
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> CommandOutput:
+        self.envs.append(env)
+        return self.inner.run(argv, cwd=cwd, env=env)
+
+
+def _register_in(
+    world: TempWorld, codex_home: Path, command_env: Mapping[str, str] | None
+) -> tuple[RegisterOutcome, list[Mapping[str, str] | None]]:
+    repo = base.roots_of(world).project
+    roots = Roots(world.home, repo, agent_dirs=(("CODEX_HOME", codex_home),))
+    runner = _EnvRunner()
+    outcome = register_agent(
+        "codex",
+        runner,
+        base.SERVER,
+        base.scope_of(world, "user"),
+        roots,
+        command_env=command_env,
+    )
+    return outcome, runner.envs
+
+
+@pytest.mark.parametrize("command_env", [None, {"PATH": "/stub/bin", "CODEX_HOME": "/elsewhere"}])
+def test_codex_is_run_with_the_codex_home_that_was_checked(
+    world: TempWorld, command_env: Mapping[str, str] | None
+) -> None:
+    checked = world.home / "alt-codex"
+    outcome, envs = _register_in(world, checked, command_env)
+    assert (outcome.action, outcome.path) == ("ran", checked / "config.toml")
+    assert envs == [{**(command_env or {}), "CODEX_HOME": str(checked)}]
+
+
+def test_the_default_codex_home_leaves_the_runner_environment_alone(world: TempWorld) -> None:
+    outcome, envs = _register_in(world, world.home / ".codex", None)
+    assert (outcome.action, envs) == ("ran", [None])
