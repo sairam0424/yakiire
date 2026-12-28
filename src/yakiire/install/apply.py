@@ -11,8 +11,9 @@ event, so a refusal leaves the disk exactly as it was:
 2. that token proves the hash the planner put on the op, else `plan_gate_mismatch`;
 3. an item whose token says the scan was skipped (`--no-scan`) needs a ledger sink in the context,
    else `skip_not_recorded`; a native install, update or repair needs `ctx.registry_for` (it
-   verifies the registered copy: ValueError without it) and is refused with
-   `native_installs_refused` when `options.native_policy` is `refuse`, before any CLI call;
+   verifies the registered copy: ValueError without it). When `options.native_policy` is
+   `refuse`, such an op becomes a skip with `W_COMPONENT_NOT_INSTALLED` and the other ops run; a
+   plan of nothing else is refused with `native_installs_refused`;
 4. `targets.refuse_poisoned(plan.ops, roots)` checks every remove op (E_PATH_ESCAPE) and returns the
    folders that may be deleted; a remove op is run only when its folder is a MEMBER of that set, the
    result is never zipped with the plan by position (a native remove has no folder, so a positional
@@ -176,6 +177,7 @@ NOTE_ROLLBACK_FAILED: Final = "native_rollback_failed"
 NOTE_KEPT_UNVERIFIED: Final = "native_kept_unverified"
 CODE_LOCAL_MODIFICATION: Final = "E_LOCAL_MODIFICATION"
 CODE_NO_CODE: Final = "E_AGENT_CMD_FAILED"  # a failed result that names no code of its own
+NATIVE_SKIP_WARNING: Final = "W_COMPONENT_NOT_INSTALLED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,10 +267,10 @@ def _preflight(plan: InstallPlan, db: sqlite3.Connection, ctx: ApplyContext) -> 
         _require_evidence(op, ctx)
     if ctx.skipped_gate is None:
         _require_no_skipped_gate(changes, ctx)
-    _require_native_ready(tuple(op for op in changes if op.mode == "native"), ctx)
-    folders = frozenset(refuse_poisoned(plan.ops, ctx.roots))
-    ops, warnings = _guard_registry(plan, ctx)
-    return _Checked(ops, (*plan.warnings, *warnings), folders)
+    allowed, refusals = _require_native_ready(plan.ops, ctx)
+    folders = frozenset(refuse_poisoned(allowed, ctx.roots))
+    ops, warnings = _guard_registry(allowed, ctx)
+    return _Checked(ops, (*plan.warnings, *refusals, *warnings), folders)
 
 
 def _item_of(op: PlannedOp) -> str:
@@ -307,19 +309,40 @@ def _require_no_skipped_gate(changes: tuple[PlannedOp, ...], ctx: ApplyContext) 
             )
 
 
-def _require_native_ready(natives: tuple[PlannedOp, ...], ctx: ApplyContext) -> None:
-    """A native change op needs the policy to allow it and a registry reader to verify its copy."""
+def _require_native_ready(
+    ops: tuple[PlannedOp, ...], ctx: ApplyContext
+) -> tuple[tuple[PlannedOp, ...], tuple[PlanWarning, ...]]:
+    """The ops that may run, and a warning for each one held back. A native change op needs a
+    registry reader to verify its copy. Under the policy `refuse` it becomes a skip and the other
+    ops run; a plan of nothing else is refused whole, so it cannot end as a success."""
+    natives = tuple(op for op in ops if op.mode == "native" and op.op in GATED_OPS)
     if not natives:
-        return
-    if ctx.options.native_policy == "refuse":
+        return ops, ()
+    if ctx.options.native_policy != "refuse":
+        if ctx.registry_for is None:
+            raise ValueError("a native install, update or repair needs ctx.registry_for")
+        return ops, ()
+    if len(natives) == len(ops):
         op = natives[0]
         raise install_error(
             "E_SECURITY_GATE",
             f"{op.name}: native installs are refused by the run's policy: nothing was written",
             {"reason": REASON_REFUSED, "plugin": op.plugin or op.name, "item": _item_of(op)},
         )
-    if ctx.registry_for is None:
-        raise ValueError("a native install, update or repair needs ctx.registry_for to verify it")
+    kept = tuple(
+        replace(op, op="skip", notes=(*op.notes, REASON_REFUSED)) if op in natives else op
+        for op in ops
+    )
+    warnings = dict.fromkeys(
+        PlanWarning(
+            NATIVE_SKIP_WARNING,
+            op.agent,
+            scrub_text(f"{op.plugin or op.name}@{op.marketplace}"),
+            f"{REASON_REFUSED}: {op.op} not done",
+        )
+        for op in natives
+    )
+    return kept, tuple(warnings)
 
 
 def _would(op: PlannedOp) -> OpOutcome:
@@ -333,13 +356,13 @@ def _would(op: PlannedOp) -> OpOutcome:
 
 
 def _guard_registry(
-    plan: InstallPlan, ctx: ApplyContext
+    ops: tuple[PlannedOp, ...], ctx: ApplyContext
 ) -> tuple[tuple[PlannedOp, ...], tuple[PlanWarning, ...]]:
-    if not any(op.op == "remove" and op.mode == "native" for op in plan.ops):
-        return plan.ops, ()
+    if not any(op.op == "remove" and op.mode == "native" for op in ops):
+        return ops, ()
     if ctx.registry_for is None:
         raise ValueError("a plan with a native remove needs ctx.registry_for to read the registry")
-    return guard_destructive(plan.ops, ctx.registry_for(ctx.roots))
+    return guard_destructive(ops, ctx.registry_for(ctx.roots))
 
 
 def _require_adapters(ops: tuple[PlannedOp, ...], adapters: Mapping[AgentId, AgentAdapter]) -> None:
