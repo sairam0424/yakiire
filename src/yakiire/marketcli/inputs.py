@@ -72,5 +72,5 @@ def anchored(record: "PluginRecord", path: Path, *, now: datetime) -> "GateEvide
         raise MarketError("the plugin has no readable name, version or content; run market ci")
     source = FileSignalSource(read_signals(path))
     evidence = source.gate_evidence(record.name, record.version, now=now)
-    require_same_content(evidence, record.content_hash)
+    require_same_content(evidence, record.content_hash, released=False)
     return replace(evidence, current_tier=record.tier)

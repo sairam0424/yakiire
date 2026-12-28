@@ -1,10 +1,11 @@
 """A signals file is judged only against the content it names.
 
 `market gates`, `graduate`, `demote` (by hand and automatic) and `score` refuse a signals file whose
-`content_hash` is not the hash of the plugin, and so do `score_week` and the `gates --all` scan of
-the library: exit 2, nothing on stdout, nothing written, no id used. The message says how to get the
-right hash and does not repeat the one found in the file. A file that names the plugin's hash is
-judged as before.
+`content_hash` is not the hash of the content they judge, and so do `score_week` and the
+`gates --all` scan of the library: exit 2, nothing on stdout, nothing written, no id used. The
+message names that content (the plugin folder, or for `score` and the scan the newest stored
+release), says to copy only the 64 hex characters of `yakiire scan hash` and does not repeat the
+hash found in the file. A file that names the right hash is judged as before.
 
 Mutation check: the file's hash replaced by the plugin's in either path, a comparison made after a
 score row is written and a message that repeats the file's hash each turn a test red.
@@ -45,9 +46,14 @@ MATCHING: Final = oracles.PLUGIN_HASHES_PREFIXED["data-analyst"]
 OTHER: Final = "sha256:" + "0" * 64
 SKILL: Final = "plugins/domain/data/data-analyst/skills/run-query/SKILL.md"
 REFUSAL: Final = (
-    "error: signals unavailable from: the signals file (it is about other content of the "
-    "plugin; measure this content and write sha256: followed by what "
-    "yakiire scan hash <plugin folder> prints)\n"
+    "error: signals unavailable from: the signals file (it is about other content than {}; "
+    "measure that content and write sha256: followed by the 64 hex characters that yakiire "
+    "scan hash prints first for {}; copy only those, not the file and byte counts)\n"
+)
+FOLDER_REFUSAL: Final = REFUSAL.format("the plugin folder holds", "the plugin folder")
+RELEASE_REFUSAL: Final = REFUSAL.format(
+    "the newest stored release of the plugin holds",
+    "the plugin folder as that release holds it",
 )
 
 
@@ -78,8 +84,8 @@ def _gates(root: Path, signals: Path) -> Result:
     return runner.invoke(market_app, [*words, "--now", NOW_TEXT, "--root", str(root)])
 
 
-def _assert_refused(result: Result, found_in_file: str) -> None:
-    assert (result.exit_code, result.stdout, result.stderr) == (2, "", REFUSAL)
+def _assert_refused(result: Result, found_in_file: str, message: str = FOLDER_REFUSAL) -> None:
+    assert (result.exit_code, result.stdout, result.stderr) == (2, "", message)
     assert found_in_file.removeprefix("sha256:") not in result.output
 
 
@@ -97,7 +103,9 @@ def test_gates_refuses_an_edited_plugin_until_the_file_names_the_new_hash(
 
     printed = runner.invoke(app, ["scan", "hash", str(skill.parents[2])])
     assert printed.exit_code == 0, printed.output
-    named = _gates(root, _signals(tmp_path, "sha256:" + printed.stdout.split()[0]))
+    digest = printed.stdout.split()[0]
+    assert len(digest) == 64
+    named = _gates(root, _signals(tmp_path, "sha256:" + digest))
     assert named.exit_code == 0, named.output
 
 
@@ -136,7 +144,7 @@ def test_score_refuses_a_file_that_names_other_content_than_the_release(
 
     result = store._score(root, home, "--signals-file", str(PASS_SIGNALS))
 
-    _assert_refused(result, MATCHING)
+    _assert_refused(result, MATCHING, RELEASE_REFUSAL)
     assert store._rows(database) == []
 
 
@@ -171,5 +179,6 @@ def test_one_plugin_with_other_content_stops_the_whole_walk_before_any_write(whi
             gates_scan(conn, cfg, source, now=NOW)
 
     assert exit_code_of(caught.value) == 2
+    assert f"error: {caught.value}\n" == RELEASE_REFUSAL
     assert (m3db.table_rows(conn), ids.calls) == (before, used)
     conn.close()
