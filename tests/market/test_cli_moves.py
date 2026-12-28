@@ -1,7 +1,9 @@
 """`market graduate | demote | retire`, run on `market_app` over real checkouts.
 
 A checkout is a tree on disk with a throwaway repository as `.git`, two commits deep. The library
-and git are the real ones; only the clock of the command ports is replaced. What is pinned:
+and git are the real ones; only the clock of the command ports is replaced. In the default checkout
+`run.sh` is not executable, so a signals file that reaches the gates names the hash of that tree
+(`_measured`). What is pinned:
 
 - a command writes commit objects only: the parent is HEAD, and no ref and no file changes;
 - the commit id, the move branch name and the `git branch` line are printed for the user to run;
@@ -67,6 +69,7 @@ CORE_PLUGIN: Final = "plugins/core/data-analyst"
 SIGNALS: Final = oracles.FIXTURE_ROOT / "signals"
 PASS_SIGNALS: Final = SIGNALS / "data-analyst-pass.json"
 FAIL_SIGNALS: Final = SIGNALS / "data-analyst-fail-error.json"
+CHECKOUT_HASH: Final = oracles.HASH_PREFIX + oracles.DATA_ANALYST_RUN_SH_0644_HASH
 REFUSED: Final = "error: not available in this build: "
 UP_BRANCH: Final = "yakiire/graduate-data-analyst-domain-to-core"
 DOWN_BRANCH: Final = "yakiire/demote-data-analyst-core-to-domain"
@@ -162,8 +165,9 @@ def _run(checkout: Checkout, *words: str) -> Result:
     return runner.invoke(market_app, [*words, "--root", str(checkout.root)])
 
 
-def _graduate(checkout: Checkout, signals: Path = PASS_SIGNALS, *extra: str) -> Result:
-    words = ("graduate", "data-analyst", "--to", "core", "--signals-file", str(signals))
+def _graduate(checkout: Checkout, signals: Path | None = None, *extra: str) -> Result:
+    given = signals or _measured(checkout.root.parent)
+    words = ("graduate", "data-analyst", "--to", "core", "--signals-file", str(given))
     return _run(checkout, *words, *extra)
 
 
@@ -182,9 +186,11 @@ def _moved(paths: set[str], source: str, target: str) -> set[str]:
     return {path.replace(source + "/", target + "/") for path in paths}
 
 
-def _altered(tmp_path: Path, **changes: Any) -> Path:
-    data = {**json.loads(PASS_SIGNALS.read_text(encoding="utf-8")), **changes}
-    path = tmp_path / "altered.json"
+def _measured(folder: Path, signals: Path = PASS_SIGNALS, **changes: Any) -> Path:
+    """A copy of `signals`, written into `folder`, that names the default checkout's hash."""
+    data = json.loads(signals.read_text(encoding="utf-8"))
+    data = {**data, "content_hash": CHECKOUT_HASH, **changes}
+    path = folder / f"measured-{signals.name}"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
 
@@ -239,7 +245,7 @@ def test_a_failed_gate_exits_1_names_the_row_and_writes_nothing(
     checkout = _checkout(tmp_path, monkeypatch)
     objects = _objects(checkout)
 
-    result = _graduate(checkout, FAIL_SIGNALS)
+    result = _graduate(checkout, _measured(tmp_path, FAIL_SIGNALS))
 
     assert result.exit_code == 1, result.output
     assert result.stdout == ""
@@ -390,7 +396,8 @@ def test_a_manual_demotion_moves_the_plugin_back_into_its_area(
     checkout = _checkout(tmp_path, monkeypatch, core=True)
     before = _refs_and_files(checkout)
 
-    result = _run(checkout, *DOWN, "--reason", "owner left", "--signals-file", str(PASS_SIGNALS))
+    signals = str(_measured(tmp_path))
+    result = _run(checkout, *DOWN, "--reason", "owner left", "--signals-file", signals)
     commit = _printed_commit(result, DOWN_BRANCH)
 
     assert _refs_and_files(checkout) == before
@@ -407,12 +414,12 @@ def test_an_automatic_demotion_needs_a_fired_trigger(
     checkout = _checkout(tmp_path, monkeypatch, core=True)
     objects = _objects(checkout)
 
-    quiet = _run(checkout, *DOWN, "--auto", "--signals-file", str(PASS_SIGNALS))
+    quiet = _run(checkout, *DOWN, "--auto", "--signals-file", str(_measured(tmp_path)))
 
     assert (quiet.exit_code, quiet.stderr) == (2, "error: no trigger fired\n")
     assert _objects(checkout) == objects
 
-    failing = _altered(tmp_path, errors={"invocations": 100, "failed": 90})
+    failing = _measured(tmp_path, errors={"invocations": 100, "failed": 90})
     fired = _run(checkout, *DOWN, "--auto", "--signals-file", str(failing))
     commit = _printed_commit(fired, DOWN_BRANCH)
     assert f"{DOMAIN_PLUGIN}/.claude-plugin/plugin.json" in _paths(checkout, commit)
@@ -597,7 +604,7 @@ def test_a_committed_executable_file_does_not_stop_a_move(
     script = f"{DOMAIN_PLUGIN}/{SCRIPT}"
     checkout = _checkout(tmp_path, monkeypatch, executable=(script,))
 
-    commit = _printed_commit(_graduate(checkout), UP_BRANCH)
+    commit = _printed_commit(_graduate(checkout, PASS_SIGNALS), UP_BRANCH)
 
     assert f"{CORE_PLUGIN}/{SCRIPT}" in _paths(checkout, commit)
 

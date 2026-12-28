@@ -26,6 +26,7 @@ from tests.contracts.test_docs_ledger_checks import (
 )
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import Status
+from yakiire.telemetry.doctor_checks import OTEL_LOG_PREFIX
 
 DOCTOR_STATUS: Final = frozenset(status.value for status in Status)
 
@@ -90,6 +91,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 "scanner.skillspector.enabled",
                 "scanner.skillspector.osv_ack",
             ),
+            path("state/"),
+            of((f"{OTEL_LOG_PREFIX}*",), "OTEL_LOG_*"),
             opt("doctor", "--home"),
             opt("scan skill", "--skillspector"),
             opt("scan plugin", "--skillspector"),
@@ -100,6 +103,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- yakiire starts no outside",
         (
+            cmd("", "sync", "sync --background", "yakiire sync"),
             cmd("telemetry", "hooks verify", args=("verify",)),
             code(
                 "yakiire-hook",

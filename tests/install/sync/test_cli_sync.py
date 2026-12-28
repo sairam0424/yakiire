@@ -479,7 +479,7 @@ def test_importing_the_module_loads_no_engine_store_parser_or_scanner() -> None:
     assert printed == ""
 
 
-def test_the_group_is_not_registered_in_the_root_command_line() -> None:
+def test_the_group_is_registered_and_the_root_import_does_not_load_it() -> None:
     printed = child_probe(
         "import sys\n"
         "import yakiire.cli as cli\n"
@@ -487,4 +487,4 @@ def test_the_group_is_not_registered_in_the_root_command_line() -> None:
         "commands = [command.name for command in cli.app.registered_commands]\n"
         "print('sync' in names, 'sync' in commands, 'yakiire.install.cli_sync' in sys.modules)\n"
     )
-    assert printed == "False False False"
+    assert printed == "True False False"

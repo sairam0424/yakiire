@@ -263,11 +263,9 @@ def test_cli_mcp_does_not_import_the_root_cli() -> None:
     }
 
 
-@pytest.mark.parametrize("relative", ["cli.py", "install/cli.py"])
+@pytest.mark.parametrize("relative", ["install/cli.py"])
 def test_the_root_cli_files_never_mention_the_mcp_group(relative: str) -> None:
     path = SRC_ROOT / relative
-    if relative == "cli.py":
-        assert path.is_file()
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     assert "cli_mcp" not in text and "install.mcp" not in text
 
@@ -280,10 +278,9 @@ def test_no_other_source_file_imports_cli_mcp() -> None:
         modules = imported_modules(parsed_source(path))
         if any(name.endswith("cli_mcp") for name in modules):
             importers.append(str(path))
-    assert importers == []
+    assert importers == [str(SRC_ROOT / "cli.py")]
 
 
-def test_the_root_app_registers_no_mcp_command() -> None:
+def test_the_root_app_registers_the_mcp_command() -> None:
     result = invoke(root_app, ["mcp", "--help"])
-    assert result.exit_code == 2
-    assert "No such command" in result.output
+    assert result.exit_code == 0

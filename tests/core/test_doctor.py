@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 LEAK: Final = "leak7d41"  # text that no report, no stream and no repr may repeat
 NOT_BUILT: Final = "not built in this version"
-SPEC_UNBUILT: Final = ("install", "telemetry", "gateway", "papercut", "scan")
+SPEC_UNBUILT: Final = ("gateway", "papercut", "scan")
 DOCTOR_SOURCE: Final = SRC / "yakiire" / "core" / "doctor.py"
 ALLOWED_YAKIIRE_IMPORTS: Final = frozenset(
     {"yakiire.core.errors", "yakiire.core.exitcodes", "yakiire.core.terminal"}
@@ -291,15 +291,19 @@ def test_an_outcome_refuses_what_is_not_text_and_what_is_not_a_status() -> None:
 # --- the registry ------------------------------------------------------------------------------
 
 
-def test_the_registry_holds_the_one_built_module_core_as_a_lazy_target() -> None:
+def test_the_registry_holds_the_three_built_modules_as_lazy_targets() -> None:
     from yakiire.core.doctor import REGISTRY
 
-    assert dict(REGISTRY) == {"core": "yakiire.core.doctor_core:run_checks"}
+    assert dict(REGISTRY) == {
+        "core": "yakiire.core.doctor_core:run_checks",
+        "install": "yakiire.install.cli_doctor:run_checks",
+        "telemetry": "yakiire.telemetry.doctor_checks:run_checks",
+    }
     with pytest.raises(TypeError):
         cast("dict[str, str]", REGISTRY)["scan"] = "x:y"
 
 
-def test_the_unbuilt_modules_are_the_five_of_the_specification_in_its_order() -> None:
+def test_the_unbuilt_modules_are_three_of_the_specification_in_its_order() -> None:
     from yakiire.core.doctor import UNBUILT_MODULES
 
     assert SPEC_UNBUILT == UNBUILT_MODULES
@@ -375,13 +379,12 @@ def test_a_plain_run_runs_each_built_module_and_skips_each_unbuilt_one_by_name()
     assert report.exit_code == 0
 
 
-def test_a_plain_run_skips_the_five_modules_of_the_specification_when_nothing_is_built() -> None:
+def test_a_plain_run_with_an_empty_registry_skips_the_three_unbuilt_modules() -> None:
     from yakiire.core.doctor import Status, run_doctor
 
     report = run_doctor(registry={})
     assert _rows(report) == [
-        (module, None, "skip", NOT_BUILT)
-        for module in ("gateway", "install", "papercut", "scan", "telemetry")
+        (module, None, "skip", NOT_BUILT) for module in ("gateway", "papercut", "scan")
     ]
     assert report.counts[Status.SKIP] == len(SPEC_UNBUILT)
     assert report.exit_code == 0
@@ -466,7 +469,7 @@ def test_the_default_tables_refuse_an_unbuilt_and_an_unknown_module() -> None:
         assert str(unbuilt.value) == f"module '{module}' is not built in this version"
     with pytest.raises(ModuleRequestError) as unknown:
         run_doctor(("bogus",))
-    assert str(unknown.value) == "unknown module 'bogus' (choose from: core)"
+    assert str(unknown.value) == "unknown module 'bogus' (choose from: core, install, telemetry)"
 
 
 def test_the_usage_error_is_a_yakiire_error_and_says_none_when_nothing_is_built() -> None:
