@@ -14,6 +14,10 @@ shell:
   `re.fullmatch`, so a trailing newline cannot slip through;
 * a refusal quotes at most 80 characters of the offending text, through `printable`.
 
+Plain http is for this machine only: `localhost` is rendered as 127.0.0.1, the one address the
+receiver binds, and the IPv6 loopback and every host that is not loopback are refused. An https
+endpoint is rendered as given.
+
 The headers line (non-loopback endpoints only) holds a shell REFERENCE to the token variable and
 never a token value. No content-leaking flag (the `OTEL_LOG_` family) is ever rendered.
 
@@ -42,6 +46,9 @@ HOST_MAX: Final[int] = 253
 PORT_MIN: Final[int] = 1
 PORT_MAX: Final[int] = 65535
 HEADLESS_SHUTDOWN_TIMEOUT_MS: Final[str] = "5000"
+
+#: The only address the receiver binds (`receiver_guard.BIND_ADDRESS`).
+_RECEIVER_HOST: Final[str] = "127.0.0.1"
 
 _ENDPOINT_KEY: Final[str] = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _HEADERS_KEY: Final[str] = "OTEL_EXPORTER_OTLP_HEADERS"
@@ -116,6 +123,22 @@ def is_loopback(endpoint: str) -> bool:
         return False
 
 
+def export_endpoint(endpoint: str) -> str:
+    """The endpoint line of the environment: https as given, plain http on this machine only."""
+    normal, host = _split_endpoint(endpoint)
+    if normal.startswith("https://"):
+        return normal
+    if host.lower() == "localhost":
+        return normal.replace(host, _RECEIVER_HOST, 1)
+    if not is_loopback(normal):
+        raise OtelEnvError(f"plain http is only for this machine; use https for {_echo(host)}")
+    if ":" in host:  # an IPv6 literal
+        raise OtelEnvError(
+            f"the receiver listens on {_RECEIVER_HOST} only; use http://{_RECEIVER_HOST}"
+        )
+    return normal
+
+
 def _validate_label(kind: str, value: str) -> str:
     if _LABEL_PATTERN.fullmatch(value) is None:
         raise OtelEnvError(
@@ -147,7 +170,7 @@ def env_pairs(
         ("OTEL_METRICS_EXPORTER", "otlp"),
         ("OTEL_LOGS_EXPORTER", "otlp"),
         ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
-        (_ENDPOINT_KEY, normalize_endpoint(endpoint)),
+        (_ENDPOINT_KEY, export_endpoint(endpoint)),
         (_RESOURCE_KEY, attributes),
         ("OTEL_METRICS_INCLUDE_ACCOUNT_UUID", "false"),
     ]
