@@ -81,12 +81,14 @@ wrote into `ins_event` into `tel_install_event`, the table the adoption measures
 nothing unless this install has an enabled identity and a pseudonym key. Otherwise ONE
 `transaction` handles the rows whose `delivered_at` is NULL in time order (compared as a time; a
 tie is broken by the `ins_event` id). `item_installed` and `item_removed` rows that name a skill
-become one `InstallEvent` each with the pseudonym of the user, never the raw reference: the action
-is `remove`, else `update` when an install or update of the same (user key, agent, skill key) is
-already stored (earlier rows of the run count, and a reinstall after a remove), else `install`; a
-missing agent is `unknown`. Every other row is only marked. Every handled row gets `delivered_at`
-in the same transaction; a duplicate key counts as delivered, a failure rolls the whole run back,
-and a row whose time does not parse stays undelivered (counted in `skipped_invalid`, never quoted).
+become one `InstallEvent` each with the pseudonym of the user, never the raw reference. Its skill
+key is `<plugin>:<skill>` for a plugin's skill and the bare name otherwise, as the hook and
+`installed-skills.json` name it. The action is `remove`, else `update` when an install or update
+of the same (user key, agent, skill key) is already stored (earlier rows of the run count, and a
+reinstall after a remove), else `install`; a missing agent is `unknown`. Every other row is only
+marked. Every handled row gets `delivered_at` in the same transaction; a duplicate key counts as
+delivered, a failure rolls the whole run back, and a row whose time does not parse stays
+undelivered (counted in `skipped_invalid`, never quoted).
 
 Retention (spec 5.5, D13, D-S05-19). `prune(conn, *, now, dry_run=False)` runs ONE `transaction`
 that deletes, children before parents, from the four `PRUNED_TABLES` by `RETENTION_DAYS` and
@@ -397,7 +399,7 @@ UNKNOWN_AGENT: Final[str] = "unknown"
 _INSTALLED_KIND: Final[str] = "item_installed"
 _REMOVED_KIND: Final[str] = "item_removed"
 _UNDELIVERED_SQL: Final[str] = (
-    "SELECT id, ts, kind, agent, skill, version, source_sha256 FROM ins_event"
+    "SELECT id, ts, kind, agent, skill, version, source_sha256, plugin FROM ins_event"
     " WHERE delivered_at IS NULL"
 )
 _ALREADY_INSTALLED_SQL: Final[str] = (
@@ -474,6 +476,7 @@ class _PendingEvent:
     skill: str | None
     version: str | None
     sha256: str | None
+    plugin: str | None
 
 
 def _pending_events(conn: sqlite3.Connection) -> tuple[list[_PendingEvent], int]:
@@ -486,9 +489,21 @@ def _pending_events(conn: sqlite3.Connection) -> tuple[list[_PendingEvent], int]
         except ValueError:
             skipped_invalid += 1
             continue
-        pending.append(_PendingEvent(str(row[0]), ts, str(row[2]), row[3], row[4], row[5], row[6]))
+        pending.append(
+            _PendingEvent(str(row[0]), ts, str(row[2]), row[3], row[4], row[5], row[6], row[7])
+        )
     pending.sort(key=lambda event: (event.ts, event.event_id))
     return pending, skipped_invalid
+
+
+def _event_skill_key(plugin: str | None, skill: str) -> str:
+    """`<plugin>:<skill>` for a plugin's skill, the bare name otherwise.
+
+    A skill name holds no colon, so a name that already starts with its plugin is a key already.
+    """
+    if not plugin or skill.startswith(f"{plugin}:"):
+        return skill
+    return f"{plugin}:{skill}"
 
 
 def _action_for(
@@ -511,14 +526,15 @@ def _record_install(
     if event.skill is None or event.kind not in (_INSTALLED_KIND, _REMOVED_KIND):
         return False
     agent = UNKNOWN_AGENT if event.agent is None else event.agent
+    key = _event_skill_key(event.plugin, event.skill)
     install = InstallEvent(
         event_key=event.event_id,
         ts=event.ts,
         user_ref=identity.user_ref,
         team_key=identity.team,
         agent=agent,
-        skill_key=event.skill,
-        action=_action_for(conn, event, agent, event.skill, user_key),
+        skill_key=key,
+        action=_action_for(conn, event, agent, key, user_key),
         version=event.version,
         sha256=event.sha256,
     )
