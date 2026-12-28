@@ -56,7 +56,31 @@ OPEN_DIR: Final = 0o755
 HELP_COLUMNS: Final = "200"
 SCHEMA: Final = "yakiire.doctor-report/1"
 NOT_BUILT: Final = "not built in this version"
-UNBUILT: Final = ("gateway", "install", "papercut", "scan", "telemetry")  # sorted: the report order
+UNBUILT: Final = ("gateway", "papercut", "scan")  # sorted: the report order
+INSTALL_STATE_FILES: Final = (
+    "state/install-state.json",
+    "state/installed-skills.json",
+    "state/sync-status.json",
+)
+NO_STATE_FILES: Final = (
+    "skip install.agents-detected: install-state.json is not there yet",
+    "skip install.drift: install-state.json is not there yet",
+    "skip install.duplicates: install-state.json is not there yet",
+    "skip install.listing-budget: not computable from the state files",
+    "skip install.lock-consistent: install-state.json is not there yet",
+    "skip install.marketplace-fresh: sync-status.json is not there yet",
+)
+NO_DATABASE_LINES: Final = (
+    "skip telemetry.db-modes: no database yet",
+    "pass telemetry.otel-log-env: no OTEL_LOG_* variable is set",
+    "skip telemetry.pseudonym-key: no database yet",
+)
+DATABASE_LINES: Final = (
+    "pass telemetry.db-modes: the database files are owner-only",
+    "pass telemetry.otel-log-env: no OTEL_LOG_* variable is set",
+    "skip telemetry.pseudonym-key: no pseudonym key yet; yakiire telemetry doctor says whether "
+    "stored events lack one",
+)
 VALID_CONFIG: Final = "scanner:\n  approve_without_tty: false\ndiscover:\n  servers: []\n"
 REFUSED_CONFIG: Final = "scanner:\n  approve_without_tty: yes\n"
 NO_CONFIG: Final = "pass core.config: no config.yaml; the defaults apply"
@@ -137,8 +161,12 @@ def _text(*lines: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _skips() -> tuple[str, ...]:
-    return tuple(f"skip {name}: {NOT_BUILT}" for name in UNBUILT)
+def _skips(
+    install: tuple[str, ...] = NO_STATE_FILES, telemetry: tuple[str, ...] = NO_DATABASE_LINES
+) -> tuple[str, ...]:
+    """The lines of every module but core: the three that are not built, install, telemetry."""
+    gateway, papercut, scan = (f"skip {name}: {NOT_BUILT}" for name in UNBUILT)
+    return (gateway, *install, papercut, scan, *telemetry)
 
 
 def _summary(passed: int, warned: int, failed: int, skipped: int) -> str:
@@ -151,6 +179,7 @@ def _listing(folder: Path) -> list[str]:
 
 def _plain_database(path: Path) -> None:
     path.write_bytes(SQLITE_MAGIC + random.Random(3).randbytes(84))
+    path.chmod(0o600)  # as yakiire makes it: telemetry.db-modes fails on group or other bits
 
 
 def _lines(run: Run) -> list[str]:
@@ -172,7 +201,7 @@ def test_a_fresh_home_is_green_and_every_module_that_is_not_built_says_so(
         NO_DB,
         f"skip core.home: no state folder at {default} yet; {NOT_THERE}",
         *_skips(),
-        _summary(1, 0, 0, 7),
+        _summary(2, 0, 0, 13),
     )
     assert not default.exists()
 
@@ -189,8 +218,8 @@ def test_a_state_folder_with_a_valid_file_and_a_database_gives_three_passes(
         f"pass core.config: {state / CONFIG_NAME} is valid",
         HEADER_OK,
         f"pass core.home: {state} is a folder that only its owner can use",
-        *_skips(),
-        _summary(3, 0, 0, 5),
+        *_skips(telemetry=DATABASE_LINES),
+        _summary(5, 0, 0, 10),
     )
 
 
@@ -199,7 +228,7 @@ def test_a_warning_is_counted_and_leaves_the_exit_code_at_zero(driver: str, worl
     run = _invoke(driver)
     assert run.exit_code == 0
     assert f"warn core.home: {state} can be used by group or others (mode 0755)" in _lines(run)
-    assert _lines(run)[-1] == _summary(1, 1, 0, 6)
+    assert _lines(run)[-1] == _summary(2, 1, 0, 12)
 
 
 def test_a_broken_config_file_is_a_fail_that_names_the_file_and_the_key(
@@ -217,8 +246,8 @@ def test_a_broken_config_file_is_a_fail_that_names_the_file_and_the_key(
     assert CONFIG_HINT in _lines(run)
     assert "yes" not in run.stdout  # the value of a refused key is never shown
     assert _lines(run)[-1] == _summary(
-        1, 0, 1, 6
-    )  # home passes; config fails; db and 5 modules skip
+        2, 0, 1, 12
+    )  # home and otel pass; config fails; the rest skip
 
 
 def test_a_config_that_group_or_others_can_write_is_a_warning(driver: str, world: World) -> None:
@@ -234,6 +263,7 @@ def test_a_config_that_group_or_others_can_write_is_a_warning(driver: str, world
 def test_a_database_that_is_not_sqlite_is_a_fail_and_exit_one(driver: str, world: World) -> None:
     state = world.make_state()
     (state / DB_NAME).write_bytes(b"not a database, only text\n")
+    (state / DB_NAME).chmod(0o600)  # as yakiire makes it: only the header is wrong here
     run = _invoke(driver)
     assert run.exit_code == 1
     failures = [line for line in _lines(run) if line.startswith("fail ")]
@@ -267,24 +297,27 @@ def test_module_core_runs_only_the_checks_of_core(
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (("--module", "bogus"), "unknown module 'bogus' (choose from: core)"),
-        (("--module", ""), "unknown module '' (choose from: core)"),
-        (("--module", "Core"), "unknown module 'Core' (choose from: core)"),
-        (("--module", "install"), f"module 'install' is {NOT_BUILT}"),
+        (("--module", "bogus"), "unknown module 'bogus' (choose from: core, install, telemetry)"),
+        (("--module", ""), "unknown module '' (choose from: core, install, telemetry)"),
+        (("--module", "Core"), "unknown module 'Core' (choose from: core, install, telemetry)"),
+        (("--module", "install", "--module", "scan"), f"module 'scan' is {NOT_BUILT}"),
         (("--module", "scan"), f"module 'scan' is {NOT_BUILT}"),
-        (("--module", "telemetry"), f"module 'telemetry' is {NOT_BUILT}"),
+        (("--module", "telemetry", "--module", "gateway"), f"module 'gateway' is {NOT_BUILT}"),
         (("--module", "gateway"), f"module 'gateway' is {NOT_BUILT}"),
         (("--module", "papercut"), f"module 'papercut' is {NOT_BUILT}"),
         (("--module", "core", "--module", "scan"), f"module 'scan' is {NOT_BUILT}"),
-        (("--json", "--module", "bogus"), "unknown module 'bogus' (choose from: core)"),
+        (
+            ("--json", "--module", "bogus"),
+            "unknown module 'bogus' (choose from: core, install, telemetry)",
+        ),
     ],
     ids=[
         "unknown",
         "empty",
         "letter-case",
-        "install",
+        "install-then-scan",
         "scan",
-        "telemetry",
+        "telemetry-then-gateway",
         "gateway",
         "papercut",
         "core-then-scan",
@@ -309,7 +342,10 @@ def test_the_name_of_a_module_is_shown_with_its_control_characters_escaped(
     run = _invoke(driver, "--module", "x\x1b[31m‮")
     assert run.exit_code == 2
     assert "\x1b" not in run.stderr and "‮" not in run.stderr
-    assert run.stderr == "error: unknown module 'x\\x1b[31m\\u202e' (choose from: core)\n"
+    assert (
+        run.stderr
+        == "error: unknown module 'x\\x1b[31m\\u202e' (choose from: core, install, telemetry)\n"
+    )
 
 
 # --- --json: a flag that takes no value ---------------------------------------------------------
@@ -326,13 +362,24 @@ def test_json_is_one_line_of_sorted_keys_and_the_same_bytes_on_two_runs(
     document = as_dict(json.loads(first.stdout))
     assert list(document) == ["results", "schema", "summary"]
     assert document["schema"] == SCHEMA
-    assert as_dict(document["summary"]) == {"fail": 0, "pass": 1, "skip": 7, "warn": 0}
+    assert as_dict(document["summary"]) == {"fail": 0, "pass": 2, "skip": 13, "warn": 0}
     rows = [as_dict(row) for row in as_list(document["results"])]
     assert [(row["module"], row["id"], row["status"]) for row in rows] == [
         ("core", "config", "pass"),
         ("core", "db", "skip"),
         ("core", "home", "skip"),
-        *((name, None, "skip") for name in UNBUILT),
+        ("gateway", None, "skip"),
+        ("install", "agents-detected", "skip"),
+        ("install", "drift", "skip"),
+        ("install", "duplicates", "skip"),
+        ("install", "listing-budget", "skip"),
+        ("install", "lock-consistent", "skip"),
+        ("install", "marketplace-fresh", "skip"),
+        ("papercut", None, "skip"),
+        ("scan", None, "skip"),
+        ("telemetry", "db-modes", "skip"),
+        ("telemetry", "otel-log-env", "pass"),
+        ("telemetry", "pseudonym-key", "skip"),
     ]
     assert rows[0] == {
         "hint": None,
@@ -442,8 +489,26 @@ def test_a_relative_home_is_one_fail_and_exit_one_and_nothing_is_made(
         "skip core.db: no state folder to look in",
         f"fail core.home: the state folder must be an absolute path, got '{shown}'",
         ABSOLUTE_HINT,
-        *_skips(),
-        _summary(0, 0, 1, 7),
+        *_skips(
+            install=tuple(
+                line
+                for name in (
+                    "agents-detected",
+                    "drift",
+                    "duplicates",
+                    "listing-budget",
+                    "lock-consistent",
+                    "marketplace-fresh",
+                )
+                for line in (f"skip install.{name}: no state folder to look in", ABSOLUTE_HINT)
+            ),
+            telemetry=(
+                "skip telemetry.db-modes: no state folder to look in",
+                "pass telemetry.otel-log-env: no OTEL_LOG_* variable is set",
+                "skip telemetry.pseudonym-key: no state folder to look in",
+            ),
+        ),
+        _summary(1, 0, 1, 13),
     ]
     assert _listing(world.cwd) == []
 
@@ -525,16 +590,17 @@ HELP_TEXT: Final = (
     "Prints one line for each check, with the status pass, warn, fail or skip. A skip means "
     "that there is nothing to check yet or that the module is not built, and a warn is counted "
     "and is not a failure. Exit status 0 when no check fails, 1 when one does and 2 for a usage "
-    "error. Only the module core has checks so far; install, telemetry, gateway, papercut and "
-    "scan are listed as not built, and asking for one of them with --module is a usage error. "
-    "It reads config.yaml and the first bytes of yakiire.db in the state folder and nothing "
-    "else: no session file and no settings.json. It opens no database, writes nothing and makes "
-    "no network connection. The names of the checks, the status words and the JSON are this "
-    "project's own proposal. "
-    "Options --module NAME Run only the checks of this module; repeat it for more. Only core "
-    "has checks so far. --json <bool> Print the report as JSON on one line. A flag: it takes "
-    "no value. --home PATH The state folder, an absolute path (default: $YAKIIRE_HOME, else "
-    "~/.yakiire). --help -h <bool> Show this message and exit."
+    "error. The modules core, install and telemetry have checks; gateway, papercut and scan "
+    "are listed as not built, and asking for one of them with --module is a usage error. "
+    "It reads config.yaml, the first bytes of yakiire.db, the files under state/ and the "
+    "folders they record as installed, and looks at permission bits and at the names of the "
+    "OTEL_LOG_* variables. It reads no session file and no settings.json. It opens no "
+    "database, writes nothing and makes no network connection. The names of the checks, the "
+    "status words and the JSON are this project's own proposal. "
+    "Options --module NAME Run only the checks of this module; repeat it for more. core, "
+    "install and telemetry have checks. --json <bool> Print the report as JSON on one line. "
+    "A flag: it takes no value. --home PATH The state folder, an absolute path (default: "
+    "$YAKIIRE_HOME, else ~/.yakiire). --help -h <bool> Show this message and exit."
 )
 
 
@@ -654,7 +720,7 @@ def _audited(driver: str, world: World, probe: Path, arguments: tuple[str, ...])
 
 
 @pytest.mark.parametrize("scene", SCENES.values(), ids=SCENES.keys())
-def test_a_run_changes_nothing_reaches_nothing_and_opens_only_the_two_files(
+def test_a_run_changes_nothing_reaches_nothing_and_opens_only_the_state_files(
     driver: str, world: World, tmp_path: Path, scene: Scene
 ) -> None:
     """The four folders are the same before and after (bytes, modes, times, links), the audit
@@ -681,7 +747,8 @@ def test_a_run_changes_nothing_reaches_nothing_and_opens_only_the_two_files(
     assert report["yaml"] is scene.yaml_loaded
     roots = tuple(str(path) for path in world.watched().values())
     reads = {path for path in map(str, as_list(report["opened"])) if path.startswith(roots)}
-    assert reads == {str(world.state / name) for name in scene.reads}
+    read = (*scene.reads, *INSTALL_STATE_FILES)
+    assert reads == {str(world.state / name) for name in read}
     assert str(report["text"]).splitlines()[-1].startswith("doctor: ")
 
 
@@ -798,7 +865,7 @@ def test_the_program_ends_with_the_codes_of_the_specification(world: World) -> N
     environment = {"YAKIIRE_HOME": str(world.state), "TMPDIR": str(world.tmp)}
     fresh = run_cli(["doctor"], cwd=world.cwd, env=environment)
     assert fresh.returncode == 0 and fresh.stderr == ""
-    assert fresh.stdout.splitlines()[-1] == _summary(1, 0, 0, 7)
+    assert fresh.stdout.splitlines()[-1] == _summary(2, 0, 0, 13)
 
     world.make_state()
     world.write_config(REFUSED_CONFIG)
@@ -806,8 +873,8 @@ def test_the_program_ends_with_the_codes_of_the_specification(world: World) -> N
     assert broken.returncode == 1 and broken.stderr == ""
     assert as_dict(json.loads(broken.stdout))["summary"] == {
         "fail": 1,
-        "pass": 1,
-        "skip": 6,
+        "pass": 2,
+        "skip": 12,
         "warn": 0,
     }
 
@@ -824,7 +891,7 @@ def test_the_program_ends_with_the_codes_of_the_specification(world: World) -> N
 
 DOCUMENT_CLAIMS: Final = (
     ("README.md", "It writes nothing and creates nothing, not even the state folder"),
-    ("README.md", "nothing under `~/.claude`"),
+    ("README.md", "It reads no session file and no `settings.json`"),
     ("README.md", "it opens no database"),
     ("README.md", "makes no network connection"),
     ("SECURITY.md", "It writes nothing, creates nothing (not even the state folder)"),
@@ -838,8 +905,9 @@ def test_each_claim_of_the_documents_about_doctor_is_the_one_the_audit_proves(
     document: str, claim: str
 ) -> None:
     """The sentences are checked in the documents by name, and `SCENES`, the audit that proves
-    them (no write, no folder made, no network call, no `sqlite3`, only the two files opened, never
-    `~/.claude`), is what runs above: change a sentence and this test says to read that audit."""
+    them (no write, no folder made, no network call, no `sqlite3`, only the state files opened,
+    never `~/.claude`), is what runs above: change a sentence and this test says to read that
+    audit."""
     text = " ".join((REPO_ROOT / document).read_text(encoding="utf-8").split())
     assert claim in text
     assert {"no-folder", "empty-folder", "healthy", "broken"} == set(SCENES)
