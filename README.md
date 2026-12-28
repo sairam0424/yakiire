@@ -49,6 +49,8 @@ The market command works on a marketplace repository: it writes files and git ob
 
 The installer commands are not wired in this version. `install`, `plugin`, `skill`, `agent`, `config` and `persona` are on the command line, but nothing in this version connects them to your machine: each of their commands stops with `not wired in this build`, exit status 1, and changes nothing. `sync` reads the marketplaces recorded in the database of your state folder and creates that database when it is missing (`sync status` writes nothing); nothing in this version records a marketplace, so it fetches nothing and applies no update. `mcp` reaches no server: this version has no gateway transport, and `config.yaml` does not accept a gateway URL.
 
+The gates, graduate, demote and score steps read their evidence from the signals file you pass to them, and they refuse a file whose content hash is not that of the content they judge: the plugin folder for gates, graduate and demote, the stored release for score. The message of the refusal says how to get the value to write.
+
 A *skill* here is a folder with a `SKILL.md` file. yakiire looks in three places: your own skills in `<config>/skills/`, the `skills/` folder of each installed plugin (named `plugin:skill`), and any folder you pass with `--skills-dir` (for example a project's `.claude/skills`). `<config>` is `~/.claude`, or `$CLAUDE_CONFIG_DIR` if you set it.
 
 ### Which skills are available but unused

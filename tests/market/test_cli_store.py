@@ -315,10 +315,14 @@ def test_score_refusals_store_nothing(
 
 def test_score_stores_what_the_library_computes(tmp_path: Path, root: Path, home: Path) -> None:
     database = _synced(tmp_path, home, m3world.data_analyst())
+    signals = tmp_path / "signals.json"
+    measured = json.loads(PASS_SIGNALS.read_text(encoding="utf-8"))
+    measured = {**measured, "content_hash": m3world.data_analyst().content_hash}
+    signals.write_text(json.dumps(measured), encoding="utf-8")
     shutil.copy(database, tmp_path / "copy.db")
     conn = sqlite3.connect(tmp_path / "copy.db")
     conn.row_factory = sqlite3.Row
-    source = inputs.FileSignalSource(inputs.read_signals(PASS_SIGNALS))
+    source = inputs.FileSignalSource(inputs.read_signals(signals))
     (expected,) = score_week(
         conn,
         load_config(root),
@@ -329,8 +333,8 @@ def test_score_stores_what_the_library_computes(tmp_path: Path, root: Path, home
     )
     conn.close()
 
-    named = _score(root, home, "--week", "2026-12-16", "--signals-file", str(PASS_SIGNALS))
-    today = _score(root, home, "--signals-file", str(PASS_SIGNALS))
+    named = _score(root, home, "--week", "2026-12-16", "--signals-file", str(signals))
+    today = _score(root, home, "--signals-file", str(signals))
 
     assert (named.exit_code, today.exit_code) == (0, 0), named.output + today.output
     assert expected.composite is not None

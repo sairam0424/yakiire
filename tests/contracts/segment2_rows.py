@@ -877,6 +877,49 @@ T19: Final = Tranche(
     ),
 )
 
+# Tranche T20 (28 December 2026): a signals file whose hash is not the plugin's is refused. The
+# owner's answer of 28 December 2026 ("Refuse, approve 7"). The base is main as merged with PR #61.
+T20: Final = Tranche(
+    name="T20",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/marketcli/inputs.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, a signals file whose "
+                "hash is not the plugin's is refused"
+            ),
+            "src/yakiire/market/score_run.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, score refuses a signals "
+                "file whose hash is not the plugin's"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/market/test_cli_gates.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_cli_moves.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_cli_release.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_cli_store.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_gates_all_wave2.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -895,6 +938,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T15,
     T16,
     T19,
+    T20,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
