@@ -617,6 +617,34 @@ T13: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T14 (27 December 2026): wave 14 of S05, which registers the telemetry pipeline, serve and
+# dash commands. The owner's answer of 26 December 2026 ("Yes, all three") covers these files. The
+# base is main as merged with PR #55.
+T14: Final = Tranche(
+    name="T14",
+    base="f88d449e31585a2a22e60afc1c413da22cf13a30",
+    src=MappingProxyType(
+        {
+            "src/yakiire/telemetry/hook.py": (
+                "OD22: owner-approved 26 December 2026, tranche T14, wave 14: "
+                "the hook also tags exactly EVAL_YAKIIRE=1 as eval traffic"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/telemetry/test_hook.py": (
+                "OD22: owner-approved 26 December 2026, tranche T14, wave 14: "
+                "EVAL_YAKIIRE=1 is now expected to be eval traffic, and 0 and true are not"
+            ),
+            "tests/telemetry/pipeline/test_cli_pipeline_app.py": (
+                "OD22: owner-approved 26 December 2026, tranche T14, wave 14: "
+                "the root app now has a dash group, and still no serve or flush command"
+            ),
+        }
+    ),
+)
+
 # Tranche T15 (27 December 2026): fixes that follow the S05 security read, in the telemetry
 # receiver, the rollup and the creation of the state folder, ahead of the registration of the
 # commands. The owner's answer of 27 December 2026 ("All 8 rows"). The base is main as merged
@@ -831,6 +859,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T11,
     T12,
     T13,
+    T14,
     T15,
     T16,
 )

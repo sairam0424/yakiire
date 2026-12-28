@@ -418,7 +418,8 @@ def test_the_root_app_keeps_its_commands_and_gains_no_pipeline_command() -> None
     names = set(_group_of(root_cli.app).commands)
     assert names >= SHIPPED_ROOT_NAMES
     assert not names & (TOP_LEVEL_NAMES - {"doctor"})
-    assert not names & {"serve", "flush", "dash"}
+    assert "dash" in names
+    assert not names & {"serve", "flush"}
     root_doctor = [c for c in root_cli.app.registered_commands if c.name == "doctor"]
     assert [command.callback for command in root_doctor] != [cp.doctor_command]
     assert len(root_doctor) == 1

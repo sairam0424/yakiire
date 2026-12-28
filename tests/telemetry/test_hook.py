@@ -309,8 +309,10 @@ def test_an_oversized_envelope_is_refused() -> None:
         ({"YAKIIRE_EVAL": "0", "PATH": "/bin"}, False),
         ({"YAKIIRE_EVAL": "true"}, False),
         ({}, False),
+        ({"EVAL_YAKIIRE": "1"}, True),
+        ({"EVAL_YAKIIRE": "0"}, False),
+        ({"EVAL_YAKIIRE": "true"}, False),
         # Someone else's convention is not ours to act on: these used to drop real usage silently.
-        ({"EVAL_YAKIIRE": "1"}, False),
         ({"EVAL_DATASET": "foo"}, False),
     ],
 )

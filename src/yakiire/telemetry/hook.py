@@ -96,11 +96,12 @@ def new_envelope_id(now_ms: int) -> str:
 def is_eval_traffic(environ: Mapping[str, str]) -> bool:
     """D-S05-16: events from our own evals are tagged so that no measure counts them.
 
-    Only the explicit switch `YAKIIRE_EVAL=1` does it [OWN:eval-explicit]. The spec also tagged any
-    `EVAL_*` variable and any working directory under /tmp/e-*; those belong to other people's
-    workflows and silently dropped real usage from every number, so they are gone.
+    Only the explicit switches `YAKIIRE_EVAL=1` and `EVAL_YAKIIRE=1` do it [OWN:eval-explicit],
+    each with exactly the value 1. The spec also tagged any `EVAL_*` variable and any working
+    directory under /tmp/e-*; those belong to other people's workflows and silently dropped real
+    usage from every number, so they are gone.
     """
-    return environ.get("YAKIIRE_EVAL") == "1"
+    return environ.get("YAKIIRE_EVAL") == "1" or environ.get("EVAL_YAKIIRE") == "1"
 
 
 def event_for(payload: Mapping[str, object]) -> str | None:
