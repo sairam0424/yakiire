@@ -920,6 +920,26 @@ T20: Final = Tranche(
     ),
 )
 
+# Tranche T21 (28 December 2026): three small fixes. The owner's answer of 28 December 2026
+# (all three selected). The base is main as merged with PR #61.
+T21: Final = Tranche(
+    name="T21",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/baseline_event.py": (
+                "OD25: owner-approved 28 December 2026, tranche T21, a baseline approval is "
+                "honoured only from the verified reading"
+            ),
+            "src/yakiire/install/mcp/register.py": (
+                "OD25: owner-approved 28 December 2026, tranche T21, a different existing "
+                "Codex entry is not replaced"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -939,6 +959,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T16,
     T19,
     T20,
+    T21,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
