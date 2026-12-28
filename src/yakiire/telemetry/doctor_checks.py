@@ -6,13 +6,10 @@
                    when there is no database or no key
     otel-log-env   warn when a variable named `OTEL_LOG_*` is set; only the NAMES are listed
 
-They are the three checks of `yakiire telemetry doctor` that need no database connection. The
-verdicts are softer here: without a connection a missing key cannot be told from a database that
-holds no telemetry (`scan --record` and `sync` make one too), those two commands give the
-database the mode of the umask (others cannot reach it inside an owner-only folder), and a
-variable of the reader's own environment breaks nothing of yakiire. They look at names and
-permission bits only: no file is opened or read, nothing is written, this module imports no
-`sqlite3`, and no message holds a path or a value.
+They are the three checks of `yakiire telemetry doctor` that need no database connection, so
+their verdicts are softer here. They look at names and permission bits only: no file is opened
+or read, nothing is written, this module imports no `sqlite3`, and no message holds a path or a
+value.
 """
 
 import os
