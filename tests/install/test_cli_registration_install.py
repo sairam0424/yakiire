@@ -19,6 +19,7 @@ from tests.install.skillstore.ambient_guard import ambient_allowed
 from tests.install.support import doctor_drift as dd
 from tests.install.support import doctor_state as ds
 from tests.install.support import fixtures
+from tests.install.support.cli_env import invoke
 from yakiire.cli import app
 
 # every module the commands import lazily that holds a guarded function is imported here: one
@@ -97,9 +98,9 @@ def _written(folder: Path) -> list[str]:
 
 @pytest.mark.parametrize("name", COMMANDS)
 def test_the_command_is_on_the_root_and_has_help(name: str) -> None:
-    listing = CliRunner().invoke(app, ["--help"], env={"COLUMNS": "200"})
+    listing = invoke(app, ["--help"])
     assert f" {name} " in listing.output
-    run = CliRunner().invoke(app, [name, "--help"], env={"COLUMNS": "200"})
+    run = invoke(app, [name, "--help"])
     assert run.exit_code == 0
 
 
