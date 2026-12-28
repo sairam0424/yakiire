@@ -84,6 +84,7 @@ class Applied:
 
     home: Path
     hashes: Mapping[str, str]
+    native: str
     commands: tuple[tuple[str, ...], ...]
 
 
@@ -101,7 +102,7 @@ def _skill_apply(arena: aw.ApplyWorld, op: PlannedOp, token: GateToken | None) -
     scenarios.require_applied(scenarios.run_plan(arena, [planned], tokens))
 
 
-def _native_apply(arena: aw.ApplyWorld, tmp_path: Path) -> LandingRunner:
+def _native_apply(arena: aw.ApplyWorld, tmp_path: Path) -> tuple[LandingRunner, str]:
     source = write_tree(
         tmp_path / "market-copy" / PLUGIN,
         {
@@ -144,7 +145,7 @@ def _native_apply(arena: aw.ApplyWorld, tmp_path: Path) -> LandingRunner:
     )
     report = apply_plan(InstallPlan((op,)), adapters_for, arena.db.conn, ctx=ctx)
     scenarios.require_applied(report)
-    return runner
+    return runner, token.source_sha256
 
 
 def _apply_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[aw.ApplyWorld, Applied]:
@@ -164,19 +165,20 @@ def _apply_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[aw.Appl
     flat_token = _token(FLAT_SKILL, flat)
     flat_op = aw.skill_op(arena, "cursor", FLAT_SKILL, scope="user", plugin=FLAT_PLUGIN)
     _skill_apply(arena, flat_op, flat_token)
-    runner = _native_apply(arena, tmp_path)
+    runner, native = _native_apply(arena, tmp_path)
     changed = write_tree(
         tmp_path / "second" / world.SKILL, {"SKILL.md": _skill_md(world.SKILL, "changed")}
     )
     changed_token = _token("healme", changed)
     update = aw.skill_op(arena, "codex", world.SKILL, scope="user", op="update")
+    db.clock.ms -= 5000  # the clock steps back: the event times still must not
     _skill_apply(arena, update, changed_token)
     hashes = {
         world.SKILL: changed_token.source_sha256,
         FLAT_KEY: flat_token.source_sha256,
     }
     commands = tuple(call.argv for call in runner.calls)
-    return arena, Applied(built.yakiire_home, hashes, commands)
+    return arena, Applied(built.yakiire_home, hashes, native, commands)
 
 
 def _remove_bare(arena: aw.ApplyWorld) -> None:
@@ -238,6 +240,16 @@ def test_apply_writes_the_events_and_the_file_the_hook_reads(
         ("item_removed", "codex", None, "healme"),
     ]
     assert [e["kind"] for e in events if e["agent"] == "claude-code"] == ["item_installed"]
+    installed_as = {
+        (e["agent"], e["skill"]): e["source_sha256"]
+        for e in events
+        if e["kind"] == "item_installed"
+    }
+    assert installed_as[("codex", world.SKILL)] == applied.hashes[world.SKILL]
+    assert installed_as[("cursor", FLAT_SKILL)] == applied.hashes[FLAT_KEY]
+    assert [sha for (agent, _), sha in installed_as.items() if agent == "claude-code"] == [
+        applied.native
+    ]
     ids = [e["id"] for e in events]
     assert ids == sorted(set(ids))
     times = [e["ts"] for e in events]

@@ -1,8 +1,9 @@
 """CT-07, release to catalog: what S02 publishes, S03 syncs, parses and shows.
 
 `market release publish` writes into a bare repository on disk (`w2_ct_bare_remote`), `market sync`
-records the release, and S03 `sync` then takes it from that repository. The transport is the one
-stand-in: no git remote is contacted. `config show` is driven over the real layer loader and the
+records the release, and S03 `sync` then takes it from that repository. No git remote is
+contacted: the transport, the Claude validator, the marketplace registration and the
+configuration reader are stand-ins. `config show` is driven over the real layer loader and the
 real capped merge; the only tier it can show is `always-on`, by the plugins that join by it.
 """
 
