@@ -845,6 +845,38 @@ T16: Final = Tranche(
     ),
 )
 
+# Tranche T19 (28 December 2026): wave 15, which registers the installer, sync and MCP
+# commands. The owner's answer of 28 December 2026 ("Approve, W15 first"). The base is main as
+# merged with PR #61.
+T19: Final = Tranche(
+    name="T19",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/core/cli_doctor.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the help of doctor says "
+                "which modules have checks"
+            ),
+            "src/yakiire/install/mcp/gateway.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the missing-gateway "
+                "message names no key this version refuses"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/mcp/test_cli_mcp_exits.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the mcp group is now "
+                "registered"
+            ),
+            "tests/install/sync/test_cli_sync.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the sync group is now "
+                "registered"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -862,6 +894,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T14,
     T15,
     T16,
+    T19,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
