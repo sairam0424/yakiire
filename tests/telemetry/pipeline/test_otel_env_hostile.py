@@ -180,7 +180,7 @@ def test_an_empty_team_is_not_the_same_as_no_team() -> None:
 
 
 @pytest.mark.parametrize(
-    "endpoint", [LOOPBACK, "https://collector.example.com:443", "http://[::1]"]
+    "endpoint", [LOOPBACK, "https://collector.example.com:443", "https://[::1]"]
 )
 @pytest.mark.parametrize("headless", [False, True])
 @pytest.mark.parametrize("team", [None, "platform"])

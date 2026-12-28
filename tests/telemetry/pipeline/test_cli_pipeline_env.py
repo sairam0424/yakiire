@@ -145,7 +145,7 @@ def test_headless_adds_only_the_shutdown_timeout_line() -> None:
 def test_loopback_endpoint_gets_no_headers_line() -> None:
     result = cs.run("otel-env", "--user-ref", "alice", "--endpoint", "http://localhost:4318/")
     assert result.exit_code == EXIT_OK, result.stderr
-    assert result.stdout == _expected("enduser.id=alice", endpoint="http://localhost:4318")
+    assert result.stdout == _expected("enduser.id=alice", endpoint="http://127.0.0.1:4318")
 
 
 def test_remote_endpoint_gets_the_reference_line_and_never_the_token_value() -> None:

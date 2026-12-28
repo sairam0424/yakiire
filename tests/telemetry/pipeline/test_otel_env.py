@@ -129,10 +129,10 @@ def test_the_headers_line_holds_a_reference_and_no_literal_secret() -> None:
 TABLE_ENDPOINTS: Final = (
     LOOPBACK,
     "http://localhost:4318",
-    "http://[::1]:4318",
+    "https://[::1]:4318",
     REMOTE,
-    "http://10.0.0.1",
-    "http://0.0.0.0:4318",
+    "https://10.0.0.1",
+    "https://0.0.0.0:4318",
 )
 
 
@@ -170,7 +170,7 @@ def test_loopback_table(endpoint: str, expected: bool) -> None:
     assert otel_env.is_loopback(endpoint) is expected
 
 
-@pytest.mark.parametrize("endpoint", ["http://127.0.0.1.evil.com", "http://localhost.evil.com"])
+@pytest.mark.parametrize("endpoint", ["https://127.0.0.1.evil.com", "https://localhost.evil.com"])
 def test_a_lookalike_loopback_name_gets_the_headers_line(endpoint: str) -> None:
     assert "OTEL_EXPORTER_OTLP_HEADERS" in shell(endpoint)
 
