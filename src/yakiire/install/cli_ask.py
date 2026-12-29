@@ -11,8 +11,8 @@ call it, so the three commands cannot differ.
   (a run that cannot ask) it declines, so an ask that only an override can answer ends in
   E_SECURITY_GATE, exit status 3. `--yes` together with `--no-scan` changes nothing about the
   override.
-* The gate ALWAYS runs. `--no-scan` never skips it: the gate decides every candidate, and for the
-  one tier that may be loosened it answers with an ask that only the override can approve.
+* The gate ALWAYS runs. `--no-scan` never skips it: the gate decides every candidate, and with the
+  gate of `yakiire.wiring` an item that was not scanned is refused at every tier.
 
 The two answerers are also the two fields `InstallDeps.asker` and `InstallDeps.override`: the
 engine builder (`cli_deps.engine_for`) copies them into the `InstallDeps` and nothing else reads

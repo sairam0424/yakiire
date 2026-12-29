@@ -1,8 +1,8 @@
 """`yakiire install [REF...]`: the one command of the install app (W9-U5a).
 
-NOT REGISTERED: `src/yakiire/cli.py` is not edited. `install_command` is the command function
-over the inert `default_deps()`; wave 15 mounts it with `app.command("install")(install_command)`
-or, with real dependencies, `app.command("install")(bind_install_command(deps))`.
+`install_command` is the command function over the inert `default_deps()`. The root command
+(`yakiire.cli`) mounts the install command that `yakiire.install.cli.build_install_apps` returns
+over the dependencies of `yakiire.wiring.apps`.
 `build_install_app(deps)` is the same command as a one-command Typer app.
 
 WHAT A RUN DOES. With no REF the request IS the whole effective configuration
@@ -425,7 +425,7 @@ def bind_install_command(deps: InstallCliDeps) -> Callable[..., None]:
     return install_command
 
 
-# The command over the inert dependencies; a later wave mounts it, or its bound twin.
+# The command over the inert dependencies; the root command mounts a bound twin.
 install_command = bind_install_command(default_deps())
 
 
