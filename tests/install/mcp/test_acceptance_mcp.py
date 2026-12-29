@@ -2,9 +2,9 @@
 
 Each test runs `call` through `build_mcp_app` with the fakes of `adapters_cli` and a REAL
 `EventWriter` over an in-memory database of the real schema, so "absent from `ins_event`" is read
-back from the rows, not from a recorder. What these legs cannot prove stays pending in the
-manifest with its reason in `deferred.BUILD_RISKS`: a real in-memory MCP server (19), a real
-socket (20) and the Authorization header on the wire (26).
+back from the rows, not from a recorder. The owner deferred three further parts, listed in
+`deferred.DEFERRED` with their reasons: a real in-memory MCP server (19), a real socket (20) and
+the Authorization header on the wire (26).
 
 The AT value `tok` is also a part of ordinary words (the message "token file", the test names in
 the temp paths), so a plain substring test on it would fail on a clean run. A token counts as
@@ -55,8 +55,8 @@ EXIT_USAGE: Final = 2
 EXIT_DENIED: Final = 3
 EXIT_TRANSPORT: Final = 4
 LANDED_PARTS: Final = frozenset({"19/fake-client", "20/fake-client", "26/token-file"})
-PENDING_PARTS: Final = frozenset({"19/in-memory-server", "20/real-socket", "26/wire-header"})
-OWNED_PARTS: Final = frozenset(LANDED_PARTS | PENDING_PARTS)
+DEFERRED_PARTS: Final = frozenset({"19/in-memory-server", "20/real-socket", "26/wire-header"})
+OWNED_PARTS: Final = frozenset(LANDED_PARTS | DEFERRED_PARTS)
 TESTS_INSTALL_ROOT: Final = Path(__file__).resolve().parents[1]
 
 
@@ -268,22 +268,23 @@ def defined_function_names() -> set[str]:
     return names
 
 
-def test_the_manifest_lands_the_three_fake_client_parts_and_keeps_the_others_pending() -> None:
+def test_the_manifest_lands_the_three_fake_client_parts_and_defers_the_others() -> None:
     assert {part: 15 for part in OWNED_PARTS} == adapters.OWNED
     assert adapters.LANDED == LANDED_PARTS
-    assert adapters.PENDING == PENDING_PARTS
-    assert adapters.LANDED.isdisjoint(adapters.PENDING)
-    assert frozenset(adapters.OWNED) == adapters.LANDED | adapters.PENDING
+    assert not adapters.PENDING
+    assert frozenset(adapters.OWNED) & frozenset(deferred.DEFERRED) == DEFERRED_PARTS
+    assert adapters.LANDED.isdisjoint(DEFERRED_PARTS)
+    assert frozenset(adapters.OWNED) == adapters.LANDED | DEFERRED_PARTS
 
 
-def test_every_pending_part_keeps_a_non_empty_build_risk_reason() -> None:
-    for part in adapters.PENDING:
+def test_every_deferred_part_keeps_a_non_empty_build_risk_reason() -> None:
+    for part in DEFERRED_PARTS:
         assert deferred.BUILD_RISKS[part].strip(), part
 
 
-def test_every_landed_part_has_a_test_and_no_pending_part_has_one() -> None:
+def test_every_landed_part_has_a_test_and_no_deferred_part_has_one() -> None:
     names = defined_function_names()
     for part in adapters.LANDED:
         assert any(name.startswith(prefix_of(part)) for name in names), part
-    for part in adapters.PENDING:
+    for part in DEFERRED_PARTS:
         assert not any(name.startswith(prefix_of(part)) for name in names), part

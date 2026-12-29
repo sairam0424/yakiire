@@ -182,6 +182,10 @@ def test_install_and_telemetry_check_the_files_and_print_no_path(
     assert [text for text in said if "/" in text or str(tmp_path) in text] == []
     text_run = _assert_only_read(machine)
     assert "skip scan: not built in this version" in text_run.stdout
+    assert str(machine.state) not in run.stderr
+    assert str(machine.state) not in text_run.stderr
+    lines = text_run.stdout.splitlines()
+    assert [line for line in lines if str(machine.state) in line and " core." not in line] == []
 
 
 def _change_the_skill(machine: Machine, folder: Path) -> None:
