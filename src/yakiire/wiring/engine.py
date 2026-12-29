@@ -171,8 +171,8 @@ def _shared_hash(row: InstalledRow) -> Mapping[Path, str | None]:
 
 
 def _disk_of(conn: sqlite3.Connection) -> Mapping[Path, str | None]:
-    """The hash seen now at each recorded target that is intact, drifted, missing or linked, None
-    when it is gone."""
+    """The hash seen now at each recorded target that is intact, drifted or missing, None when it
+    is gone; a linked one gets what `_shared_hash` gives."""
     found: dict[Path, str | None] = {}
     for entry in _observation(conn).entries:
         if entry.state == "linked":
