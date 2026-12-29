@@ -20,6 +20,7 @@ nothing that identifies the machine, so every text field is checked when the rec
 
 import json
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -64,6 +65,7 @@ CHANGE_KINDS: Final[tuple[str, ...]] = get_args(ChangeKind)
 
 _MK_CHECK_ID: Final = re.compile(r"MK-[0-9]{3}")
 _MK_DRIVE: Final = re.compile(r"[A-Za-z]:")
+_MK_BIDI: Final = frozenset({"LRE", "RLE", "PDF", "LRO", "RLO", "LRI", "RLI", "FSI", "PDI"})
 _MK_BLANKS: Final = re.compile(r"\s+")
 _MK_MD_SPECIAL: Final = re.compile(r"([\\`*_|\[\]~])")
 _DOT_SEGMENTS: Final = frozenset({"", ".", ".."})
@@ -100,9 +102,22 @@ def _is_line(text: str, limit: int) -> bool:
     return 0 < len(text) <= limit and text.isprintable()
 
 
+def _joined(text: str) -> str:
+    """`text` without the characters `_is_invisible` names, so that a secret they split stands
+    whole when the report is redacted."""
+    if text.isprintable():
+        return text
+    return "".join(char for char in text if not _is_invisible(char))
+
+
+def _is_invisible(char: str) -> bool:
+    """A format character other than the bidirectional embeddings, overrides and isolates."""
+    return unicodedata.category(char) == "Cf" and unicodedata.bidirectional(char) not in _MK_BIDI
+
+
 def _one_line(text: str, limit: int = MAX_MESSAGE_CHARS) -> str:
     """The text on one line: blanks and control characters become one space, then cut to `limit`."""
-    spaced = "".join(char if char.isprintable() else " " for char in text)
+    spaced = "".join(char if char.isprintable() else " " for char in _joined(text))
     flat = _MK_BLANKS.sub(" ", spaced).strip()
     if len(flat) <= limit:
         return flat
@@ -117,7 +132,9 @@ def _safe_path(path: str) -> str:
     absolute path, an empty segment and a `.` or `..` segment are left as they are, so the record
     refuses them: they are a defect of the check, not of a file name.
     """
-    repaired = "".join("?" if char == "\\" or not char.isprintable() else char for char in path)
+    repaired = "".join(
+        "?" if char == "\\" or not char.isprintable() else char for char in _joined(path)
+    )
     if _MK_DRIVE.match(repaired) is not None:
         repaired = repaired[0] + "?" + repaired[2:]
     if len(repaired) > MAX_PATH_CHARS:

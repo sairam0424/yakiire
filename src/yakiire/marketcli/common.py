@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, NoReturn
 import typer
 
 from yakiire.core.errors import YakiireError
+from yakiire.core.redact import redact_text
 
 if TYPE_CHECKING:
     from yakiire.market.config_model import MarketConfig
@@ -126,7 +127,8 @@ def linked_below(root: Path, target: Path) -> bool:
 
 
 def _fail(message: object, code: int) -> NoReturn:
-    echo(f"error: {message}", err=True)
+    # a message can quote what a checked file holds
+    echo(f"error: {redact_text(str(message))}", err=True)
     raise typer.Exit(code)
 
 

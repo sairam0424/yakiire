@@ -33,6 +33,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Final
 
+from yakiire.core.redact import redact_text
 from yakiire.market.checks.issues import plugin_label, unique_findings
 from yakiire.market.ci_model import CheckContext
 from yakiire.market.manifest_file import MANIFEST_DIR, MANIFEST_FILE, read_plugin_manifest
@@ -76,8 +77,9 @@ def range_is_allowed(text: str) -> bool:
 
 
 def _shown(text: str) -> str:
-    cut = text[:MAX_SHOWN_CHARS]
-    return f"'{cut}...'" if len(text) > MAX_SHOWN_CHARS else f"'{cut}'"
+    safe = redact_text(text)
+    cut = safe[:MAX_SHOWN_CHARS]
+    return f"'{cut}...'" if len(safe) > MAX_SHOWN_CHARS else f"'{cut}'"
 
 
 def _plugins_by_name(plugins: Sequence[PluginRecord]) -> Mapping[str, PluginRecord]:
@@ -239,7 +241,7 @@ def _cycle_findings(ctx: CheckContext) -> tuple[CheckFinding, ...]:
         chosen = [selected[name] for name in members if name in selected]
         if not cyclic or not chosen:
             continue
-        shown = ", ".join(name[:MAX_SHOWN_CHARS] for name in members)
+        shown = ", ".join(redact_text(name)[:MAX_SHOWN_CHARS] for name in members)
         text = (
             f"plugin {shown} depends on itself"
             if len(members) == 1

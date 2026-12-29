@@ -36,6 +36,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Final
 
+from yakiire.core.redact import redact_text
 from yakiire.core.strictyaml import load_mapping
 from yakiire.market.area import is_owner_token
 from yakiire.market.config_model import (
@@ -100,8 +101,9 @@ def _refusal(message: str) -> ConfigError:
 
 
 def _shown(key: object) -> str:
-    printable = "".join(char for char in str(key) if char.isprintable())
-    return printable[:MAX_SHOWN_KEY_CHARS]
+    # redacted on both sides: an unprintable character can stand before or inside a token
+    printable = "".join(char for char in redact_text(str(key)) if char.isprintable())
+    return redact_text(printable)[:MAX_SHOWN_KEY_CHARS]
 
 
 class _Reader:

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Annotated, Final
 
 import typer
 
+from yakiire.core.redact import redact_text
 from yakiire.marketcli import common, identity, inputs, ports
 
 if TYPE_CHECKING:
@@ -151,16 +152,22 @@ def _require_committed(head: _Head, root: Path) -> None:
             )
 
 
-def _check_reason(reason: str, limit: int) -> None:
-    """The rule the library holds a reason to, asked before anything is read."""
+def _check_reason(reason: str, limit: int) -> str:
+    """The reason as it is written: held to the rule of the library before anything is read, then
+    with what looks like a secret redacted, because a commit keeps it.
+    """
     if not reason.strip() or len(reason) > limit or not reason.isprintable():
         common.usage(f"reason must be printable text of 1 to {limit} characters")
+    return redact_text(reason, limit)
 
 
 def _check_replacement(replaced_by: str, plugin: str) -> None:
     """The rule the library holds `--replaced-by` to, asked before anything is read."""
     from yakiire.market.layout import MK_KEBAB, PLUGIN_NAME_MAX
 
+    if redact_text(replaced_by) != replaced_by:
+        # a commit would keep it and can be pushed
+        common.usage("replaced_by looks like a secret and is not written")
     if len(replaced_by) > PLUGIN_NAME_MAX or MK_KEBAB.fullmatch(replaced_by) is None:
         common.usage("replaced_by must be a kebab-case plugin name")
     if replaced_by == plugin:
@@ -264,7 +271,7 @@ def demote(
     if reason is not None:
         from yakiire.market.evidence_write import REASON_MAX_CHARS
 
-        _check_reason(reason, REASON_MAX_CHARS)
+        reason = _check_reason(reason, REASON_MAX_CHARS)
     if signals_file is None:
         raise common.Unavailable("live signals")
     who = identity.identity_from_env()
@@ -310,7 +317,7 @@ def retire(
         common.usage("--reason is needed")
     from yakiire.market.area import MAX_REASON_CHARS
 
-    _check_reason(reason, MAX_REASON_CHARS)
+    reason = _check_reason(reason, MAX_REASON_CHARS)
     if replaced_by is not None:
         _check_replacement(replaced_by, plugin)
     who = identity.identity_from_env()

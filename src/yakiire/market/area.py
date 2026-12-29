@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Final, Literal
 
+from yakiire.core.redact import redact_text
 from yakiire.core.strictyaml import load_mapping
 from yakiire.market.errors import ConfigError
 
@@ -152,8 +153,9 @@ def _refusal(source: str, message: str) -> ConfigError:
 
 
 def _shown(key: object) -> str:
-    printable = "".join(char for char in str(key) if char.isprintable())
-    return printable[:MAX_SHOWN_KEY_CHARS]
+    # redacted on both sides: an unprintable character can stand before or inside a token
+    printable = "".join(char for char in redact_text(str(key)) if char.isprintable())
+    return redact_text(printable)[:MAX_SHOWN_KEY_CHARS]
 
 
 def _load(text: str, source: str) -> Mapping[str, object]:

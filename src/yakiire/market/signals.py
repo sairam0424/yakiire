@@ -12,6 +12,7 @@ that was found. An unknown key is named by its own text (printable, 40 character
 
 PROPOSALS where the spec is silent, all recorded in the unit notes:
 - a count is a whole number from 0 up to 10**9, so that a later float conversion cannot overflow;
+- the provenance level is a whole number from 0 to 3, the levels of the scale;
 - `lint.nonblocking_passed` may not exceed `lint.nonblocking_total`, as the other pairs;
 - names are kebab case, 64 characters at most; the version is `X.Y.Z`; a model id follows the
   rule of the configuration (lowercase `[a-z0-9._:-]`, 3 to 128 characters, one digit at least),
@@ -27,6 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, Final, Protocol, runtime_checkable
 
+from yakiire.core.redact import redact_text
 from yakiire.market.area import is_owner_token
 from yakiire.market.errors import SignalsFileError, SignalsUnavailable
 from yakiire.market.gate_models import (
@@ -55,6 +57,7 @@ __all__ = [
 SOURCE: Final = "signals file"
 MAX_SIGNALS_BYTES: Final = 1_048_576
 MAX_COUNT: Final = 10**9
+MAX_PROVENANCE_LEVEL: Final = 3
 MAX_SHOWN_KEY_CHARS: Final = 40
 MAX_NAME_CHARS: Final = 64
 MAX_OWNER_CHARS: Final = 254
@@ -118,8 +121,9 @@ def _refusal(message: str) -> SignalsFileError:
 
 
 def _shown(key: object) -> str:
-    printable = "".join(char for char in str(key) if char.isprintable())
-    return printable[:MAX_SHOWN_KEY_CHARS]
+    # redacted on both sides: an unprintable character can stand before or inside a token
+    printable = "".join(char for char in redact_text(str(key)) if char.isprintable())
+    return redact_text(printable)[:MAX_SHOWN_KEY_CHARS]
 
 
 def _dotted(path: str, key: str) -> str:
@@ -195,11 +199,9 @@ def _array(value: object, path: str) -> Sequence[Any]:
     return value
 
 
-def _count(value: object, path: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise _refusal(f"{path} must be a whole number from 0 to {MAX_COUNT}")
-    if not 0 <= value <= MAX_COUNT:
-        raise _refusal(f"{path} must be a whole number from 0 to {MAX_COUNT}")
+def _count(value: object, path: str, cap: int = MAX_COUNT) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= cap:
+        raise _refusal(f"{path} must be a whole number from 0 to {cap}")
     return value
 
 
@@ -427,7 +429,7 @@ def _evidence(data: Mapping[str, Any]) -> GateEvidence:
             data["median_tokens_per_use"], "median_tokens_per_use"
         ),
         scan=_scan(data["scan"]),
-        provenance_level=_count(data["provenance_level"], "provenance_level"),
+        provenance_level=_count(data["provenance_level"], "provenance_level", MAX_PROVENANCE_LEVEL),
         maintainers=_distinct_list(data["maintainers"], "maintainers", _owner, "a maintainer"),
         readme_has_rollback=_flag(data["readme_has_rollback"], "readme_has_rollback"),
         weekly_quality=_weekly_quality(data["weekly_quality"]),

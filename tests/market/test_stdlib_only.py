@@ -35,6 +35,7 @@ PURE_PREFIXES: Final = (
     "yakiire.core.canonical_json",
     "yakiire.core.strictyaml",
     "yakiire.core.clock",
+    "yakiire.core.redact",
 )
 IMPURE_ROWS: Final[dict[str, tuple[str, ...]]] = {
     "gitexec": ("yakiire.core.proc",),
@@ -97,7 +98,7 @@ def test_every_market_module_imports_only_what_its_row_allows() -> None:
 
 def test_the_table_has_the_three_impure_rows_and_the_pure_prefixes_of_the_contract() -> None:
     assert sorted(IMPURE_ROWS) == ["discover", "gitexec", "signal_adapters"]
-    assert len(PURE_PREFIXES) == len(set(PURE_PREFIXES)) == 6
+    assert len(PURE_PREFIXES) == len(set(PURE_PREFIXES)) == 7
     assert all(prefix.startswith("yakiire.") for prefix in PURE_PREFIXES)
 
 
