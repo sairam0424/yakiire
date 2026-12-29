@@ -940,6 +940,42 @@ T21: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T22 (28 December 2026): two telemetry fixes, the rendered endpoint and the install
+# drain. The owner's answers of 28 December 2026 ("Approve", twice). The base is main as merged
+# with PR #61.
+T22: Final = Tranche(
+    name="T22",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/telemetry/otel_env.py": (
+                "OD25: owner-approved 28 December 2026, tranche T22, the rendered endpoint is "
+                "the loopback address, never remote plain http"
+            ),
+            "src/yakiire/telemetry/inv_write.py": (
+                "OD25: owner-approved 28 December 2026, tranche T22, a drained install event "
+                "keeps the plugin in its skill key"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/telemetry/pipeline/test_otel_env.py": (
+                "OD25: owner-approved 28 December 2026, tranche T22, plain http to a remote "
+                "host is now refused"
+            ),
+            "tests/telemetry/pipeline/test_cli_pipeline_env.py": (
+                "OD25: owner-approved 28 December 2026, tranche T22, localhost is now "
+                "rendered as 127.0.0.1"
+            ),
+            "tests/telemetry/pipeline/test_otel_env_hostile.py": (
+                "OD25: owner-approved 28 December 2026, tranche T22, the IPv6 loopback over "
+                "plain http is now refused"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -960,6 +996,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T19,
     T20,
     T21,
+    T22,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
