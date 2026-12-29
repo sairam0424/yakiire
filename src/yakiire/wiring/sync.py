@@ -3,9 +3,9 @@
 `sync_app_for(ambient)` is `cli_sync.build_sync_app` over `sync_deps_factory(ambient)`.
 
 THE STATE FOLDER is the first thing sync_deps_factory checks, as the lock commands that write
-check it (write_home): a missing one is made private. One that is not safe ends the run as a
-usage error before local.yaml is read, the database is opened or anything is fetched, and it is
-left as it is.
+check it (write_home): a missing one is made private when its parent folder exists. One that is
+not safe ends the run as a usage error before local.yaml is read, the database is opened or
+anything is fetched, and it is left as it is.
 
 THE MARKETPLACE comes only from `<state folder>/local.yaml`. Its name, url and ref are checked
 with the rules of the sync and recorded in the store before the sync reads the rows, and only that
