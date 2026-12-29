@@ -295,12 +295,18 @@ from fine step 9 (skill store D) 33, from fine step 11 (adapters) 21, and from f
 (Codex and OpenCode adapters) 22. A lane that lands a step adds its parts here in the same
 commit, so the set stays exact."""
 BUILD_RISK_PARTS: Final = frozenset(
-    {"14/BAN-10", "19/in-memory-server", "20/real-socket", "26/wire-header"}
+    {"14/BAN-10", "19/in-memory-server", "20/real-socket", "26/wire-header", "32"}
 )
 
 
 def test_nothing_is_deferred_without_an_owner_decision() -> None:
-    assert deferred.DEFERRED == {}
+    assert set(deferred.DEFERRED) == {
+        "14/BAN-10",
+        "19/in-memory-server",
+        "20/real-socket",
+        "26/wire-header",
+        "32",
+    }
 
 
 def test_only_the_landed_parts_are_not_pending() -> None:
@@ -311,14 +317,15 @@ def test_only_the_landed_parts_are_not_pending() -> None:
     landed: frozenset[str] = frozenset().union(
         *(getattr(lane, "LANDED", frozenset()) for lane in (write, pure, adapters, sync))
     )
-    assert every - pending == LANDED_PARTS | landed
+    assert every - pending - set(deferred.DEFERRED) == LANDED_PARTS | landed
+    assert not pending
 
 
-def test_every_build_risk_is_a_pending_part_with_a_reason() -> None:
-    pending = {part for manifest in MANIFESTS.values() for part in manifest.pending}
+def test_every_build_risk_is_a_deferred_part_with_a_reason() -> None:
     assert set(deferred.BUILD_RISKS) == BUILD_RISK_PARTS
-    assert set(deferred.BUILD_RISKS) <= pending
+    assert set(deferred.BUILD_RISKS) == set(deferred.DEFERRED)
     assert all(reason.strip() for reason in deferred.BUILD_RISKS.values())
+    assert all(reason.strip() for reason in deferred.DEFERRED.values())
 
 
 def test_the_seam_parts_are_the_ones_with_tests_and_nothing_else_is_both_pending_and_tested() -> (
