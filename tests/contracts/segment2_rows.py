@@ -845,6 +845,159 @@ T16: Final = Tranche(
     ),
 )
 
+# Tranche T17 (28 December 2026): fixes for what the cross-lane contract tests turned up,
+# the owner's answers of 28 December 2026 ("All 13", "Yes, add the row", "Yes, stop them").
+# The base is main as merged with PR #57.
+T17: Final = Tranche(
+    name="T17",
+    base="79f6ce944556fb40f30c53a5e229bd0239246044",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/cli_baseline.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, a token-shaped reason or "
+                "name is not written into the baseline file"
+            ),
+            "src/yakiire/marketcli/cmd_moves.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, the reason of a "
+                "retirement or tier move is redacted before it is written"
+            ),
+            "src/yakiire/marketcli/cmd_ci.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, the report of market ci "
+                "redacts what it quotes"
+            ),
+            "src/yakiire/marketcli/common.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, market error messages "
+                "redact what they quote"
+            ),
+            "src/yakiire/market/config.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, an echoed configuration "
+                "key is redacted before it is cut"
+            ),
+            "src/yakiire/market/area.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, an echoed area key is "
+                "redacted before it is cut"
+            ),
+            "src/yakiire/market/signals.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, echoed text is redacted "
+                "before it is cut, and a provenance level is 0 to 3"
+            ),
+            "src/yakiire/market/checks/manifest.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, a quoted manifest value "
+                "is redacted before it is cut"
+            ),
+            "src/yakiire/market/checks/version.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, a quoted version value "
+                "is redacted before it is cut"
+            ),
+            "src/yakiire/market/checks/deps.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, a quoted dependency "
+                "value is redacted before it is cut"
+            ),
+            "src/yakiire/market/checks/evals.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, a quoted eval value is "
+                "redacted before it is cut"
+            ),
+            "src/yakiire/security/rules/view.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, a scan excerpt is masked "
+                "before it is cut"
+            ),
+            "src/yakiire/core/lint/runner.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, lint messages and data "
+                "redact what they quote"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/market/test_signals_parse.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, provenance_level is "
+                "bounded at 3, not at the count cap"
+            ),
+            "tests/contracts/test_s05_docs_truth.py": (
+                "OD25: owner-approved 28 December 2026, tranche T17, serve and ingest store "
+                "nothing under DO_NOT_TRACK or YAKIIRE_TELEMETRY=off"
+            ),
+        }
+    ),
+)
+
+# Tranche T18 (28 December 2026): more of those fixes, at places that cut text,
+# the owner's later answers of 28 December 2026 ("Yes, 3 files", "Yes, direct import", "Yes,
+# close it", "Yes, add it").
+# The base is main as merged with PR #60.
+T18: Final = Tranche(
+    name="T18",
+    base="566af3b7e07a8c3bbdc04141dce145f4be1e98a9",
+    src=MappingProxyType(
+        {
+            "src/yakiire/core/lint/rules/fields.py": (
+                "OD25: owner-approved 28 December 2026, tranche T18, quoted text is redacted "
+                "before it is cut"
+            ),
+            "src/yakiire/core/skillfmt/frontmatter.py": (
+                "OD25: owner-approved 28 December 2026, tranche T18, quoted keys and hints "
+                "are redacted before they are cut"
+            ),
+            "src/yakiire/core/lint/commands.py": (
+                "OD25: owner-approved 28 December 2026, tranche T18, lint stages redacts the "
+                "name it prints"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/market/test_stdlib_only.py": (
+                "OD25: owner-approved 28 December 2026, tranche T18, market modules may "
+                "import the redactor"
+            ),
+            "tests/security/test_rules_instruction_excerpt_window.py": (
+                "OD25: owner-approved 28 December 2026, tranche T18, a random-looking run cut "
+                "by the window is masked"
+            ),
+            "tests/telemetry/pipeline/support.py": (
+                "OD25: owner-approved 28 December 2026, tranche T18, tests unset DO_NOT_TRACK "
+                "and YAKIIRE_TELEMETRY"
+            ),
+        }
+    ),
+)
+
+# Tranche T23 (28 December 2026): more places that print a token-shaped value, and two tests
+# that now clear the environment switches. The owner's answers of 28 December 2026 (all three;
+# "Approve"). The base is main as merged with PR #61.
+T23: Final = Tranche(
+    name="T23",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/core/lint/config.py": (
+                "OD25: owner-approved 28 December 2026, tranche T23, a lint configuration "
+                "error redacts the key and rule id it quotes"
+            ),
+            "src/yakiire/supplychain/lock_check_cmd.py": (
+                "OD25: owner-approved 28 December 2026, tranche T23, lock check redacts the "
+                "name it echoes"
+            ),
+            "src/yakiire/market/report.py": (
+                "OD25: owner-approved 28 December 2026, tranche T23, the text of a finding is "
+                "joined before its characters are flattened"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/w2_ct_world.py": (
+                "OD25: owner-approved 28 December 2026, tranche T23, the shared world clears "
+                "DO_NOT_TRACK and YAKIIRE_TELEMETRY"
+            ),
+            "tests/contracts/test_w2_ct_12_redaction.py": (
+                "OD25: owner-approved 28 December 2026, tranche T23, the fixture clears "
+                "DO_NOT_TRACK and YAKIIRE_TELEMETRY"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -862,6 +1015,9 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T14,
     T15,
     T16,
+    T17,
+    T18,
+    T23,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))

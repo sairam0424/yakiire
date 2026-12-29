@@ -211,6 +211,27 @@ PINS: Final = {
         "test_rows": 34,
         "test_digest": "6abff05b337a9550a2453386a4718a4c7523f26b0b93990dd368d1b5c1693aa5",
     },
+    "T17": {
+        "base": "79f6ce944556fb40f30c53a5e229bd0239246044",
+        "src_rows": 13,
+        "src_digest": "b5d589d90fe9198dc8852756f97aaaca8e42ede5737cec32725b9a4139490468",
+        "test_rows": 2,
+        "test_digest": "6212813678115f1213c64322fc5a57d09d40ad864ba62edf0bc1db4422cb2ee5",
+    },
+    "T18": {
+        "base": "566af3b7e07a8c3bbdc04141dce145f4be1e98a9",
+        "src_rows": 3,
+        "src_digest": "776f27e4b17048aef89207ecf07a45beb0dfa244470e3933cf4492d05f620238",
+        "test_rows": 3,
+        "test_digest": "e46804dafe1434f01d34e1af390853260bb7c85284b2b8a6858d3c6ea1328a9d",
+    },
+    "T23": {
+        "base": "6be4157de9b028b760911cf9158394ec5c9abcc0",
+        "src_rows": 3,
+        "src_digest": "ec7a03df23b97ebf18805c2ad6f2fba9883f31c79f7b27eea4b3b3edef7ff7dc",
+        "test_rows": 2,
+        "test_digest": "4ed2b1a6aa7a95856e2d629c0c15e4049aacc0b8b14d3e35bd323eebb4631b70",
+    },
 }
 
 # The JSON files a tranche may name, each written out: never a suffix, never a folder.
