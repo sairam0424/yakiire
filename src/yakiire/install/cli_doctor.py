@@ -5,8 +5,8 @@ the context, all of its checks skip. The command passes only `--home`, so this m
 folder out the way the rest of the tool does (`--home`, else `$YAKIIRE_HOME`, else `~/.yakiire`).
 It is named `cli_*` because those are the modules of this package that may read the process.
 
-Some checks give a hint that says to run `yakiire install`. That command is not wired in this
-version, so those hints are dropped here: they would send the reader to a command that refuses.
+Some checks give a hint that says to run `yakiire install`. That command refuses until a
+marketplace is configured in `local.yaml` and synced, so those hints are dropped here.
 """
 
 from dataclasses import replace

@@ -1,10 +1,9 @@
 """The plugin and skill apps: `add`, `remove`, `list` and `info` of one kind of item (W9-U5b).
 
-NOT REGISTERED: `src/yakiire/cli.py` is not edited. `build_plugin_app(deps)` and
-`build_skill_app(deps)` each return a Typer app of four commands over the injected dependencies
-(`deps` None is the inert `default_deps()`, so every command ends in the refusal "not wired in this
-build" until a later wave writes the composition root). Every command takes its own `--home`,
-`--cwd`, `--json` or `--format` and `-q`.
+`build_plugin_app(deps)` and `build_skill_app(deps)` each return a Typer app of four commands over
+the injected dependencies. The root command passes those of `yakiire.wiring.apps`; `deps` None is
+the inert `default_deps()`, so every command ends in the refusal "not wired in this build". Every
+command takes its own `--home`, `--cwd`, `--json` or `--format` and `-q`.
 
 ADD takes the flags of `yakiire install` minus `--prune` and `--frozen`, and it is the same call as
 `install plugin:NAME` or `install skill:NAME`, not a copy of its rules: a skill goes through
