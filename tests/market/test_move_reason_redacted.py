@@ -12,11 +12,11 @@ from tests.market.test_cli_moves import (
     CI_VARIABLES,
     DOWN_BRANCH,
     EMAIL,
-    PASS_SIGNALS,
     Checkout,
     _checkout,
     _commit_text,
     _git,
+    _measured,
     _paths,
     _printed_commit,
     _read,
@@ -73,7 +73,7 @@ def test_the_reason_of_a_demotion_is_written_redacted(
 ) -> None:
     checkout = _checkout(tmp_path, monkeypatch, core=True)
 
-    result = _run(checkout, *DEMOTE, "--reason", REASON, "--signals-file", str(PASS_SIGNALS))
+    result = _run(checkout, *DEMOTE, "--reason", REASON, "--signals-file", str(_measured(tmp_path)))
     written = _written(checkout, _printed_commit(result, DOWN_BRANCH))
 
     assert TOKEN not in written
