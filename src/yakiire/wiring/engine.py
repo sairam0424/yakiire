@@ -9,6 +9,10 @@ five adapters, the gate, the apply context, the withdraw sink and the two lock f
 RESOURCES. The database and the gate's read-only view are entered on `resources`; the caller
 closes it when the command is over.
 
+DATABASE. A `yakiire.db` that is there is opened with the engine. One that is not there yet is
+made by the first use of the connection, and reading what it records is no use of it: a command
+that only reads makes neither the state folder nor the database.
+
 THE GATE. It is the supply chain gate (`install.gate_s12`) wrapped in the member-revocation
 gate. A run with `--no-scan` asks the same gate, which allows nothing it did not scan. With a
 synced copy, the gate and the lock verifier are both given the capped catalog, to look up the
@@ -23,13 +27,14 @@ Every engine import stays inside a function, so importing this module loads no e
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 from yakiire.wiring.context import (
     child_environ,
@@ -97,17 +102,53 @@ def _lock_deps(ambient: Ambient, roots: Roots, clock: Clock) -> LockDeps:
     )
 
 
-def _open_database(roots: Roots, lock_deps: LockDeps, resources: ExitStack) -> sqlite3.Connection:
-    """The `yakiire.db` of a safe state folder, closed with `resources`."""
+class _OnFirstUse:
+    """Stands for an object until something is asked of it, and only then makes it. It is made
+    again when `state` gives another answer than it did."""
+
+    __slots__ = ("_made", "_state")
+
+    def __init__(self, made: Callable[[], object], state: Callable[[], object]) -> None:
+        self._made = functools.cache(lambda _: made())
+        self._state = state
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._made(self._state()), name)
+
+
+def _on_first_use[T](made: Callable[[], T], state: Callable[[], object] = lambda: None) -> T:
+    """What `made` returns, made when it is first used (and again when `state` changes)."""
+    return cast("T", _OnFirstUse(made, state))
+
+
+def _database(
+    roots: Roots, lock_deps: LockDeps, resources: ExitStack
+) -> tuple[sqlite3.Connection, Callable[[], Observation]]:
+    """The connection to the `yakiire.db` of a safe state folder, closed with `resources`, and
+    the observation of what that database records (nothing while there is none)."""
     from yakiire.core.config import db_path
     from yakiire.core.db import open_db
+    from yakiire.core.folderhash import FolderHasher
+    from yakiire.install.observe import observe
+    from yakiire.install.store import read_install_rows
     from yakiire.supplychain.lock_context import write_home
 
     home = state_folder(roots)
-    write_home(home, lock_deps)
-    conn = open_db(db_path(home))
-    resources.callback(conn.close)
-    return conn
+    path = db_path(home)
+
+    def connect() -> sqlite3.Connection:
+        write_home(home, lock_deps)
+        opened = open_db(path)
+        resources.callback(opened.close)
+        return opened
+
+    conn = connect() if path.exists() else _on_first_use(connect)
+
+    def observation() -> Observation:
+        rows = read_install_rows(conn) if path.exists() else ()
+        return observe(rows, FolderHasher())
+
+    return conn, observation
 
 
 def _catalog_of(bundle: ConfigBundle) -> Catalog | None:
@@ -129,23 +170,27 @@ def _gate(
     no_scan: bool,
     warn: Callable[[str], None],
 ) -> InstallGate:
+    from yakiire.core.config import db_path
     from yakiire.install.gate_s12 import open_gate
     from yakiire.install.member_gate import MemberRevocationGate
 
     home = state_folder(roots)
-    opened = open_gate(home, lock_deps, no_scan=no_scan, catalog=catalog)
-    full: S12Gate = resources.enter_context(opened)
-    for note in full.policy_warnings:
+
+    def read() -> S12Gate:
+        opened = open_gate(home, lock_deps, no_scan=no_scan, catalog=catalog)
+        return resources.enter_context(opened)
+
+    def with_members(full: S12Gate) -> InstallGate:
+        return MemberRevocationGate(full, full.revoked)
+
+    first = read()
+    for note in first.policy_warnings:
         warn(note)
-    return MemberRevocationGate(full, full.revoked)
-
-
-def _observation(conn: sqlite3.Connection) -> Observation:
-    from yakiire.core.folderhash import FolderHasher
-    from yakiire.install.observe import observe
-    from yakiire.install.store import read_install_rows
-
-    return observe(read_install_rows(conn), FolderHasher())
+    path = db_path(home)
+    if path.exists():
+        return with_members(first)
+    # a gate reads the database that is there when it opens, so this one opens again when used
+    return _on_first_use(lambda: with_members(read()), path.exists)
 
 
 def _shared_hash(row: InstalledRow) -> Mapping[Path, str | None]:
@@ -170,11 +215,11 @@ def _shared_hash(row: InstalledRow) -> Mapping[Path, str | None]:
     return {row.target_path: manifest.folder_hash}
 
 
-def _disk_of(conn: sqlite3.Connection) -> Mapping[Path, str | None]:
+def _disk_of(observation: Callable[[], Observation]) -> Mapping[Path, str | None]:
     """The hash seen now at each recorded target that is intact, drifted or missing, None when it
     is gone; a linked one gets what `_shared_hash` gives."""
     found: dict[Path, str | None] = {}
-    for entry in _observation(conn).entries:
+    for entry in observation().entries:
         if entry.state == "linked":
             found = {**found, **_shared_hash(entry.row)}
         elif entry.state in _MEASURED:
@@ -187,7 +232,7 @@ def _install_deps(
     roots: Roots,
     choice: GateChoice,
     bundle: ConfigBundle,
-    conn: sqlite3.Connection,
+    database: tuple[sqlite3.Connection, Callable[[], Observation]],
     gate: InstallGate,
     clock: Clock,
 ) -> InstallDeps:
@@ -203,13 +248,14 @@ def _install_deps(
         marketplace_current=SyncLayout(state_folder(roots)).current,
     )
     marketplace = trusted_marketplace(roots)
+    conn, observation = database
     return InstallDeps(
         catalog_for=bundle.catalog_for,
         configured_marketplace="" if marketplace is None else marketplace.name or "",
         base_cfg=bundle.cfg,
         hosts=detect_all(build_adapters(adapter_deps), child_environ(ambient, roots)),
-        state_for=lambda: _observation(conn).state,
-        disk_for=partial(_disk_of, conn),
+        state_for=lambda: observation().state,
+        disk_for=partial(_disk_of, observation),
         adapters_for=lambda applier: build_adapters(
             AdapterDeps(adapter_deps.runner, adapter_deps.marketplace_current, applier)
         ),
@@ -247,6 +293,7 @@ def _skills_lock(
     roots: Roots, catalog: Catalog | None, lock_deps: LockDeps, resources: ExitStack
 ) -> LockVerifier | None:
     """The verifier of `skills.lock`, or None without that file or without a synced copy."""
+    from yakiire.core.config import db_path
     from yakiire.install.gate_s12 import catalog_trees, open_lock_verifier
     from yakiire.supplychain.lock_context import lock_path
 
@@ -256,8 +303,13 @@ def _skills_lock(
     if catalog is None or not (path.exists() or path.is_symlink()):
         return None
     trees = catalog_trees(catalog)
-    opened = open_lock_verifier(path, home, lock_deps, trees=trees, catalog=catalog)
-    return resources.enter_context(opened)
+
+    def read() -> LockVerifier:
+        opened = open_lock_verifier(path, home, lock_deps, trees=trees, catalog=catalog)
+        return resources.enter_context(opened)
+
+    database = db_path(home)
+    return read() if database.exists() else _on_first_use(read, database.exists)
 
 
 def engine_for(
@@ -282,12 +334,12 @@ def engine_for(
     now = SystemClock() if clock is None else clock
     bundle = config_for(roots, child_environ(ambient, roots))
     lock_deps = _lock_deps(ambient, roots, now)
-    conn = _open_database(roots, lock_deps, resources)
+    database = _database(roots, lock_deps, resources)
     catalog = _catalog_of(bundle)
     gate = _gate(roots, lock_deps, resources, catalog=catalog, no_scan=choice.no_scan, warn=warn)
-    ledger = ledger_for_apply(roots, conn, now, UlidGenerator(now))
+    ledger = ledger_for_apply(roots, database[0], now, UlidGenerator(now))
     return EngineParts(
-        install_deps=_install_deps(ambient, roots, choice, bundle, conn, gate, now),
+        install_deps=_install_deps(ambient, roots, choice, bundle, database, gate, now),
         withdraw=LedgerWithdrawSink(ledger),
         lock=_lock_snapshot(roots, warn),
         skills_lock=_skills_lock(roots, catalog, lock_deps, resources),

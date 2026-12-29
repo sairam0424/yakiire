@@ -5,8 +5,9 @@ import json
 import os
 import signal
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Annotated, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 import typer
 from typer.core import TyperCommand, TyperGroup
@@ -20,6 +21,9 @@ from yakiire.core.terminal import printable
 from yakiire.security.cli import register_scan_commands
 from yakiire.telemetry.cli import app as telemetry_app
 from yakiire.telemetry.cli import top, unused
+
+if TYPE_CHECKING:
+    from yakiire.install.cli import InstallApps
 
 
 def _show_version(value: bool) -> None:
@@ -361,28 +365,75 @@ app.add_typer(typer.Typer(cls=_DeferredMarket, short_help=_MARKET_SUMMARY), name
 # [wave 2 market (S02)] end
 #
 # [wave 2 install (S03)] begin
-# The six installer apps are mounted over their INERT dependencies: no composition root exists yet,
-# so every command of theirs refuses with "not wired in this build". A composition root must pass
-# `install.native_apply.SHIPPED_NATIVE_POLICY`.
+# The installer commands are mounted over the composition root, `yakiire.wiring`. The process is
+# read (`wiring.ambient.read_ambient`) when a command is first looked into, never when this module
+# is imported. What a command holds open is entered on one `ExitStack`, closed with its context.
+# A command line that asks for `--help` is answered over members that do nothing, so the help
+# text never depends on the home folder, the working folder or the environment.
+
+
+def _asks_for_help(args: list[str]) -> bool:
+    return "--help" in args
+
+
+def _wired_installer_apps(resources: ExitStack, *, help_only: bool) -> "InstallApps":
+    if help_only:
+        from yakiire.install.cli import build_install_apps
+
+        return build_install_apps()
+    from yakiire.wiring.ambient import read_ambient
+    from yakiire.wiring.apps import wired_apps
+
+    return wired_apps(read_ambient(), resources=resources)
+
+
+def _only_for_help(*args: Any, **kwargs: Any) -> Any:
+    raise typer.BadParameter("--help cannot be the value of an option")
 
 
 class _DeferredInstaller(_DeferredGroup):
     """One of `plugin`, `skill`, `agent`, `config` and `persona`, built when it is first needed."""
 
-    def _build(self) -> typer.Typer:
-        from yakiire.install.cli import build_install_apps
+    _help_only = False
 
-        group: typer.Typer = getattr(build_install_apps(), str(self.name))
+    @functools.cached_property
+    def _resources(self) -> ExitStack:
+        return ExitStack()
+
+    def _build(self) -> typer.Typer:
+        apps = _wired_installer_apps(self._resources, help_only=self._help_only)
+        group: typer.Typer = getattr(apps, str(self.name))
         return group
+
+    def make_context(
+        self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
+    ) -> Any:
+        self._help_only = _asks_for_help(args)
+        context = super().make_context(info_name, args, parent=parent, **extra)
+        context.call_on_close(self._resources.close)
+        return context
 
 
 class _DeferredSync(_DeferredGroup):
-    """The `sync` group, built from `yakiire.install.cli_sync` when it is first needed."""
+    """The `sync` group, built by `yakiire.wiring.sync` when it is first needed."""
+
+    _help_only = False
 
     def _build(self) -> typer.Typer:
-        from yakiire.install.cli_sync import sync_app
+        if self._help_only:
+            from yakiire.install.cli_sync import build_sync_app
 
-        return sync_app
+            return build_sync_app(_only_for_help, _only_for_help)
+        from yakiire.wiring.ambient import read_ambient
+        from yakiire.wiring.sync import sync_app_for
+
+        return sync_app_for(read_ambient())
+
+    def make_context(
+        self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
+    ) -> Any:
+        self._help_only = _asks_for_help(args)
+        return super().make_context(info_name, args, parent=parent, **extra)
 
     @property
     def params(self) -> list[Any]:
@@ -395,12 +446,26 @@ class _DeferredSync(_DeferredGroup):
 
 
 class _DeferredMcp(_DeferredGroup):
-    """The `mcp` group, built from `yakiire.install.mcp.cli_mcp` when it is first needed."""
+    """The `mcp` group of `yakiire.install.mcp.cli_mcp` over the wired members."""
 
     def _build(self) -> typer.Typer:
-        from yakiire.install.mcp.cli_mcp import mcp_app
+        from dataclasses import replace
 
-        return mcp_app
+        from yakiire.install.mcp.cli_mcp import build_mcp_app, default_deps
+        from yakiire.wiring.ambient import read_ambient
+        from yakiire.wiring.mcp import mcp_members
+
+        # the process is read when a command asks for a member, so `--help` reads nothing of it
+        members = functools.cache(lambda: mcp_members(read_ambient()))
+        return build_mcp_app(
+            replace(
+                default_deps(),
+                load_settings=lambda: members()["load_settings"](),
+                env=lambda: members()["env"](),
+                roots=lambda: members()["roots"](),
+                runner=lambda: members()["runner"](),
+            )
+        )
 
 
 # The one line each shows in the root `--help`: copies of the help of the commands, because reading
@@ -426,13 +491,18 @@ _MCP_SUMMARY: Final = (
 
 
 class _DeferredInstall(TyperCommand):
-    """The `install` command, built from `yakiire.install` when it is run or looked into."""
+    """The `install` command, built over `yakiire.wiring` when it is run or looked into."""
+
+    _help_only = False
+
+    @functools.cached_property
+    def _resources(self) -> ExitStack:
+        return ExitStack()
 
     @functools.cached_property
     def _real(self) -> TyperCommand:
-        from yakiire.install.cli import build_install_apps
-
-        real = typer.main.get_command(build_install_apps().install)
+        apps = _wired_installer_apps(self._resources, help_only=self._help_only)
+        real = typer.main.get_command(apps.install)
         assert isinstance(real, TyperCommand)
         return real
 
@@ -447,7 +517,10 @@ class _DeferredInstall(TyperCommand):
     def make_context(
         self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
     ) -> Any:
-        return self._real.make_context(info_name, args, parent=parent, **extra)
+        self._help_only = _asks_for_help(args)
+        context = self._real.make_context(info_name, args, parent=parent, **extra)
+        context.call_on_close(self._resources.close)
+        return context
 
 
 def _install_placeholder() -> None:
