@@ -8,7 +8,9 @@ only, and so is every engine module (contract section 10), so importing this mod
 THE ORDER IS FIXED and every step happens before the next one starts (contract sections 5 and 6):
 
 1. every option is validated: the tier (only `domain` and `external` can honour a baseline), the
-   reason (3 to 200 plain characters), the actor (`--as`, else `$YAKIIRE_ACTOR`, else `local`);
+   reason (3 to 200 plain characters), the actor (`--as`, else `$YAKIIRE_ACTOR`, else `local`).
+   The reason and the actor are redacted here, because both are written into the file, which is
+   meant to be committed: its bytes, their hash and the challenge are of the redacted text;
 2. the yakiire home is made safe for a write (`write_home`) BEFORE the report or anything else is
    read;
 3. the report is read through the safe reader (4 MiB) and must be a `yakiire.security.scan-report/1`
@@ -109,21 +111,27 @@ def _valid_tier(value: str | None) -> str:
 
 
 def _valid_reason(value: str | None) -> str:
-    """`value` when it is 3 to 200 plain characters that are not all blank."""
+    """`value` when it is 3 to 200 plain characters that are not all blank, redacted."""
+    from yakiire.security.baseline import REASON_MAX
+    from yakiire.security.redact import redact_text
+
     if value is None:
         raise BadUsage("--reason", "is required")
     text = plain_text("--reason", value)
     if len(text) < REASON_MIN_CHARS or not text.strip():
         raise BadUsage("--reason", "must be 3 to 200 characters of text")
-    return text
+    return redact_text(text, REASON_MAX)  # redacted, then cut: the marker can be the longer one
 
 
 def _actor(as_name: str | None, deps: "LockDeps") -> str:
-    """`--as`, else `$YAKIIRE_ACTOR`, else `local`; plain text, the resolved value included."""
+    """`--as`, else `$YAKIIRE_ACTOR`, else `local`; plain text, the resolved value included,
+    redacted."""
+    from yakiire.security.baseline import APPROVER_MAX
+    from yakiire.security.redact import redact_text
     from yakiire.supplychain.ledger import resolve_actor
 
     given = None if as_name is None else plain_text("--as", as_name)
-    return plain_text("actor", resolve_actor(given, deps.environ))
+    return redact_text(plain_text("actor", resolve_actor(given, deps.environ)), APPROVER_MAX)
 
 
 def _required_report(value: Path | None) -> Path:
