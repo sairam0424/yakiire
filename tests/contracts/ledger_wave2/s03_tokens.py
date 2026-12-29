@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, of, opt
+from tests.contracts.test_docs_ledger_checks import cmd, code, of, opt, val
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
 
@@ -41,7 +41,14 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", *_GROUPS, "yakiire sync", "persona set", "persona unset", "agent run"),
             cmd("", *_READERS),
             opt("agent run", "--no-exec"),
-            code("local.yaml", "user.yaml"),
+            val(
+                "plugin add",
+                "--mode auto",
+                "--mode native",
+                "--mode skills-dir",
+                allowed=("auto", "native", "skills-dir"),
+            ),
+            code("local.yaml", "user.yaml", ".claude/skills"),
         ),
     ),
     Entry(

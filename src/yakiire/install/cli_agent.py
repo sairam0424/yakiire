@@ -671,7 +671,7 @@ def _start(
 
 
 def run_agent(deps: InstallCliDeps, flags: RunFlags) -> None:
-    """Bring one agent in line with the configuration, then start it (see the module)."""
+    """Bring one agent in line with the configuration; this version starts no agent."""
     as_json = _is_json(flags.fmt, flags.as_json)
     agent = parse_agent(flags.agent)
     _refuse_option_pairs(flags, agent)

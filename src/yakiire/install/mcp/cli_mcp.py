@@ -1,9 +1,9 @@
 """The `mcp` command group: `call`, `list`, `search` and `register` over injected dependencies.
 
 `build_mcp_app(deps)` returns the Typer group; `mcp_app` is that group over `default_deps()`. The
-group is exposed and NOT registered: `yakiire.cli` does not import this module, and nothing else
-does (registration is a later wave with its README row). This is the one file of the lane that
-may import `typer` and `asyncio`, so `import yakiire` and `import yakiire.cli` stay cheap.
+root command (`yakiire.cli`) mounts it over the members of `yakiire.wiring.mcp`, and imports this
+module only when the group is built. This is the one file of the lane that may import `typer` and
+`asyncio`, so `import yakiire` and `import yakiire.cli` stay cheap.
 
 Everything the commands read from the process arrives through `McpCliDeps`: the settings, the
 environment mapping, the roots, the command runner, the client factory, the audit events and the
@@ -43,8 +43,8 @@ one `refused: <reason>` line on stderr and exits 1 (PROPOSAL); the file stays as
 PROPOSALS (each a one-line reversal): `list` without a server prints the server names, with one
 its tools; a tool line is `name` (or `server/name` in a search), then a tab and the description
 only when the description is not empty; `--json` output uses the same compact ASCII form as
-`call`; the default runner takes the empty environment of `default_deps` until registration
-wires a real one.
+`call`; the default runner takes the empty environment of `default_deps`, and `yakiire.wiring.mcp`
+supplies the runner of the root command.
 """
 
 import asyncio

@@ -519,7 +519,7 @@ _GROUP_SUMMARIES: Final = (
     ("skill", "Add, remove, list and inspect skills."),
     (
         "agent",
-        "List the known agents, detect the installed ones, or bring one up to date and run it.",
+        "List the known agents, detect the installed ones, or bring one up to date.",
     ),
     ("config", "Show, check and locate the effective configuration."),
     ("persona", "List, show, set and unset the persona."),

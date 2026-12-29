@@ -20,9 +20,7 @@ INSTALL_HELP: Final = (
 )
 PLUGIN_HELP: Final = "Add, remove, list and inspect plugins."
 SKILL_HELP: Final = "Add, remove, list and inspect skills."
-AGENT_HELP: Final = (
-    "List the known agents, detect the installed ones, or bring one up to date and run it."
-)
+AGENT_HELP: Final = "List the known agents, detect the installed ones, or bring one up to date."
 CONFIG_HELP: Final = "Show, check and locate the effective configuration."
 PERSONA_HELP: Final = "List, show, set and unset the persona."
 
@@ -54,8 +52,7 @@ COMMAND_HELP: Final[Mapping[str, str]] = MappingProxyType(
         "agent list": "List the agents this tool knows.",
         "agent detect": "Detect which agents are installed here and where each one is.",
         "agent run": (
-            "Bring one agent in line with the configuration, then start it. "
-            "Arguments after -- go to the agent."
+            "Bring one agent in line with the configuration. This version starts no agent."
         ),
         "config show": "Show the effective configuration.",
         "config validate": "Check the configuration layers and report every problem.",

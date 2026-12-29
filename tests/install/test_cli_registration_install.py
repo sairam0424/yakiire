@@ -161,7 +161,7 @@ def test_mcp_without_a_gateway_is_a_usage_error_and_writes_nothing(home: Path) -
             run = CliRunner().invoke(app, args)
         assert run.exit_code == 2
         assert "no gateway URL is configured" in run.output
-        assert "this version does not accept one yet" in run.stderr
+        assert "it is read from the company settings of the marketplace" in run.stderr
         assert "mcp.gateway_url" not in run.stderr
     assert _written(home) == []
 
