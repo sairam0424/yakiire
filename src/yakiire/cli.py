@@ -49,9 +49,10 @@ app = typer.Typer(
     epilog=(
         "top, unused and scan only read, and lint also only reads, unless you pass --output or "
         "--record to lint check, scan skill or scan plugin. "
-        "The experimental hook collector (yakiire telemetry init, enable, disable, hooks, status) "
-        "is the only part that writes without being asked, and only to its own state folder "
-        "(~/.yakiire by default)."
+        "Apart from the background sync that install and agent run may start where the company "
+        "settings of a marketplace turn sync.auto_update on, the experimental hook collector "
+        "(yakiire telemetry init, enable, disable, hooks, status) is the only part that writes "
+        "without being asked, and only to its own state folder (~/.yakiire by default)."
     ),
 )
 scan_app = typer.Typer(help="Checks on a skill folder.", no_args_is_help=True)
