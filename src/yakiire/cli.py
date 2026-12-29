@@ -24,6 +24,7 @@ from yakiire.telemetry.cli import top, unused
 
 if TYPE_CHECKING:
     from yakiire.install.cli import InstallApps
+    from yakiire.install.cli_deps import SyncSpawnRequest
     from yakiire.install.cli_sync import SyncOptions
     from yakiire.install.sync.engine import SyncDeps
 
@@ -40,8 +41,9 @@ app = typer.Typer(
         "Reads your own session files; nothing leaves the machine unless you pass --skillspector "
         "to scan skill or scan plugin, which may send hashes to OSV. The market command is the "
         "exception: it writes to a marketplace repository, and its release and sync steps can "
-        "run git against a remote you name. sync writes too: it creates the database of the "
-        "state folder, and would run git for a marketplace recorded there."
+        "run git against a remote you name. sync is one too: it creates the database of the "
+        "state folder and runs git against the remote of the marketplace that local.yaml "
+        "there names, and install and agent run may start it in the background."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -386,6 +388,17 @@ def _only_for_help(*args: Any, **kwargs: Any) -> Any:
     raise typer.BadParameter("--help and -h cannot be the value of an option")
 
 
+def _start_sync_in_safe_home(request: "SyncSpawnRequest") -> int | None:
+    """Start the background sync of `request` where the yakiire home of its log,
+    `<home>/state/sync.log`, is safe."""
+    from yakiire.install.auto_sync import proc_spawn
+    from yakiire.supplychain.homecheck import require_safe_home
+
+    if request.log_path is not None:  # proc_spawn refuses a request without a log
+        require_safe_home(request.log_path.parent.parent)
+    return proc_spawn(request)
+
+
 def _wired_installer_apps(resources: ExitStack, *, help_only: bool) -> "InstallApps":
     if help_only:
         from dataclasses import replace
@@ -406,7 +419,7 @@ def _wired_installer_apps(resources: ExitStack, *, help_only: bool) -> "InstallA
     from yakiire.wiring.ambient import read_ambient
     from yakiire.wiring.apps import wired_apps
 
-    return wired_apps(read_ambient(), resources=resources)
+    return wired_apps(read_ambient(), resources=resources, start_sync=_start_sync_in_safe_home)
 
 
 def _wired_sync_app(resources: ExitStack) -> typer.Typer:
