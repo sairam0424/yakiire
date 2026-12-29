@@ -10,7 +10,10 @@ RESOURCES. The database and the gate's read-only view are entered on `resources`
 closes it when the command is over.
 
 THE GATE. It is the supply chain gate (`install.gate_s12`) wrapped in the member-revocation
-gate. A run with `--no-scan` asks the same gate, which allows nothing it did not scan.
+gate. A run with `--no-scan` asks the same gate, which allows nothing it did not scan. With a
+synced copy, the gate and the lock verifier are both given the capped catalog, to look up the
+names it has for an item; the lock verifier also finds in it the trees that hold the planned
+content.
 
 LOCK FILES. A run inside a project reads the lock files of that project, any other run those of
 the state folder. A `lock.json` that cannot be read is reported and stands for an empty lock.
@@ -31,7 +34,6 @@ from typing import TYPE_CHECKING, Final
 from yakiire.wiring.context import (
     child_environ,
     config_for,
-    marketplace_dir_for,
     runner_for,
     state_folder,
     trusted_marketplace,
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
 
     from yakiire.core.clock import Clock
     from yakiire.install.add_skill import InstallDeps
+    from yakiire.install.catalog_model import Catalog
     from yakiire.install.cli_ask import GateChoice
     from yakiire.install.cli_deps import ConfigBundle, EngineParts
     from yakiire.install.frozen import LockSnapshot
@@ -107,11 +110,22 @@ def _open_database(roots: Roots, lock_deps: LockDeps, resources: ExitStack) -> s
     return conn
 
 
+def _catalog_of(bundle: ConfigBundle) -> Catalog | None:
+    """The capped catalog of `bundle`, or None without a synced copy."""
+    from yakiire.install.errors import InstallError
+
+    try:
+        return bundle.catalog_for(None)
+    except InstallError:
+        return None
+
+
 def _gate(
     roots: Roots,
     lock_deps: LockDeps,
     resources: ExitStack,
     *,
+    catalog: Catalog | None,
     no_scan: bool,
     warn: Callable[[str], None],
 ) -> InstallGate:
@@ -119,7 +133,8 @@ def _gate(
     from yakiire.install.member_gate import MemberRevocationGate
 
     home = state_folder(roots)
-    full: S12Gate = resources.enter_context(open_gate(home, lock_deps, no_scan=no_scan))
+    opened = open_gate(home, lock_deps, no_scan=no_scan, catalog=catalog)
+    full: S12Gate = resources.enter_context(opened)
     for note in full.policy_warnings:
         warn(note)
     return MemberRevocationGate(full, full.revoked)
@@ -229,7 +244,7 @@ def _lock_snapshot(roots: Roots, warn: Callable[[str], None]) -> LockSnapshot | 
 
 
 def _skills_lock(
-    roots: Roots, bundle: ConfigBundle, lock_deps: LockDeps, resources: ExitStack
+    roots: Roots, catalog: Catalog | None, lock_deps: LockDeps, resources: ExitStack
 ) -> LockVerifier | None:
     """The verifier of `skills.lock`, or None without that file or without a synced copy."""
     from yakiire.install.gate_s12 import catalog_trees, open_lock_verifier
@@ -238,10 +253,11 @@ def _skills_lock(
     scope, scope_root = _lock_place(roots)
     home = state_folder(roots)
     path = lock_path(scope, home, scope_root)
-    if not (path.exists() or path.is_symlink()) or marketplace_dir_for(roots) is None:
+    if catalog is None or not (path.exists() or path.is_symlink()):
         return None
-    trees = catalog_trees(bundle.catalog_for(None))
-    return resources.enter_context(open_lock_verifier(path, home, lock_deps, trees=trees))
+    trees = catalog_trees(catalog)
+    opened = open_lock_verifier(path, home, lock_deps, trees=trees, catalog=catalog)
+    return resources.enter_context(opened)
 
 
 def engine_for(
@@ -267,11 +283,12 @@ def engine_for(
     bundle = config_for(roots, child_environ(ambient, roots))
     lock_deps = _lock_deps(ambient, roots, now)
     conn = _open_database(roots, lock_deps, resources)
-    gate = _gate(roots, lock_deps, resources, no_scan=choice.no_scan, warn=warn)
+    catalog = _catalog_of(bundle)
+    gate = _gate(roots, lock_deps, resources, catalog=catalog, no_scan=choice.no_scan, warn=warn)
     ledger = ledger_for_apply(roots, conn, now, UlidGenerator(now))
     return EngineParts(
         install_deps=_install_deps(ambient, roots, choice, bundle, conn, gate, now),
         withdraw=LedgerWithdrawSink(ledger),
         lock=_lock_snapshot(roots, warn),
-        skills_lock=_skills_lock(roots, bundle, lock_deps, resources),
+        skills_lock=_skills_lock(roots, catalog, lock_deps, resources),
     )

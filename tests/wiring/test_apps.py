@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,12 +16,14 @@ import typer
 from typer.testing import CliRunner, Result
 
 from tests.wiring.support import World, build_world
+from yakiire.core.clock import SystemClock
 from yakiire.core.config import db_path
 from yakiire.core.db import open_db
 from yakiire.install.cli import InstallApps
 from yakiire.install.cli_deps import SyncSpawnRequest
 from yakiire.install.seam import InstalledRow
 from yakiire.install.store import InstallStore, read_install_rows
+from yakiire.supplychain.revocation import add_local_revocation
 from yakiire.wiring.apps import wired_apps
 
 SHA12 = "0123456789ab"
@@ -43,13 +45,20 @@ def _skill_md(name: str) -> str:
     return f"---\nname: {name}\ndescription: Says {name}.\n---\n\n# {name}\n\nSay {name}.\n"
 
 
-def _release(state: Path) -> Path:
-    """A synced release of the acme marketplace with two domain plugins."""
+def _release(state: Path, listed: Mapping[str, str] | None = None) -> Path:
+    """A synced release of the acme marketplace with two domain plugins. `listed` gives the name
+    the catalog has for a plugin folder when it is not the folder's."""
     market = state / "marketplaces" / "acme"
     release = market / "releases" / SHA12
     metadata = {"tier": "domain", "area": "fixtures", "owners": ["acme"]}
+    names = {} if listed is None else listed
     entries = [
-        {"name": name, "source": f"./plugins/{name}", "version": "1.0.0", "metadata": metadata}
+        {
+            "name": names.get(name, name),
+            "source": f"./plugins/{name}",
+            "version": "1.0.0",
+            "metadata": metadata,
+        }
         for name, _ in PLUGINS
     ]
     document = {"name": "acme", "owner": {"name": "Acme"}, "plugins": entries}
@@ -269,6 +278,38 @@ def test_skipping_the_scan_on_a_terminal_installs_no_external_skill(tmp_path: Pa
     assert result.exit_code == 3, result.output
     assert not cli.skill_folder("greet").exists()
     assert not (cli.home / ".agents" / "skills" / "greet").exists()
+    cli.assert_no_native_change()
+
+
+def _revoke_plugin(cli: Cli, name: str) -> None:
+    """A local revocation of the plugin name `name` in the database of the state folder."""
+    with closing(open_db(db_path(cli.state))) as conn:
+        add_local_revocation(
+            conn,
+            kind="name",
+            value=name,
+            asset_kind="plugin",
+            reason="withdrawn",
+            reference=None,
+            now_ms=SystemClock().now_ms(),
+        )
+
+
+@pytest.mark.parametrize("revoked", ["tools", "tools@acme", "toolkit", "toolkit@acme"])
+def test_a_revoked_plugin_name_refuses_a_skills_dir_install_of_its_skill(
+    cli: Cli, revoked: str
+) -> None:
+    cli.owner_settings()
+    _release(cli.state, {"tools": "toolkit"})
+    _revoke_plugin(cli, revoked)
+
+    result = cli.run(cli.apps.skill, "add", "greet", "--agent", "claude-code", "--yes")
+
+    assert result.exit_code == 3, result.output
+    assert "revoked" in result.output
+    assert not cli.skill_folder("greet").exists()
+    assert not (cli.home / ".agents" / "skills" / "greet").exists()
+    _ok(cli.run(cli.apps.skill, "add", "wave", "--agent", "claude-code", "--yes"))
     cli.assert_no_native_change()
 
 

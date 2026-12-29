@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.supplychain.lock_support import basic_entry, lock_of
 from tests.wiring.support import UNPICKED, World, build_world
 from yakiire.core.clock import SystemClock
 from yakiire.core.folderhash import MAX_FILE_BYTES
@@ -31,7 +32,9 @@ from yakiire.install.remove import RemoveOptions, remove_items
 from yakiire.install.roots import Roots
 from yakiire.install.seam import ItemRequest
 from yakiire.install.skillstore.hashroles import strict_folder_hash
+from yakiire.security.models import RULESET_VERSION
 from yakiire.supplychain.homecheck import ledger_mirror_path
+from yakiire.supplychain.lockfile import lock_key, write_lock
 from yakiire.supplychain.revocation import add_local_revocation
 from yakiire.supplychain.views import RevocationKind
 from yakiire.wiring.context import roots_for
@@ -39,6 +42,7 @@ from yakiire.wiring.engine import engine_for
 
 SHA12 = "0123456789ab"
 PLUGIN = "tools"
+ENTRY = "toolkit"  # a catalog name that the folder and the plugin.json of PLUGIN do not have
 SKILL = "greet"
 LOCAL = (
     "version: 1\nmarketplace: {name: acme, url: 'https://example.com/acme.git', max_tier: domain}\n"
@@ -58,12 +62,13 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _release(state: Path) -> Path:
-    """A synced release of the acme marketplace with one domain plugin holding one skill."""
+def _release(state: Path, entry_name: str = PLUGIN) -> Path:
+    """A synced release of the acme marketplace with one domain plugin holding one skill; the
+    catalog lists the plugin as `entry_name`."""
     market = state / "marketplaces" / "acme"
     release = market / "releases" / SHA12
     entry = {
-        "name": PLUGIN,
+        "name": entry_name,
         "source": f"./plugins/{PLUGIN}",
         "version": "1.0.0",
         "metadata": {"tier": "domain", "area": "fixtures", "owners": ["acme"]},
@@ -164,12 +169,12 @@ def _answer(outcome: GateOutcome) -> tuple[str, str]:
     return outcome.decision, outcome.reason
 
 
-def _revoke(parts: EngineParts, kind: RevocationKind, value: str) -> None:
+def _revoke(parts: EngineParts, kind: RevocationKind, value: str, *, named: str = "skill") -> None:
     add_local_revocation(
         parts.install_deps.db,
         kind=kind,
         value=value,
-        asset_kind="skill" if kind == "name" else None,
+        asset_kind=named if kind == "name" else None,
         reason="withdrawn",
         reference=None,
         now_ms=SystemClock().now_ms(),
@@ -304,6 +309,46 @@ def test_a_recorded_revocation_refuses_the_skill(synced: Stage, no_scan: bool) -
     outcome = parts.install_deps.gate.decide(_candidate(synced, "external"))
 
     assert _answer(outcome) == ("deny", "revoked")
+
+
+def _renamed(stage: Stage) -> Path:
+    """A synced release whose catalog entry `toolkit` is the plugin of the folder `tools`."""
+    stage.owner_settings()
+    return _release(stage.state, ENTRY)
+
+
+@pytest.mark.parametrize("no_scan", [False, True])
+def test_the_gate_refuses_a_skill_by_the_catalog_name_of_its_plugin(
+    stage: Stage, no_scan: bool
+) -> None:
+    _renamed(stage)
+    parts = stage.parts(no_scan=no_scan)
+    _revoke(parts, "name", ENTRY, named="plugin")
+
+    outcome = parts.install_deps.gate.decide(_candidate(stage, "external"))
+
+    assert _answer(outcome) == ("deny", "revoked")
+
+
+def test_the_lock_verifier_asks_the_catalog_name_of_the_plugin(stage: Stage) -> None:
+    release = _renamed(stage)
+    digest = strict_folder_hash(release / "plugins" / PLUGIN / "skills" / SKILL)
+    basic = basic_entry(name=SKILL, origin="acme", folder_hash=digest)
+    entry = replace(
+        basic,
+        tier="external",
+        approved_at_tier="external",
+        scan=replace(basic.scan, ruleset_version=RULESET_VERSION),
+    )
+    write_lock(stage.state / "skills.lock", lock_of(entry))
+    parts = stage.parts()
+    assert parts.skills_lock is not None
+    key = lock_key("skill", SKILL, "acme")
+    assert parts.skills_lock.check(key, digest) == "match"
+
+    _revoke(parts, "name", ENTRY, named="plugin")
+
+    assert parts.skills_lock.check(key, digest) == "mismatch"
 
 
 @pytest.mark.parametrize("no_scan", [False, True])
