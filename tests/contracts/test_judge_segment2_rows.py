@@ -302,6 +302,13 @@ PINS: Final = {
         "test_rows": 0,
         "test_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     },
+    "T30": {
+        "base": "5daebac2a5c5fe284400805b07091dbbdf5e138a",
+        "src_rows": 4,
+        "src_digest": "a297890e1d49a010a9e84092fe38a9e7de7a2a00b97d2fedf34f097f69eb1999",
+        "test_rows": 1,
+        "test_digest": "3c96f62da00204e59701caeb857db917d2f12df85afc9ca14458758aba7c96ef",
+    },
 }
 
 # The JSON files a tranche may name, each written out: never a suffix, never a folder.

@@ -1322,6 +1322,42 @@ T29: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T30 (29 December 2026): follow-ups after the command switch: a removal withdraws the
+# approval, mcp register for Codex runs codex, and two comments. The owner's answer of 29
+# December 2026 (all four follow-ups). The base is main as merged with PR #70.
+T30: Final = Tranche(
+    name="T30",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/withdraw.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, a removal says that it "
+                "withdraws the approval"
+            ),
+            "src/yakiire/install/remove.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, a removal says that it "
+                "withdraws the approval"
+            ),
+            "src/yakiire/wiring/mcp.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, mcp register for Codex "
+                "runs codex mcp add"
+            ),
+            "src/yakiire/install/adapters/gemini.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, the docstring says how "
+                "the adapter is reached"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/sync/test_acceptance_sync_b.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, the docstring says the "
+                "acceptance part is deferred"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1352,6 +1388,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T27,
     T28,
     T29,
+    T30,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
