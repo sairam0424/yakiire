@@ -1093,6 +1093,24 @@ T23: Final = Tranche(
     ),
 )
 
+# Tranche T24 (29 December 2026): the install-to-telemetry test clears the environment switches.
+# The owner's answer of 29 December 2026 ("Yes, add the row"). The base is main as merged with
+# PR #64.
+T24: Final = Tranche(
+    name="T24",
+    base="208f813a9f5a589251890fd40301d0a8948b09ce",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/contracts/test_w2_ct_05_install_to_telemetry.py": (
+                "OD25: owner-approved 29 December 2026, tranche T24, the run clears DO_NOT_TRACK "
+                "and YAKIIRE_TELEMETRY before it ingests"
+            ),
+        }
+    ),
+)
+
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1116,6 +1134,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T20,
     T21,
     T23,
+    T24,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
