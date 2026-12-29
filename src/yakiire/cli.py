@@ -24,6 +24,8 @@ from yakiire.telemetry.cli import top, unused
 
 if TYPE_CHECKING:
     from yakiire.install.cli import InstallApps
+    from yakiire.install.cli_sync import SyncOptions
+    from yakiire.install.sync.engine import SyncDeps
 
 
 def _show_version(value: bool) -> None:
@@ -368,27 +370,61 @@ app.add_typer(typer.Typer(cls=_DeferredMarket, short_help=_MARKET_SUMMARY), name
 # The installer commands are mounted over the composition root, `yakiire.wiring`. The process is
 # read (`wiring.ambient.read_ambient`) when a command is first looked into, never when this module
 # is imported. What a command holds open is entered on one `ExitStack`, closed with its context.
-# A command line that asks for `--help` is answered over members that do nothing, so the help
-# text never depends on the home folder, the working folder or the environment.
+# A command line that asks for `--help` or `-h` is answered over members that read nothing, so the
+# help text never depends on the home folder, the working folder or the environment. Where such a
+# flag is taken as the value of an option instead, the members refuse the command.
 
 
 def _asks_for_help(args: list[str]) -> bool:
-    return "--help" in args
+    """Whether yakiire is asked for help: what follows `--` belongs to the agent."""
+    own = args[: args.index("--")] if "--" in args else args
+    return "--help" in own or "-h" in own
+
+
+def _only_for_help(*args: Any, **kwargs: Any) -> Any:
+    raise typer.BadParameter("--help and -h cannot be the value of an option")
 
 
 def _wired_installer_apps(resources: ExitStack, *, help_only: bool) -> "InstallApps":
     if help_only:
-        from yakiire.install.cli import build_install_apps
+        from dataclasses import replace
 
-        return build_install_apps()
+        from yakiire.install.cli import build_install_apps
+        from yakiire.install.cli_deps import default_deps
+
+        return build_install_apps(
+            replace(
+                default_deps(),
+                environ=_only_for_help,
+                roots_for=_only_for_help,
+                config_for=_only_for_help,
+                engine_for=_only_for_help,
+                runner_for=_only_for_help,
+            )
+        )
     from yakiire.wiring.ambient import read_ambient
     from yakiire.wiring.apps import wired_apps
 
     return wired_apps(read_ambient(), resources=resources)
 
 
-def _only_for_help(*args: Any, **kwargs: Any) -> Any:
-    raise typer.BadParameter("--help cannot be the value of an option")
+def _wired_sync_app(resources: ExitStack) -> typer.Typer:
+    """The `sync` group over the wired members; the database of a run is closed with
+    `resources`."""
+    from yakiire.core import proc
+    from yakiire.install.cli_sync import build_sync_app
+    from yakiire.wiring.ambient import read_ambient
+    from yakiire.wiring.sync import _sync_environ, sync_deps_factory
+
+    ambient = read_ambient()
+    factory = sync_deps_factory(ambient)
+
+    def build(options: "SyncOptions") -> "SyncDeps":
+        deps = factory(options)
+        resources.callback(deps.store._conn.close)
+        return deps
+
+    return build_sync_app(build, proc.spawn_detached, env=_sync_environ(ambient))
 
 
 class _DeferredInstaller(_DeferredGroup):
@@ -415,25 +451,28 @@ class _DeferredInstaller(_DeferredGroup):
 
 
 class _DeferredSync(_DeferredGroup):
-    """The `sync` group, built by `yakiire.wiring.sync` when it is first needed."""
+    """The `sync` group, built over `yakiire.wiring.sync` when it is first needed."""
 
     _help_only = False
+
+    @functools.cached_property
+    def _resources(self) -> ExitStack:
+        return ExitStack()
 
     def _build(self) -> typer.Typer:
         if self._help_only:
             from yakiire.install.cli_sync import build_sync_app
 
             return build_sync_app(_only_for_help, _only_for_help)
-        from yakiire.wiring.ambient import read_ambient
-        from yakiire.wiring.sync import sync_app_for
-
-        return sync_app_for(read_ambient())
+        return _wired_sync_app(self._resources)
 
     def make_context(
         self, info_name: str | None, args: list[str], parent: Any = None, **extra: Any
     ) -> Any:
         self._help_only = _asks_for_help(args)
-        return super().make_context(info_name, args, parent=parent, **extra)
+        context = super().make_context(info_name, args, parent=parent, **extra)
+        context.call_on_close(self._resources.close)
+        return context
 
     @property
     def params(self) -> list[Any]:

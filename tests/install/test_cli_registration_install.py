@@ -1,7 +1,8 @@
 """The eight installer commands on the root `yakiire` command, and the two new doctor modules.
 
-No composition root exists: the six installer apps are mounted over their inert dependencies, so
-these tests pin that each of them refuses and writes nothing. Every run is inside `tmp_path`.
+The six installer apps are mounted over `yakiire.wiring`, so these tests pin the answer each
+command gives in an empty home, that it writes nothing there, and that the agent programs it
+finds are only asked their version. Every run is inside `tmp_path`.
 """
 
 import os
@@ -28,6 +29,7 @@ from yakiire.core import config, doctor_core
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES, DoctorContext, Status, run_doctor
 from yakiire.install import cli_doctor, cli_sync, roots
 from yakiire.install.mcp import cli_mcp
+from yakiire.install.roots import AGENT_DIR_VARIABLES
 from yakiire.telemetry import doctor_checks as telemetry_checks
 
 COMMANDS: Final = ("install", "plugin", "skill", "agent", "config", "persona", "sync", "mcp")
@@ -37,19 +39,21 @@ pytestmark = pytest.mark.usefixtures("world", "write_audit")
 
 write_audit = fixtures.write_audit
 NOT_WIRED: Final = "not wired in this build"
-INERT: Final = (
-    ("install",),
-    ("plugin", "list"),
-    ("plugin", "add", "x"),
-    ("skill", "list"),
-    ("skill", "add", "x"),
-    ("agent", "list"),
-    ("agent", "detect"),
-    ("agent", "run", "claude", "--no-exec"),
-    ("config", "show"),
-    ("config", "path"),
-    ("persona", "list"),
-    ("persona", "set", "x"),
+PROGRAMS: Final = ("claude", "codex", "cursor-agent", "agent", "opencode", "gemini")
+# Each installer command in an empty home: its exit status and something its answer says.
+ANSWERS: Final = (
+    (("install",), 2, "E_MARKETPLACE_INVALID"),
+    (("plugin", "list"), 0, "nothing is installed"),
+    (("plugin", "add", "x"), 2, "E_MARKETPLACE_INVALID"),
+    (("skill", "list"), 0, "nothing is installed"),
+    (("skill", "add", "x"), 2, "E_MARKETPLACE_INVALID"),
+    (("agent", "list"), 0, "cursor-agent, agent"),
+    (("agent", "detect"), 0, "found"),
+    (("agent", "run", "claude", "--no-exec"), 2, "E_MARKETPLACE_INVALID"),
+    (("config", "show"), 0, "interval_minutes: 360"),
+    (("config", "path"), 0, "company:defaults.yaml"),
+    (("persona", "list"), 0, "engineer"),
+    (("persona", "set", "x"), 2, "E_UNKNOWN_PERSONA"),
 )
 ENGINE: Final = (
     "yakiire.install.apply",
@@ -96,6 +100,23 @@ def _written(folder: Path) -> list[str]:
     return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
 
 
+@pytest.fixture
+def asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """PATH holds fake agent programs, which write down their arguments; the path of that log."""
+    tools, log = tmp_path / "fake-agents", tmp_path / "asked.txt"
+    tools.mkdir()
+    for name in PROGRAMS:
+        program = tools / name
+        program.write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{log}"\necho "2.1.0"\n', encoding="utf-8"
+        )
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
+    for name in ("YAKIIRE_GROUP", "YAKIIRE_PERSONAS", *AGENT_DIR_VARIABLES):
+        monkeypatch.delenv(name, raising=False)
+    return log
+
+
 @pytest.mark.parametrize("name", COMMANDS)
 def test_the_command_is_on_the_root_and_has_help(name: str) -> None:
     listing = invoke(app, ["--help"])
@@ -104,12 +125,20 @@ def test_the_command_is_on_the_root_and_has_help(name: str) -> None:
     assert run.exit_code == 0
 
 
-@pytest.mark.parametrize("args", INERT, ids=" ".join)
-def test_an_installer_command_refuses_and_writes_nothing(home: Path, args: tuple[str, ...]) -> None:
-    run = CliRunner().invoke(app, list(args))
-    assert run.exit_code == 1
-    assert NOT_WIRED in run.output
+@pytest.mark.parametrize(
+    ("args", "status", "says"), ANSWERS, ids=[" ".join(args) for args, _, _ in ANSWERS]
+)
+def test_an_installer_command_answers_and_writes_nothing(
+    home: Path, asked: Path, args: tuple[str, ...], status: int, says: str
+) -> None:
+    with ambient_allowed():
+        run = CliRunner().invoke(app, list(args))
+    assert run.exit_code == status, run.output
+    assert says in run.output
+    assert NOT_WIRED not in run.output
     assert _written(home) == []
+    calls = asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+    assert [call for call in calls if call.split()[1:] != ["--version"]] == []
 
 
 def test_sync_status_reads_only_and_sync_creates_only_the_state_folder(home: Path) -> None:

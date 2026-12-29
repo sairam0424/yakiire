@@ -15,8 +15,10 @@ What is pinned:
 - for each of those commands, `--json out.json` is exit 2 and the file `out.json` is not created
   (where the command takes paths, `out.json` is read as one more path and refused; elsewhere it is
   an extra argument), and `--json=out.json` is exit 2 as well (a flag refuses a value). `install`
-  and `persona set` take any number of names, so there `out.json` is one more name and they stop
-  as not wired (exit 1), creating nothing;
+  and `persona set` take any number of names, so there `out.json` is one more name. `install`
+  refuses the state folder of the test world (`home_mode_open`) before it reads any name, and
+  `persona set` looks the name up and refuses it (`E_UNKNOWN_PERSONA`); both are exit 2,
+  creating nothing;
 - `scan skill` and `scan plugin` have the options `--output`, `--record`, `--home`, `--baseline`,
   `--tier` and `--skillspector`; no other command of `scan` has `--output`, `--record`,
   `--baseline`, `--skillspector` or `--tier`, and asking one of them for one is exit 2 with
@@ -26,6 +28,7 @@ What is pinned:
 
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 import pytest
@@ -43,14 +46,18 @@ from yakiire.cli import app
 
 JSON_OPTION: Final = "--json"
 OUTPUT_NAME: Final = "out.json"
-NOT_WIRED: Final = "not wired in this build"
 ABSENT_ON_SCAN: Final = ("--output", "--record", "--baseline", "--skillspector", "--tier")
 SCAN_COMMANDS: Final = ("hash", "skill", "plugin", "text", "rules", "explain")
 OPTIONS_OF_SKILL: Final = (*ABSENT_ON_SCAN, "--home")
 WITH_THESE_OPTIONS: Final = ("skill", "plugin")
 WITHOUT_THEM: Final = tuple(name for name in SCAN_COMMANDS if name not in WITH_THESE_OPTIONS)
 # A file name after `--json` is one more name here, not an extra argument.
-TAKES_ANY_NUMBER: Final = frozenset({("install",), ("persona", "set")})
+TAKES_ANY_NUMBER: Final = MappingProxyType(
+    {
+        ("install",): ("home_mode_open",),
+        ("persona", "set"): ("E_UNKNOWN_PERSONA", OUTPUT_NAME),
+    }
+)
 PLAN_COMMANDS_WITH_JSON: Final = frozenset(
     {
         ("lint", "check"),
@@ -164,9 +171,9 @@ def test_json_followed_by_a_file_name_is_exit_2_and_creates_nothing(
     given = arguments_for(path, work)
     before = listing(work)
     run = invoke(*path, *given, JSON_OPTION, OUTPUT_NAME)
-    assert run.exit_code == (1 if path in TAKES_ANY_NUMBER else 2), run.stderr
-    if path in TAKES_ANY_NUMBER:
-        assert NOT_WIRED in flat(run.stderr)
+    assert run.exit_code == 2, run.stderr
+    for said in TAKES_ANY_NUMBER.get(path, ()):
+        assert said in flat(run.stderr)
     assert listing(work) == before
 
 
