@@ -14,10 +14,10 @@ Exit status: ok and skipped 0; failed with an E_ code that code's status in `exi
 URL or ref is 2); failed without a code 1; partial (the updater reported failures) 4; usage 2. With
 several marketplaces the highest status wins (PROPOSAL, the spec has one marketplace per run).
 
-`--background` first checks the home folder (`ensure_safe_home`): a missing one is made private,
-and one that is not safe is a usage error (2) with nothing created in it. It then makes the log
-private, starts `python -I -m yakiire sync --trigger T -q` detached, prints the pid and returns;
-it never builds the engine and never waits for the child. That
+`--background` first checks the home folder (`ensure_safe_home`): a missing one is made private
+when its parent folder exists, and one that is not safe is a usage error (2) with nothing created
+in it. It then makes the log private, starts `python -I -m yakiire sync --trigger T -q` detached,
+prints the pid and returns; it never builds the engine and never waits for the child. That
 command line has no room for `--no-apply` or `--force`, so they are refused together with
 `--background` (usage error, 2) instead of being lost; the home folder travels to the child as
 `YAKIIRE_HOME`, so the child syncs the folder whose log was prepared.

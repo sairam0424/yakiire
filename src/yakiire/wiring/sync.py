@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     from yakiire.supplychain.lock_context import LockDeps
     from yakiire.wiring.ambient import Ambient
 
-__all__ = ["adapters_of", "sync_app_for", "sync_deps_factory"]
+__all__ = ["adapters_of", "hosts_of", "sync_app_for", "sync_deps_factory"]
 
 STATE_VARIABLE: Final = "YAKIIRE_HOME"
 DEFAULT_REF: Final = "release"
@@ -294,6 +294,20 @@ def adapters_of(
     return build
 
 
+def hosts_of(
+    ambient: Ambient, roots: Roots, adapters: Mapping[AgentId, AgentAdapter]
+) -> dict[AgentId, AgentDetection]:
+    """What is installed here. Cursor is asked as `agent detect` asks it: an `agent` link to
+    `cursor-agent` is run by its path on the PATH, not by the linked file, which the runner
+    refuses when its folder is not on the PATH."""
+    from yakiire.install.adapters import detect_all
+    from yakiire.install.detect import detect_agent
+
+    env = child_environ(ambient, roots)
+    cursor = detect_agent("cursor", env, runner_for(ambient, roots))
+    return {**detect_all(adapters, env), "cursor": cursor}
+
+
 def _config_at(ambient: Ambient, roots: Roots, folder: Path) -> EffectiveConfig:
     """The effective configuration of the scope root `folder`."""
     scoped = replace(roots, cwd=folder)
@@ -330,7 +344,6 @@ def _updater(
     clock: Clock,
     ids: UlidGenerator,
 ) -> ReconcileUpdates:
-    from yakiire.install.adapters import detect_all
     from yakiire.install.store import InstallStore
     from yakiire.install.sync.updates_apply import ReconcileUpdates
     from yakiire.wiring.apply_context import apply_context
@@ -344,7 +357,7 @@ def _updater(
     return ReconcileUpdates(
         store=InstallStore(conn, clock, ids),
         roots=roots,
-        hosts=lambda: detect_all(adapters_for(None), child_environ(ambient, roots)),
+        hosts=lambda: hosts_of(ambient, roots, adapters_for(None)),
         load_config=load_config,
         apply_context=lambda _: apply_context(roots, conn=conn, clock=clock, ids=ids),
         gate=gate,

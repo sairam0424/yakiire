@@ -240,10 +240,9 @@ def _install_deps(
     clock: Clock,
 ) -> InstallDeps:
     from yakiire.core.ids import UlidGenerator
-    from yakiire.install.adapters import detect_all
     from yakiire.install.add_skill import InstallDeps
     from yakiire.wiring.apply_context import apply_context
-    from yakiire.wiring.sync import adapters_of
+    from yakiire.wiring.sync import adapters_of, hosts_of
 
     ids = UlidGenerator(clock)
     adapters_for = adapters_of(ambient, roots)
@@ -253,7 +252,7 @@ def _install_deps(
         catalog_for=bundle.catalog_for,
         configured_marketplace="" if marketplace is None else marketplace.name or "",
         base_cfg=bundle.cfg,
-        hosts=detect_all(adapters_for(None), child_environ(ambient, roots)),
+        hosts=hosts_of(ambient, roots, adapters_for(None)),
         state_for=lambda: observation().state,
         disk_for=partial(_disk_of, observation),
         adapters_for=adapters_for,
