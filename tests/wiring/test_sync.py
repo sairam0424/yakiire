@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -15,6 +16,7 @@ from typing import Any, Final
 import pytest
 from typer.testing import CliRunner, Result
 
+from tests.install.support import pure_arms
 from tests.install.support.sync_fakes import FakeRemote, tar_of
 from tests.wiring.support import MOVED, UNPICKED, World, build_world
 from yakiire.core.clock import SystemClock
@@ -25,13 +27,15 @@ from yakiire.core.ids import UlidGenerator
 from yakiire.install.adapters import AdapterDeps, build_adapters
 from yakiire.install.apply import apply_plan
 from yakiire.install.gate_plan import gate_plan
-from yakiire.install.gate_s12 import open_gate
+from yakiire.install.gate_s12 import S12Gate, open_gate
 from yakiire.install.native_policy import HELD_CODE
 from yakiire.install.native_source import marketplace_folder
 from yakiire.install.reconcile import plan_reconcile
 from yakiire.install.seam import InstalledRow, InstalledState, PlanOptions
 from yakiire.install.store import InstallStore, MarketplaceRecord
+from yakiire.install.sync.feed import FEED_RELATIVE
 from yakiire.install.sync.gitrun import ProcGit
+from yakiire.install.sync.release import SyncLayout
 from yakiire.supplychain.baseline_event import ledger_for
 from yakiire.supplychain.lock_context import LockDeps
 from yakiire.supplychain.revocation import add_local_revocation
@@ -43,45 +47,53 @@ from yakiire.wiring.sync import sync_app_for, sync_deps_factory
 URL: Final = "https://example.com/acme.git"
 OLD_SHA: Final = "1" * 40
 NEW_SHA: Final = "2" * 40
+FEED_SHA: Final = "e" * 40
 OLD_BODY: Final = "Write the notes as a short list, one point per line."
 NEW_BODY: Final = "Write the notes as a numbered list, one point per line."
+OFFERED_BODY: Final = "Write the notes as a table, one point per row."
+REFUSED: Final = [f"{pure_arms.EXP_ID}:candidate_revoked"]
 DOMAIN_OPT_IN: Final = {"min_provenance": {"domain": 0}}
 
 
-def _release(version: str, body: str) -> bytes:
+def _skill_md(body: str) -> str:
+    return (
+        "---\nname: tidy\n"
+        "description: Puts meeting notes into a short list. Use when asked to tidy notes.\n---\n\n"
+        f"# Tidy notes\n\n{body}\n"
+    )
+
+
+def _release(version: str, body: str, listed: str = "p") -> bytes:
+    """A release of one skill. `listed` is the name the catalog has for the plugin; its folder and
+    its plugin.json name stay `p`."""
     plugin = {
-        "name": "p",
+        "name": listed,
         "source": "./plugins/p",
         "version": version,
         "metadata": {"tier": "domain"},
     }
     catalog = {"name": "acme", "owner": {"name": "Acme"}, "plugins": [plugin]}
-    skill = (
-        "---\nname: tidy\n"
-        "description: Puts meeting notes into a short list. Use when asked to tidy notes.\n---\n\n"
-        f"# Tidy notes\n\n{body}\n"
-    )
     return tar_of(
         {
             ".claude-plugin/marketplace.json": json.dumps(catalog).encode(),
             "plugins/p/.claude-plugin/plugin.json": json.dumps(
                 {"name": "p", "version": version}
             ).encode(),
-            "plugins/p/skills/tidy/SKILL.md": skill.encode(),
+            "plugins/p/skills/tidy/SKILL.md": _skill_md(body).encode(),
         }
     )
 
 
-def _remote(sha: str, version: str, body: str) -> FakeRemote:
-    return FakeRemote({"release": sha}, {sha: _release(version, body)})
+def _remote(sha: str, version: str, body: str, listed: str = "p") -> FakeRemote:
+    return FakeRemote({"release": sha}, {sha: _release(version, body, listed)})
 
 
-def _old() -> FakeRemote:
-    return _remote(OLD_SHA, "1.0.0", OLD_BODY)
+def _old(listed: str = "p") -> FakeRemote:
+    return _remote(OLD_SHA, "1.0.0", OLD_BODY, listed)
 
 
-def _new() -> FakeRemote:
-    return _remote(NEW_SHA, "1.1.0", NEW_BODY)
+def _new(listed: str = "p") -> FakeRemote:
+    return _remote(NEW_SHA, "1.1.0", NEW_BODY, listed)
 
 
 @dataclass(frozen=True)
@@ -171,7 +183,8 @@ def _install(kit: Kit, cwd: Path | None = None) -> None:
         PlanOptions(prune=False, force=False),
         roots=roots,
     )
-    with open_gate(kit.state, _lock_deps(roots.cwd or kit.state)) as gate:
+    deps_of_gate = _lock_deps(roots.cwd or kit.state)
+    with open_gate(kit.state, deps_of_gate, catalog=catalog) as gate:
         tokens = gate_plan(plan, catalog, gate)
     clock = SystemClock()
     with closing(open_db(db_path(kit.state))) as conn:
@@ -185,11 +198,13 @@ def _install(kit: Kit, cwd: Path | None = None) -> None:
     assert [each.status for each in report.outcomes] == ["applied"], report.outcomes
 
 
-def _installed(kit: Kit, extra: str = "", *, wanted: str = "skills: [tidy]") -> Path:
+def _installed(
+    kit: Kit, extra: str = "", *, wanted: str = "skills: [tidy]", listed: str = "p"
+) -> Path:
     """A first sync, then `wanted` installed for the user; the SKILL.md of `tidy`."""
     kit.configured()
     kit.policy(DOMAIN_OPT_IN)
-    assert kit.sync(_old()).exit_code == 0
+    assert kit.sync(_old(listed)).exit_code == 0
     (kit.state / "user.yaml").write_text(
         f"version: 1\nagents: [codex]\n{wanted}\n{extra}", encoding="utf-8"
     )
@@ -311,7 +326,7 @@ def _no_tier_cap(kit: Kit) -> None:
     kit.local_yaml(name="acme", url=URL)
 
 
-def _revoked_name(kit: Kit) -> None:
+def _revoked_name(kit: Kit, value: str = "tidy", asset_kind: str = "skill") -> None:
     deps = _lock_deps(kit.world.work)
     handle = ledger_for(kit.state, deps.clock, deps.ids, write=True)
     assert handle is not None
@@ -319,8 +334,8 @@ def _revoked_name(kit: Kit) -> None:
         add_local_revocation(
             handle.conn,
             kind="name",
-            value="tidy",
-            asset_kind="skill",
+            value=value,
+            asset_kind=asset_kind,
             reason="withdrawn",
             reference=None,
             now_ms=deps.clock.now_ms(),
@@ -342,6 +357,19 @@ def test_an_update_the_gate_refuses_is_reported_and_not_applied(kit: Kit, change
     (run,) = _json(result)["syncs"]
     assert run["items_updated"] == 0
     assert [note for note in run["notes"] if note.startswith("update_failed:")]
+    assert OLD_BODY in installed.read_text("utf-8")
+
+
+@pytest.mark.parametrize("listed", ["p", "writing"])
+def test_a_plugin_revoked_by_name_refuses_the_update_of_its_skill(kit: Kit, listed: str) -> None:
+    installed = _installed(kit, listed=listed)
+    _revoked_name(kit, listed, "plugin")
+
+    result = kit.sync(_new(listed), "--json")
+
+    assert result.exit_code == 4, result.output
+    (run,) = _json(result)["syncs"]
+    assert run["items_updated"] == 0
     assert OLD_BODY in installed.read_text("utf-8")
 
 
@@ -419,6 +447,76 @@ def test_a_recorded_native_plugin_is_never_installed_or_updated_by_claude(
     assert [line for line in asked if "plugin install" in line or "plugin update" in line] == []
     if installed is not None:
         assert NEW_BODY in installed.read_text("utf-8")
+
+
+# --- the experiment feed --------------------------------------------------------------------------
+
+
+def _with_experiment(kit: Kit, listed: str = "p") -> FakeRemote:
+    """The synced release, and an `experiments` ref that offers another body of `tidy`."""
+    released = SyncLayout(kit.state).current("acme") / "plugins" / "p" / "skills" / "tidy"
+    offered = kit.world.base / "offered" / "tidy"
+    offered.mkdir(parents=True)
+    (offered / "SKILL.md").write_text(_skill_md(OFFERED_BODY), encoding="utf-8")
+    (offered / "SKILL.md").chmod(0o644)
+    entry = pure_arms.entry(
+        skill_key="tidy",
+        control_hash=pure_arms.PREFIX + folder_hash(released),
+        candidate_hash=pure_arms.PREFIX + folder_hash(offered),
+        path=f"trees/{pure_arms.EXP_ID}/tidy",
+    )
+    files = {
+        FEED_RELATIVE: pure_arms.render(pure_arms.doc(experiments=[entry])),
+        f"trees/{pure_arms.EXP_ID}/tidy/SKILL.md": _skill_md(OFFERED_BODY).encode(),
+    }
+    return FakeRemote(
+        {"release": OLD_SHA, "experiments": FEED_SHA},
+        {OLD_SHA: _release("1.0.0", OLD_BODY, listed), FEED_SHA: tar_of(files)},
+    )
+
+
+def _feed_notes(result: Result) -> list[str]:
+    (run,) = _json(result)["syncs"]
+    return [note for note in run["notes"] if note.startswith(pure_arms.EXP_ID)]
+
+
+@pytest.mark.parametrize(
+    ("listed", "revoked", "notes"),
+    [
+        ("p", None, []),
+        ("p", "p", REFUSED),
+        ("writing", "writing", REFUSED),
+        ("writing", "p", REFUSED),
+    ],
+)
+def test_a_feed_candidate_is_refused_with_the_plugin_that_holds_its_skill(
+    kit: Kit, listed: str, revoked: str | None, notes: list[str]
+) -> None:
+    _installed(kit, listed=listed)
+    if revoked is not None:
+        _revoked_name(kit, revoked, "plugin")
+
+    result = kit.sync(_with_experiment(kit, listed), "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _feed_notes(result) == notes, result.output
+
+
+def test_a_busy_ledger_refuses_the_feed_candidate(
+    kit: Kit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(kit)
+    remote = _with_experiment(kit)
+
+    def busy(*_: object) -> str | None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(S12Gate, "revoked", busy)
+
+    result = kit.sync(remote, "--json")
+
+    assert result.exit_code == 0, result.output
+    assert _feed_notes(result) == REFUSED, result.output
 
 
 # --- the parts ------------------------------------------------------------------------------------

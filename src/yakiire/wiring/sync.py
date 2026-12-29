@@ -8,7 +8,10 @@ marketplace is synced. The catalog is capped at its `marketplace.max_tier`.
 
 THE GATE is `gate_s12` over the state folder, wrapped so that the member skills of a plugin are
 asked of the revocations too; the experiment feed gets the same gate and its revocation hook.
-`gate_s12` is opened for each question, so none of its handles outlives the answer.
+`gate_s12` is opened for each question, so none of its handles outlives the answer, and it is
+given the catalog of the release the sync reads. A feed candidate lies outside its plugin, so the
+hook also asks about every catalog plugin that holds a skill of its name. A `sqlite3.Error`
+while the hook asks is a refusal.
 
 THE UPDATER is `ReconcileUpdates`. For each recorded scope root it reads the configuration of that
 root (`sync.auto_update: false` there plans nothing), gates with the project policy of that root
@@ -136,7 +139,8 @@ class _OwnerGate:
     """The install gate of one state folder, as an `InstallGate` with its revocation hook.
 
     The project policy is read from one folder at a time: the working folder of the run, then the
-    scope root the updater is at (`use_policy_of`).
+    scope root the updater is at (`use_policy_of`). The gate has the catalog that the function of
+    `keeping` gave last.
     """
 
     def __init__(self, home: Path, folder: Path, clock: Clock, ids: UlidGenerator) -> None:
@@ -144,6 +148,17 @@ class _OwnerGate:
         self._folder = folder
         self._clock = clock
         self._ids = ids
+        self._catalog: Catalog | None = None
+
+    def keeping(self, cap: Callable[[Catalog], Catalog]) -> Callable[[Catalog], Catalog]:
+        """`cap`, with the catalog it gives kept for the questions that follow."""
+
+        def capped(catalog: Catalog) -> Catalog:
+            found = cap(catalog)
+            self._catalog = found
+            return found
+
+        return capped
 
     def use_policy_of(self, folder: Path) -> None:
         self._folder = folder
@@ -163,7 +178,7 @@ class _OwnerGate:
             sink=NullSink(),
             cwd=self._folder,
         )
-        with open_gate(self._home, deps) as gate:
+        with open_gate(self._home, deps, catalog=self._catalog) as gate:
             yield gate
 
     def decide(self, candidate: CandidateLike) -> GateOutcome:
@@ -182,8 +197,31 @@ class _OwnerGate:
             return GateOutcome("deny", UNREADABLE_REASON, observed=observed)
 
     def revoked(self, candidate: CandidateLike, digest: str) -> str | None:
-        with self._opened() as gate:
-            return gate.revoked(candidate, digest)
+        """The first refusal of the candidate or of a plugin that holds it, else None."""
+        import sqlite3
+
+        try:
+            with self._opened() as gate:
+                asked = (candidate, *self._holders_of(candidate))
+                answers = (gate.revoked(each, digest) for each in asked)
+                return next((each for each in answers if each is not None), None)
+        except sqlite3.Error:
+            return f"unchecked:{UNREADABLE_REASON}"
+
+    def _holders_of(self, candidate: CandidateLike) -> tuple[CandidateLike, ...]:
+        """For a feed candidate, each plugin of the catalog that holds a skill of its name."""
+        from yakiire.install.gate import candidate_of
+        from yakiire.install.sync.feed import FeedCandidate
+
+        catalog = self._catalog
+        if catalog is None or not isinstance(candidate, FeedCandidate):
+            return ()
+        holding = {skill.plugin for skill in catalog.skills_named(candidate.name)}
+        return tuple(
+            candidate_of(catalog.plugin_item(plugin))
+            for plugin in catalog.plugins
+            if plugin.name in holding
+        )
 
 
 def _adapters_of(
@@ -320,7 +358,7 @@ def _sync_deps(
         refresh_state=recorder.refresh_state,
         gate=gate,
         clock=clock,
-        cap_catalog=cap_by_tier(None if source is None else source.max_tier),
+        cap_catalog=gate.keeping(cap_by_tier(None if source is None else source.max_tier)),
         revoked=gate.revoked,
         updater=_updater(ambient, roots, gate, conn=conn, clock=clock, ids=ids),
     )
