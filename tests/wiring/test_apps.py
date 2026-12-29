@@ -251,6 +251,48 @@ def test_a_recorded_older_native_plugin_gets_neither_install_nor_update(cli: Cli
     cli.assert_no_native_change()
 
 
+def test_skipping_the_scan_on_a_terminal_installs_no_external_skill(tmp_path: Path) -> None:
+    world = build_world(tmp_path, is_terminal=True, answers=("y", "y"))
+    log = _log_arguments(world)
+
+    with ExitStack() as resources:
+        apps = wired_apps(world.ambient, resources=resources, start_sync=lambda request: None)
+        cli = Cli(world, log, apps)
+        cli.owner_settings()
+        _write(cli.state / "local.yaml", LOCAL.replace(", max_tier: domain", ""))
+        _release(cli.state)
+
+        result = cli.run(
+            apps.install, "skill:greet", "--agent", "claude-code", "--yes", "--no-scan"
+        )
+
+    assert result.exit_code == 3, result.output
+    assert not cli.skill_folder("greet").exists()
+    assert not (cli.home / ".agents" / "skills" / "greet").exists()
+    cli.assert_no_native_change()
+
+
+def test_removing_a_recorded_native_plugin_runs_claude_in_the_home_of_the_command(
+    cli: Cli,
+) -> None:
+    cli.owner_settings()
+    _release(cli.state)
+    _record_older_native_plugin(cli)
+    log = cli.world.base / "claude-home.txt"
+    cli.world.claude.write_text(
+        f'#!/bin/sh\necho "$* HOME=$HOME" >> "{log}"\n'
+        'if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; else echo "[]"; fi\n',
+        encoding="utf-8",
+    )
+
+    _ok(cli.run(cli.apps.plugin, "remove", "tools", "--agent", "claude-code"))
+
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert f"plugin uninstall tools@acme -s user HOME={cli.home}" in calls
+    assert all(call.endswith(f"HOME={cli.home}") for call in calls)
+    assert list(cli.world.real_home.iterdir()) == []
+
+
 def test_without_a_synced_copy_an_install_says_to_sync(cli: Cli) -> None:
     result = cli.run(cli.apps.install, "skill:greet", "--yes")
 

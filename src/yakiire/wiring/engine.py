@@ -1,16 +1,16 @@
 """The install engine of one command: what `InstallCliDeps.engine_for(roots, choice)` returns.
 
-`engine_for` here takes the `Ambient`, the `ExitStack` and the warning sink first and then the two
-arguments of that field, so a `functools.partial` over the first three fills it. It binds the
-layers and the capped catalog, detection on the PATH of the command, the `yakiire.db` of the state
-folder, the five adapters, the gate, the apply context, the withdraw sink and the two lock files.
+`engine_for` here takes the `Ambient` first, then the two arguments of that field, and by keyword
+the `ExitStack` and the warning sink, so
+`functools.partial(engine_for, ambient, resources=..., warn=...)` fills it. It binds the layers and
+the capped catalog, detection on the PATH of the command, the `yakiire.db` of the state folder, the
+five adapters, the gate, the apply context, the withdraw sink and the two lock files.
 
 RESOURCES. The database and the gate's read-only view are entered on `resources`; the caller
 closes it when the command is over.
 
-THE GATE. It is always wrapped in the member-revocation gate. A run that scans asks the supply
-chain gate (`install.gate_s12`). A run with `--no-scan` asks `ScanGate` with the same revocation
-hook, after the refusals the supply chain gate records (a revocation or a forbidden name).
+THE GATE. It is the supply chain gate (`install.gate_s12`) wrapped in the member-revocation
+gate. A run with `--no-scan` asks the same gate, which allows nothing it did not scan.
 
 LOCK FILES. A run inside a project reads the lock files of that project, any other run those of
 the state folder. A `lock.json` that cannot be read is reported and stands for an empty lock.
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from yakiire.install.cli_ask import GateChoice
     from yakiire.install.cli_deps import ConfigBundle, EngineParts
     from yakiire.install.frozen import LockSnapshot
-    from yakiire.install.gate import CandidateLike, GateOutcome, InstallGate
+    from yakiire.install.gate import InstallGate
     from yakiire.install.gate_s12 import S12Gate
     from yakiire.install.observe import Observation
     from yakiire.install.roots import Roots, Scope
@@ -73,18 +73,6 @@ class _NoTerminal:
 
     def write(self, text: str) -> None:
         """Nothing is shown: notes go to the `warn` of `engine_for`."""
-
-
-class _RefusalsFirst:
-    """The gate of a `--no-scan` run: a recorded refusal stands, else the unscanned answer."""
-
-    def __init__(self, recorded: InstallGate, unscanned: InstallGate) -> None:
-        self._recorded = recorded
-        self._unscanned = unscanned
-
-    def decide(self, candidate: CandidateLike) -> GateOutcome:
-        outcome = self._recorded.decide(candidate)
-        return outcome if outcome.reason == "revoked" else self._unscanned.decide(candidate)
 
 
 def _lock_deps(ambient: Ambient, roots: Roots, clock: Clock) -> LockDeps:
@@ -127,7 +115,6 @@ def _gate(
     no_scan: bool,
     warn: Callable[[str], None],
 ) -> InstallGate:
-    from yakiire.install.gate import ScanGate
     from yakiire.install.gate_s12 import open_gate
     from yakiire.install.member_gate import MemberRevocationGate
 
@@ -135,10 +122,7 @@ def _gate(
     full: S12Gate = resources.enter_context(open_gate(home, lock_deps, no_scan=no_scan))
     for note in full.policy_warnings:
         warn(note)
-    if not no_scan:
-        return MemberRevocationGate(full, full.revoked)
-    unscanned = ScanGate(no_scan=True, revoked=full.revoked)
-    return MemberRevocationGate(_RefusalsFirst(full, unscanned), full.revoked)
+    return MemberRevocationGate(full, full.revoked)
 
 
 def _observation(conn: sqlite3.Connection) -> Observation:
@@ -151,17 +135,24 @@ def _observation(conn: sqlite3.Connection) -> Observation:
 
 def _shared_hash(row: InstalledRow) -> Mapping[Path, str | None]:
     """The measurement of a linked row: the hash of the shared folder its link stands for, None
-    when that folder is gone, nothing when it cannot be hashed. The link itself is not followed."""
+    when that folder is gone, and a value no record holds when the link points elsewhere or the
+    folder holds a link or special file or cannot be hashed."""
     from yakiire.core.folderhash import FolderHasher, HashRefused
     from yakiire.install.adapters.base import AGENTS_SKILLS
 
     folder = row.scope_root / AGENTS_SKILLS / row.target_path.name
     if not (folder.exists() or folder.is_symlink()):
         return {row.target_path: None}
+    unmatched: Mapping[Path, str | None] = {row.target_path: ""}
     try:
-        return {row.target_path: FolderHasher().manifest(folder).folder_hash}
-    except (HashRefused, OSError):
-        return {}
+        if folder.is_symlink() or row.target_path.resolve() != folder.resolve():
+            return unmatched
+        manifest = FolderHasher().manifest(folder)
+    except (HashRefused, OSError, RuntimeError):  # RuntimeError: a link loop on Python 3.12
+        return unmatched
+    if manifest.symlinks or manifest.special:
+        return unmatched
+    return {row.target_path: manifest.folder_hash}
 
 
 def _disk_of(conn: sqlite3.Connection) -> Mapping[Path, str | None]:

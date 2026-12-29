@@ -4,10 +4,11 @@ folders with a fake `claude` on the PATH."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import partial
@@ -17,6 +18,7 @@ import pytest
 
 from tests.wiring.support import UNPICKED, World, build_world
 from yakiire.core.clock import SystemClock
+from yakiire.core.folderhash import MAX_FILE_BYTES
 from yakiire.install.add_skill import add_skill
 from yakiire.install.cli_ask import gate_choice
 from yakiire.install.cli_deps import EngineParts, default_deps, engine_of
@@ -229,6 +231,60 @@ def test_a_changed_and_then_a_missing_folder_show_on_disk(synced: Stage) -> None
     assert parts.install_deps.state_for().rows[0].status == "missing"
 
 
+def _link_in_the_shared_folder(shared: Path, target: Path, aside: Path) -> None:
+    (shared / "extra.md").symlink_to(aside)
+
+
+def _pipe_in_the_shared_folder(shared: Path, target: Path, aside: Path) -> None:
+    os.mkfifo(shared / "pipe")
+
+
+def _oversize_file_in_the_shared_folder(shared: Path, target: Path, aside: Path) -> None:
+    with (shared / "big.bin").open("wb") as handle:
+        handle.truncate(MAX_FILE_BYTES + 1)
+
+
+def _shared_folder_behind_a_link(shared: Path, target: Path, aside: Path) -> None:
+    shared.rename(aside)
+    shared.symlink_to(aside)
+
+
+def _agent_link_to_another_folder(shared: Path, target: Path, aside: Path) -> None:
+    _write(aside / "SKILL.md", SKILL_MD)
+    target.unlink()
+    target.symlink_to(aside)
+
+
+def _agent_link_to_itself(shared: Path, target: Path, aside: Path) -> None:
+    target.unlink()
+    target.symlink_to(target)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _link_in_the_shared_folder,
+        _pipe_in_the_shared_folder,
+        _oversize_file_in_the_shared_folder,
+        _shared_folder_behind_a_link,
+        _agent_link_to_another_folder,
+        _agent_link_to_itself,
+    ],
+)
+def test_a_changed_link_or_shared_folder_measures_as_different(
+    synced: Stage, change: Callable[[Path, Path, Path], None]
+) -> None:
+    parts = synced.parts()
+    target = synced.install(parts)
+    (row,) = parts.install_deps.state_for().rows
+    assert parts.install_deps.disk_for() == {target: row.installed_sha256}
+
+    shared = synced.world.temp_home / ".agents" / "skills" / SKILL
+    change(shared, target, synced.world.base / "aside")
+
+    assert parts.install_deps.disk_for()[target] not in (None, row.installed_sha256)
+
+
 def test_without_the_owner_policy_a_domain_skill_is_refused(stage: Stage) -> None:
     stage.owner_settings(policy=None)
     _release(stage.state)
@@ -269,17 +325,11 @@ def test_a_revoked_member_refuses_the_whole_plugin(synced: Stage, no_scan: bool)
     assert _answer(parts.install_deps.gate.decide(candidate)) == ("deny", "revoked")
 
 
-def test_skipping_the_scan_asks_only_for_an_external_item(synced: Stage) -> None:
+def test_skipping_the_scan_refuses_every_tier(synced: Stage) -> None:
     gate = synced.parts(no_scan=True).install_deps.gate
 
-    assert _answer(gate.decide(_candidate(synced, "domain"))) == (
-        "deny",
-        "no_scan_refused_for_tier",
-    )
-    assert _answer(gate.decide(_candidate(synced, "external"))) == (
-        "ask",
-        "no_scan_requires_approval",
-    )
+    for tier in ("always-on", "core", "domain", "external"):
+        assert gate.decide(_candidate(synced, tier)).decision == "deny", tier
 
 
 def test_skipping_the_scan_keeps_a_refusal_by_policy(stage: Stage) -> None:
