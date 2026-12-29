@@ -4,7 +4,11 @@
 the `ExitStack` and the warning sink, so
 `functools.partial(engine_for, ambient, resources=..., warn=...)` fills it. It binds the layers and
 the capped catalog, detection on the PATH of the command, the `yakiire.db` of the state folder, the
-five adapters, the gate, the apply context, the withdraw sink and the two lock files.
+five adapters `wiring.sync` builds, the gate, the apply context, the withdraw sink and the two
+lock files.
+
+STATE FOLDER. One that is there and is not safe is refused before anything in it is read, and it
+is left as it is; a missing one is not made here.
 
 RESOURCES. The database and the gate's read-only view are entered on `resources`; the caller
 closes it when the command is over.
@@ -39,7 +43,6 @@ from typing import TYPE_CHECKING, Final, cast
 from yakiire.wiring.context import (
     child_environ,
     config_for,
-    runner_for,
     state_folder,
     trusted_marketplace,
 )
@@ -237,28 +240,23 @@ def _install_deps(
     clock: Clock,
 ) -> InstallDeps:
     from yakiire.core.ids import UlidGenerator
-    from yakiire.install.adapters import AdapterDeps, build_adapters, detect_all
+    from yakiire.install.adapters import detect_all
     from yakiire.install.add_skill import InstallDeps
-    from yakiire.install.sync.release import SyncLayout
     from yakiire.wiring.apply_context import apply_context
+    from yakiire.wiring.sync import adapters_of
 
     ids = UlidGenerator(clock)
-    adapter_deps = AdapterDeps(
-        runner=runner_for(ambient, roots),
-        marketplace_current=SyncLayout(state_folder(roots)).current,
-    )
+    adapters_for = adapters_of(ambient, roots)
     marketplace = trusted_marketplace(roots)
     conn, observation = database
     return InstallDeps(
         catalog_for=bundle.catalog_for,
         configured_marketplace="" if marketplace is None else marketplace.name or "",
         base_cfg=bundle.cfg,
-        hosts=detect_all(build_adapters(adapter_deps), child_environ(ambient, roots)),
+        hosts=detect_all(adapters_for(None), child_environ(ambient, roots)),
         state_for=lambda: observation().state,
         disk_for=partial(_disk_of, observation),
-        adapters_for=lambda applier: build_adapters(
-            AdapterDeps(adapter_deps.runner, adapter_deps.marketplace_current, applier)
-        ),
+        adapters_for=adapters_for,
         db=conn,
         gate=gate,
         asker=choice.asker,
@@ -329,11 +327,13 @@ def engine_for(
     from yakiire.core.ids import UlidGenerator
     from yakiire.install.cli_deps import EngineParts
     from yakiire.install.withdraw import LedgerWithdrawSink
+    from yakiire.supplychain.lock_context import read_home
     from yakiire.wiring.apply_context import ledger_for_apply
 
     now = SystemClock() if clock is None else clock
-    bundle = config_for(roots, child_environ(ambient, roots))
     lock_deps = _lock_deps(ambient, roots, now)
+    read_home(state_folder(roots), lock_deps)
+    bundle = config_for(roots, child_environ(ambient, roots))
     database = _database(roots, lock_deps, resources)
     catalog = _catalog_of(bundle)
     gate = _gate(roots, lock_deps, resources, catalog=catalog, no_scan=choice.no_scan, warn=warn)
