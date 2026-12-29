@@ -8,14 +8,23 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, of
+from tests.contracts.test_docs_ledger_checks import cmd, code, of, opt, val
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
 
 _GROUPS: Final = ("install", "plugin", "skill", "agent", "config", "persona")
 _ALL: Final = (*_GROUPS, "sync", "mcp")
 _MODULES: Final = frozenset(REGISTRY) | frozenset(UNBUILT_MODULES)
-_NOT_WIRED: Final = "not wired in this build"
+_READERS: Final = (
+    "plugin list",
+    "skill list",
+    "agent list",
+    "config show",
+    "config path",
+    "persona list",
+)
+# the program names the adapters ask for a version
+_PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
 README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry("| `yakiire install` | Instal", (cmd("", "yakiire install"),)),
@@ -27,10 +36,34 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry("| `yakiire sync` | Refresh t", (cmd("", "yakiire sync"),)),
     Entry("| `yakiire mcp` | Call, list", (cmd("", "yakiire mcp"),)),
     Entry(
-        "The installer commands are n",
+        "The installer commands are `",
         (
-            cmd("", *_ALL, "sync status"),
-            code(_NOT_WIRED, "config.yaml"),
+            cmd("", *_GROUPS, "yakiire sync", "persona set", "persona unset", "agent run"),
+            cmd("", *_READERS),
+            opt("agent run", "--no-exec"),
+            val(
+                "plugin add",
+                "--mode auto",
+                "--mode native",
+                "--mode skills-dir",
+                allowed=("auto", "native", "skills-dir"),
+            ),
+            code("local.yaml", "user.yaml", ".claude/skills"),
+        ),
+    ),
+    Entry(
+        "`install`, the `plugin` and",
+        (
+            cmd("", "install", "plugin", "skill", "agent detect", "agent run", "sync"),
+            code("PATH", *_PROGRAMS, "--version"),
+        ),
+    ),
+    Entry(
+        "`sync` creates the database",
+        (
+            cmd("", "sync", "sync status", "mcp call", "mcp register"),
+            cmd("mcp", "list", "search"),
+            code("local.yaml", "config.yaml", ".cursor/mcp.json"),
         ),
     ),
 )
@@ -39,8 +72,12 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **The installer commands.*",
         (
-            cmd("", *_ALL, "sync --background", "yakiire sync"),
-            code("config.yaml"),
+            cmd("", *_ALL[:-1], "sync --background", "yakiire sync"),
+            cmd("", "plugin add", "plugin remove", "skill add", "skill remove", "agent run"),
+            cmd("", "persona set", "persona unset", *_READERS, "mcp call", "mcp register"),
+            cmd("mcp", "list", "search"),
+            opt("install", "--no-scan", "--yes"),
+            code("local.yaml", "user.yaml", "config.yaml", ".cursor/mcp.json", "claude plugin"),
         ),
     ),
 )
@@ -48,7 +85,12 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
 CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `yakiire install`, `plugin",
-        (cmd("", "yakiire install", *_ALL[1:]), code(_NOT_WIRED)),
+        (
+            cmd("", "yakiire install", *_ALL[1:], "yakiire sync"),
+            cmd("", "install", "agent run", "agent detect", *_READERS, "mcp call"),
+            cmd("mcp", "list", "search"),
+            code("local.yaml", "claude plugin"),
+        ),
     ),
     Entry(
         "- `yakiire doctor` also runs",

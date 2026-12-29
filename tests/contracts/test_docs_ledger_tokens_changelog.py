@@ -160,6 +160,8 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- The root help says that `l",
         (
+            cmd("", "install", "agent run"),
+            code("sync.auto_update"),
             cmd("", "lint check", "scan skill", "scan plugin"),
             opt("lint check", "--output", "--record"),
             opt("scan skill", "--output", "--record", "--skillspector"),
@@ -269,6 +271,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `yakiire top` and `yakiire",
         (
+            cmd("", "install", "agent run"),
             cmd(
                 "",
                 "yakiire top",

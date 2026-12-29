@@ -46,7 +46,7 @@ def require_gateway_url(settings: McpSettings) -> str:
     if url is None:
         raise install_error(
             "E_GATEWAY_NOT_CONFIGURED",
-            "no gateway URL is configured: this version does not accept one yet",
+            "no gateway URL is configured: it is read from the company settings of the marketplace",
             {"reason": "no_gateway_url"},
         )
     return vet_gateway_url(url)
