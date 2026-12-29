@@ -624,4 +624,11 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "Apache-2.0, see `LICENSE`. T",
         (exists("LICENSE", "NOTICE"),),
     ),
+    Entry(
+        "`YAKIIRE_TELEMETRY=off` stop",
+        (
+            code("YAKIIRE_TELEMETRY=off", "DO_NOT_TRACK=1"),
+            cmd("", "telemetry ingest", "telemetry serve"),
+        ),
+    ),
 )

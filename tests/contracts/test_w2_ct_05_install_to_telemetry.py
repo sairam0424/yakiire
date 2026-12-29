@@ -150,6 +150,8 @@ def _native_apply(arena: aw.ApplyWorld, tmp_path: Path) -> tuple[LandingRunner, 
 
 def _apply_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[aw.ApplyWorld, Applied]:
     """Install the three items, then update the bare skill; the arena stays open."""
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
     base = tmp_path / "s03"
     base.mkdir()
     built = build_world(base)

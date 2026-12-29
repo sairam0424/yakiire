@@ -116,6 +116,7 @@ COUNT_PATHS: Final = (
     ("median_tokens_per_use",),
     ("provenance_level",),
 )
+LEVEL_PATH: Final = ("provenance_level",)
 
 
 def _label(path: tuple[str | int, ...]) -> str:
@@ -320,9 +321,22 @@ def test_zero_and_the_cap_are_valid_counts() -> None:
     cap = copy.deepcopy(BASE)
     for path in COUNT_PATHS:
         zero = _edit(zero, path, 0)
-        cap = _edit(cap, path, COUNT_CAP)
+        if path != LEVEL_PATH:
+            cap = _edit(cap, path, COUNT_CAP)
     assert signals.parse_gate_evidence(zero).usage.users_28d == 0
     assert signals.parse_gate_evidence(cap).usage.users_28d == COUNT_CAP
+
+
+@pytest.mark.parametrize("level", [0, 1, 2, 3])
+def test_a_provenance_level_is_from_zero_to_three(level: int) -> None:
+    ev = signals.parse_gate_evidence(_edit(BASE, LEVEL_PATH, level))
+    assert ev.provenance_level == level
+
+
+@pytest.mark.parametrize("level", [4, COUNT_CAP])
+def test_a_provenance_level_above_three_is_refused(level: int) -> None:
+    message = _refused(_edit(BASE, LEVEL_PATH, level))
+    assert message == f"{SOURCE}: provenance_level must be a whole number from 0 to 3"
 
 
 @pytest.mark.parametrize(

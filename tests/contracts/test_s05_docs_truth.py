@@ -41,6 +41,7 @@ LISTENER_BULLET: Final = "- No yakiire source file imports a networking library"
 SERVERS_BULLET: Final = "- **The telemetry and dash servers.**"
 DISABLE_BULLET: Final = "- **What `disable` does not do.**"
 COLLECTOR_BULLET: Final = "- **What the collector records.**"
+SWITCHES_BULLET: Final = "- **What the opt-out switches do.**"
 PIPELINE_BULLET: Final = "- The telemetry pipeline under"
 DASH_BULLET: Final = "- The `yakiire dash` group:"
 LOCAL_BULLET: Final = "- `telemetry serve` and `dash serve`"
@@ -88,7 +89,14 @@ PINNED: Final[tuple[tuple[str, str, str], ...]] = (
         "README.md",
         PIPELINE_SECTION,
         "`telemetry serve` and `telemetry ingest` store events even if you never ran `enable`, "
-        "`DO_NOT_TRACK=1` does not stop them, and `disable` does not stop a running `serve`.",
+        "though not with `DO_NOT_TRACK=1` set, and `disable` does not stop a running `serve`.",
+    ),
+    (
+        "README.md",
+        PIPELINE_SECTION,
+        "`YAKIIRE_TELEMETRY=off` stops them as `DO_NOT_TRACK=1` does: under these switches "
+        "`telemetry ingest` stores nothing and says why, and `telemetry serve` starts, says that "
+        "nothing will be stored and refuses every post.",
     ),
     (
         "README.md",
@@ -160,6 +168,13 @@ PINNED: Final[tuple[tuple[str, str, str], ...]] = (
         "`telemetry serve` and `telemetry ingest` store events even if you never ran `enable`, "
         "and `disable` does not stop a running `serve`: stop it yourself and remove the telemetry "
         "environment lines you added.",
+    ),
+    (
+        "SECURITY.md",
+        SWITCHES_BULLET,
+        "With `DO_NOT_TRACK=1` or `YAKIIRE_TELEMETRY=off` in its environment, `telemetry ingest` "
+        "stores nothing and says why, and `telemetry serve` starts, says that nothing will be "
+        "stored and refuses every post.",
     ),
     (
         "SECURITY.md",
@@ -285,7 +300,7 @@ def test_no_document_names_a_flush_command(document: str) -> None:
     assert "telemetry flush" not in squash(read_doc(document).replace("`", "")).lower()
 
 
-def _telemetry(home: Path, *words: str, env: dict[str, str] | None = None) -> Result:
+def _telemetry(home: Path, *words: str, env: dict[str, str | None] | None = None) -> Result:
     done = CliRunner().invoke(app, ["telemetry", *words, "--home", str(home)], env=env)
     assert done.exit_code == 0, done.output
     return done
@@ -304,7 +319,8 @@ def test_ingest_stores_events_whatever_the_consent_switch_says(
     body.write_text(json.dumps(t2_body()), encoding="utf-8")
     for switch in switches:
         _telemetry(home, switch)
-    done = _telemetry(home, "ingest", str(body), "--json", env={"DO_NOT_TRACK": "1"})
+    unset: dict[str, str | None] = {"DO_NOT_TRACK": None, "YAKIIRE_TELEMETRY": None}
+    done = _telemetry(home, "ingest", str(body), "--json", env=unset)
     assert json.loads(done.stdout)["accepted"] > 0
 
 

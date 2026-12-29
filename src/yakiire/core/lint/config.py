@@ -7,6 +7,7 @@ author's own text, so it is read through `safeio` (no link, no pipe, at most `MA
 strict UTF-8) and parsed with `tomllib`; a key that is not one of the three, a value of a wrong
 type and text that is not TOML are a usage error that names the file (exit 2). What the file says
 about the command line is not decided here: the flags win, and the command makes that so.
+A key, a rule id or an error text that a message quotes from the file is redacted.
 Standard library plus the base modules; no YAML or Markdown library.
 """
 
@@ -18,6 +19,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
+from yakiire.core.redact_quoted import redact_quoted
 from yakiire.core.safeio import UnsafeFile, read_untrusted_text
 from yakiire.core.skillfmt.constants import TARGETS, TIERS, Target, Tier
 from yakiire.core.skillfmt.errors import UsageError
@@ -86,13 +88,14 @@ def _parse(text: str, path: Path) -> LintConfig:
     try:
         document = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
-        raise UsageError(f"{label}: not valid TOML: {printable(str(error))}") from error
+        detail = printable(redact_quoted(str(error)))
+        raise UsageError(f"{label}: not valid TOML: {detail}") from error
     except RecursionError:
         raise UsageError(f"{label}: the TOML is nested too deeply") from None
     for key in document:
         if key not in _KEYS:
             raise UsageError(
-                f"{label}: unknown key '{printable(_cut(key))}'; "
+                f"{label}: unknown key '{printable(_cut(redact_quoted(key)))}'; "
                 "the keys are targets, tier and ignore"
             )
     return LintConfig(
@@ -137,4 +140,5 @@ def _ignore(document: Mapping[str, object], label: str) -> tuple[str, ...]:
     value = document["ignore"]
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise UsageError(f"{label}: ignore must be a list of rule ids")
-    return tuple(dict.fromkeys(value))
+    # an id that is not known is named in a message, so each one is redacted here
+    return tuple(dict.fromkeys(redact_quoted(item) for item in value))

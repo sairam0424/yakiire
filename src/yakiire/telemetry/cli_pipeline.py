@@ -16,8 +16,8 @@ The command table is frozen by the M3 contract; the commands of later units are 
 Exit codes (R10): 0 ok; 1 runtime failure (an operating system error as `cannot <action>:
 <reason> (<file>)`, a busy database, an undecodable file); 2 usage or environment refusal (Typer
 usage errors, a missing database or identity, a deferred or unsafe value, a refused existing file,
-an unusable folder or file). On a non-zero exit stdout is empty and the message goes to stderr.
-Any other exception propagates to `main()`.
+an unusable folder or file, `ingest` under an opt-out switch). On a non-zero exit stdout is empty
+and the message goes to stderr. Any other exception propagates to `main()`.
 
 No token value is ever printed, logged or kept in an exception text: `token create` prints the
 file path only, and `otel-env` writes a shell REFERENCE to the token variable, never its value.
@@ -50,7 +50,7 @@ from yakiire.core.safeio import UnsafeFile, read_untrusted_bytes, write_private_
 from yakiire.core.terminal import printable
 from yakiire.dash import doctor
 from yakiire.dash.read import LEADER_KEYS, WINDOW_DAYS, leader_rows, read_windows
-from yakiire.telemetry import otel_env, otlp, otlp_value
+from yakiire.telemetry import otel_env, otlp, otlp_value, privacy
 from yakiire.telemetry.drain import _DEFAULT_MAX_BATCH as DRAIN_DEFAULT_MAX_BATCH
 from yakiire.telemetry.drain import STATE_FILE_NAME, drain_spool
 from yakiire.telemetry.inv_write import PruneSummary, read_install_identity
@@ -297,6 +297,8 @@ def ingest_command(
     """Store telemetry in the database: replay one OTLP/JSON FILE, or drain the hook spool."""
     if (file is not None) == spool:  # exactly one of FILE and --spool
         _fail(INGEST_USAGE, ExitCode.USAGE)
+    if reason := privacy.opt_out_reason(os.environ):  # before anything is read or made
+        _fail(f"nothing stored: {reason} is set", ExitCode.USAGE)
     where = paths(home)
     with mapped_errors("ingest telemetry"):
         document, text = (

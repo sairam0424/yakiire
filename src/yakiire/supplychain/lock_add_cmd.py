@@ -7,7 +7,8 @@ happens before the next one starts:
 1. every argument and option text is validated (tier, origin, `--key`, `--commit`, `--source-url`,
    `--as`, `--note`, `--scope`); a bad one is exit 2 and nothing else happens. `--source-url` may
    not carry credentials, a query, a fragment or a scheme other than https, ssh or git, because the
-   lock is meant to be committed;
+   lock is meant to be committed; for the same reason a folder path, name, origin or address that
+   looks like a secret is refused (after step 2, which reads the path);
 2. the SOURCE PATH RULE: PATH must be a real folder inside the current folder (the scope root of
    both scopes), not a link, not the root itself, with no link on the way and no `..` segment. Its
    POSIX relative path is what the lock records. A refusal is `source_path_unsupported`, exit 2,
@@ -49,9 +50,11 @@ Standard library, `lock_errors`, `lock_read`, `render`, `lock_gate`, `lock_check
 
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
+from urllib.parse import unquote
 
 from yakiire.supplychain.lock_check_cmd import (
     EXIT_ASK,
@@ -99,6 +102,7 @@ __all__ = [
     "ACTION_ADD",
     "EVENT_INSTALL",
     "build_entry",
+    "refuse_secret_shaped",
     "register",
     "run_add",
     "source_relative",
@@ -110,6 +114,10 @@ EVENT_INSTALL: Final = "install"
 EVENT_APPROVE: Final = "approve"
 HASH_CHARS_SHOWN: Final = 12
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}", re.ASCII)
+_ENTROPY_RULE: Final = "R8-entropy"
+_LOOKS_SECRET: Final = (
+    "looks like a secret (a token, key or password): the value is not shown and nothing was written"
+)
 _PLUGIN_PREFIX: Final = "plugin:"
 _SEPARATOR: Final = "/"
 _PATH_LABEL: Final = "PATH"
@@ -138,6 +146,40 @@ def valid_commit(value: str) -> str:
     if _COMMIT.fullmatch(text) is None:
         raise BadText("--commit", "must be 40 lowercase hexadecimal characters", offending=value)
     return text
+
+
+def refuse_secret_shaped(label: str, value: str) -> None:
+    """`BadUsage` naming `label`, never `value`, when a named rule of the redactor matches it.
+
+    The named rules of the redactor decide. They read the folded copy the redactor reads.
+    """
+    from yakiire.core.redact import RULES, _shadow
+
+    folded = _shadow(value).text
+    for rule in RULES:
+        if rule.name != _ENTROPY_RULE and any(end > start for start, end in rule.find(folded)):
+            raise BadUsage(label, _LOOKS_SECRET)
+
+
+def _percent_forms(text: str) -> Iterator[str]:
+    """`text`, then what each round of percent decoding makes of it, until none changes it."""
+    yield text
+    while (decoded := unquote(text)) != text:
+        text = decoded
+        yield text
+
+
+def _refuse_secrets(
+    key_opt: str | None, name: str, origin: str, relative: str, source_url: str | None
+) -> None:
+    """Every text of the command that the lock entry would carry, checked before any write."""
+    refuse_secret_shaped(_PATH_LABEL, relative)  # without `--key` the name is its last part
+    if key_opt is not None:
+        refuse_secret_shaped("--key", name)
+    refuse_secret_shaped("--origin" if key_opt is None else "--key", origin)
+    if source_url is not None:
+        for spelled in _percent_forms(source_url):
+            refuse_secret_shaped(_URL_LABEL, spelled)
 
 
 def _unmarked_userinfo(text: str) -> bool:
@@ -463,6 +505,7 @@ def run_add(
     chosen_note = "" if note is None else plain_text("--note", note)
     relative = source_relative(path, deps.cwd)
     chosen_key, name, chosen_origin = _key_and_names(key, origin, relative)
+    _refuse_secrets(key, name, chosen_origin, relative, chosen_url)
     home = write_home(resolve_home(home_opt, deps), deps)
     policy, warnings = load_effective_policy(home, deps.cwd, euid=deps.euid)
     scan, found = scan_candidate(

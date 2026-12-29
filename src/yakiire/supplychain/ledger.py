@@ -18,10 +18,22 @@ row (id order, link, hash and mirror line) and every later row links to the one 
 raises `LedgerTampered`: the gate then denies (S12G-4, owner's option 1: fail closed). The mirror
 line of the last approving row is always required, the head included, so a process that can write
 the database but not the mirror cannot have a forged head approval honoured. The price is stated:
-an approval whose append crashed between the commit and the mirror write, or that a reader meets in
-that window of a concurrent append, is refused (`mirror_truncated`, naming that row) until the next
-append writes its line; there is no retry and no read lock. `verify_chain` still reports a mirror
-one line behind as the warning `mirror_behind` only. The limit of any unkeyed chain stays: a process
+an approval whose append crashed between the commit and the mirror write is refused
+(`mirror_truncated`, naming that row) until the next append writes its line. `verify_chain` still
+reports a mirror one line behind as the warning `mirror_behind` only.
+
+A reader reads the mirror, then the rows, and takes no lock. Appends that land between the two, or
+one that has committed and not yet written its line, look like a cut mirror, so on a
+`mirror_truncated` verdict alone both are read again under the appender's lock (shared, on a
+read-only descriptor: no write right is needed). Only that second reading may say the mirror was
+cut; a lock that is not granted in time is `StoreError`, not tamper.
+
+An append only adds rows at the end, so the second reading must hold every row of the first,
+unchanged and in place, else the verdict is `rows_changed_during_read`: a reader can be made to
+wait, and a row that left meanwhile is not forgotten. For the same reason `approvals_for` returns
+events of the reading it verified, never the rows of an earlier SELECT.
+
+The limit of any unkeyed chain stays: a process
 with the user's file rights that recomputes hash, link and mirror line of the forged row and of
 every row after it, and the mirror, extends or rewrites the ledger undetected. Only `anchor` (the
 head hash kept somewhere the user cannot rewrite) or signed approvals reveal that case (S12 5.8).
@@ -84,8 +96,9 @@ MIRROR_TRUNCATED: Final = "mirror_truncated"
 MIRROR_EXTRA: Final = "mirror_extra"
 MIRROR_BEHIND: Final = "mirror_behind"
 ANCHOR_MISMATCH: Final = "anchor_mismatch"
+ROWS_CHANGED: Final = "rows_changed_during_read"
 
-_FREE_TEXT_KEYS: Final = ("note", "reason")
+_FREE_TEXT_KEYS: Final = ("note", "reason", "ref")
 _COLUMNS: Final = (
     "id, ts, event, subject_key, folder_hash, tier, actor, detail_json, prev_hash, hash"
 )
@@ -165,6 +178,23 @@ class ChainReport:
     @property
     def ok(self) -> bool:
         return not self.tampered
+
+
+@dataclass(frozen=True, slots=True)
+class _Reading:
+    """One look at mirror and table: the verdict, the rows it is about, and the id, link and hash
+    of the rows after `upto` (none without it)."""
+
+    report: ChainReport
+    rows: list[_Raw]
+    later: list[_Raw]
+
+    def extends(self, earlier: "_Reading") -> bool:
+        """True when every row of `earlier` is still here, unchanged and in its place."""
+        return (
+            self.rows[: len(earlier.rows)] == earlier.rows
+            and self.later[: len(earlier.later)] == earlier.later
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,12 +394,13 @@ def _open_mirror(path: Path) -> int:
     return fd
 
 
-def _lock(fd: int) -> None:
-    """An exclusive lock on the mirror, for at most five seconds; closing the file releases it."""
+def _lock(fd: int, kind: int = fcntl.LOCK_EX) -> None:
+    """A lock on the mirror (exclusive to append, shared to read), waited for at most five
+    seconds; closing the file releases it."""
     deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, kind | fcntl.LOCK_NB)
             return
         except BlockingIOError:
             if time.monotonic() >= deadline:
@@ -392,14 +423,22 @@ def _read_all(fd: int) -> bytes:
     return b"".join(chunks)
 
 
-def _read_mirror(path: Path) -> tuple[list[bytes], bytes]:
-    """The lines of the mirror and its torn tail; a missing file is an empty mirror."""
+def _open_to_read(path: Path) -> int | None:
+    """The mirror opened read-only, never through a symbolic link, or None when there is none.
+    Nothing is created and no mode is changed."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        return [], b""
+        return None
     except OSError as exc:
         raise StoreError(_WHERE_MIRROR, "cannot be read") from exc
+
+
+def _read_mirror(path: Path) -> tuple[list[bytes], bytes]:
+    """The lines of the mirror and its torn tail; a missing file is an empty mirror."""
+    fd = _open_to_read(path)
+    if fd is None:
+        return [], b""
     try:
         return _split_lines(_read_all(fd))
     except OSError as exc:
@@ -437,7 +476,8 @@ class Ledger:
         actor: str,
         detail: Mapping[str, object],
     ) -> LedgerEvent:
-        """Add one event and return it. `note` and `reason` in `detail` are redacted first.
+        """Add one event and return it. `actor`, and `note`, `reason` and `ref` in `detail`, are
+        redacted first.
 
         Raises ValueError for a name outside `EVENTS`, an empty subject or actor, a detail that is
         not plain JSON or an id source that gives no ULID; `StoreError` for a connection with an
@@ -455,7 +495,7 @@ class Ledger:
             subject_key=subject_key,
             folder_hash=folder_hash,
             tier=tier,
-            actor=actor,
+            actor=redact_text(actor),
             ts=format_utc_seconds(self._clock.now_ms()),
             detail_text=detail_text,
             detail=detail_value,
@@ -487,29 +527,45 @@ class Ledger:
         The mirror line of that last row is always required, the head included (S12G-4, fail
         closed): a head approval whose line is missing raises `LedgerTampered` (`mirror_truncated`,
         naming that row). That also refuses an approval whose append crashed before its mirror
-        write, and one that a reader meets between the commit and the mirror write of a concurrent
-        append, until the next append writes the line (no retry, no lock)."""
+        write, until the next append writes the line. An append that is still writing is waited
+        for; `StoreError` when its lock is not released in time."""
+        newest = self._newest_approval(folder_hash, tier_class)
+        if newest is None:
+            return ()
+        reading = self._verify(upto=newest, anchor=None, settled=True)
+        report = reading.report
+        if report.tampered:
+            raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
+        checked = (_parse(raw) for raw in reading.rows)
+        events = tuple(
+            event
+            for event in checked
+            if event is not None
+            and (event.event, event.folder_hash, event.tier) == ("approve", folder_hash, tier_class)
+        )
+        if not events or events[-1].id != newest:
+            raise _tampered(ROWS_CHANGED, newest)
+        _require_linked(reading.later, report.head_hash)
+        return events
+
+    def _newest_approval(self, folder_hash: str, tier_class: str) -> str | None:
+        """The id of the last `approve` row of this hash and tier: how far the chain must verify.
+        Nothing else of this SELECT is believed."""
         try:
             cursor = self._conn.execute(
                 f"SELECT {_COLUMNS} FROM sec_ledger "
-                "WHERE event = 'approve' AND folder_hash = ? AND tier = ? ORDER BY id",
+                "WHERE event = 'approve' AND folder_hash = ? AND tier = ? ORDER BY id DESC LIMIT 1",
                 (folder_hash, tier_class),
             )
-            raw_rows = [tuple(row) for row in cursor.fetchall()]
+            raw = cursor.fetchone()
         except sqlite3.Error as exc:
             raise StoreError(_WHERE_TABLE, "cannot be read") from exc
-        if not raw_rows:
-            return ()
-        parsed = [_parse(raw) for raw in raw_rows]
-        events = tuple(event for event in parsed if event is not None)
-        if len(events) != len(raw_rows):
+        if raw is None:
+            return None
+        event = _parse(tuple(raw))
+        if event is None:
             raise _tampered(ROW_MALFORMED)
-        later = self._rows_after(events[-1].id)
-        report = self._verify(upto=events[-1].id, anchor=None, settled=True)
-        if report.tampered:
-            raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
-        _require_linked(later, report.head_hash)
-        return events
+        return event.id
 
     def _rows_after(self, last_id: str) -> list[_Raw]:
         """The id, link and hash of every row after `last_id`, in id order."""
@@ -527,11 +583,28 @@ class Ledger:
         With `anchor` (64 hex characters) the head hash must equal it. A mirror exactly one line
         behind is the warning `mirror_behind`, not tamper.
         """
-        return self._verify(upto=None, anchor=anchor)
+        return self._verify(upto=None, anchor=anchor).report
 
-    def _verify(
-        self, *, upto: str | None, anchor: str | None, settled: bool = False
-    ) -> ChainReport:
+    def _verify(self, *, upto: str | None, anchor: str | None, settled: bool = False) -> _Reading:
+        """One reading of mirror and rows; a second one, with no append in flight, before the
+        mirror may be called cut."""
+        first = self._read_and_check(upto=upto, anchor=anchor, settled=settled)
+        if first.report.reason != MIRROR_TRUNCATED:
+            return first
+        fd = _open_to_read(self._mirror_path)
+        if fd is None:
+            return first
+        try:
+            _lock(fd, fcntl.LOCK_SH)
+            second = self._read_and_check(upto=upto, anchor=anchor, settled=settled)
+        finally:
+            os.close(fd)
+        if second.report.tampered or second.extends(first):
+            return second
+        changed = replace(second.report, tampered=True, reason=ROWS_CHANGED)
+        return replace(second, report=changed)
+
+    def _read_and_check(self, *, upto: str | None, anchor: str | None, settled: bool) -> _Reading:
         lines, torn = _read_mirror(self._mirror_path)  # the mirror first: rows only ever lead it
         where = "" if upto is None else "WHERE id <= ? "
         params: tuple[str, ...] = () if upto is None else (upto,)
@@ -539,12 +612,14 @@ class Ledger:
             cursor = self._conn.execute(
                 f"SELECT {_COLUMNS} FROM sec_ledger {where}ORDER BY id", params
             )
-            raw_rows = [tuple(row) for row in cursor.fetchall()]
+            rows = [tuple(row) for row in cursor.fetchall()]
         except sqlite3.Error as exc:
             raise StoreError(_WHERE_TABLE, "cannot be read") from exc
-        return _check_chain(
-            raw_rows, lines, torn, partial=upto is not None, settled=settled, anchor=anchor
+        later = [] if upto is None else self._rows_after(upto)
+        report = _check_chain(
+            rows, lines, torn, partial=upto is not None, settled=settled, anchor=anchor
         )
+        return _Reading(report, rows, later)
 
     def _insert(self, fd: int, draft: _Draft) -> LedgerEvent:
         """One `BEGIN IMMEDIATE` transaction: heal the mirror, read the head, insert, commit."""

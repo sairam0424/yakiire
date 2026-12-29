@@ -14,7 +14,9 @@ many entries were not applied for that reason is the last `note:` line (with `--
 
 The order is fixed, and it is FAIL-SAFE:
 
-1. every argument and option text is validated; a bad one is exit 2 and nothing else happens;
+1. every argument and option text is validated; a bad one is exit 2 and nothing else happens. A
+   name, publisher or signer that looks like a secret is refused here, and so is a feed with such
+   an entry id or target (after step 2, before the store is opened);
 2. the yakiire home is made safe for a write (`write_home`) BEFORE the feed file is read, the store
    is opened or the ledger is touched;
 3. the store takes the revocation in its own SQLite transaction (`add_local_revocation`, or
@@ -143,9 +145,12 @@ def choose_selector(
 
 def _named(label: str, value: str) -> str:
     """`value` as plain text that is not empty or blank, else `BadText` or `BadUsage`."""
+    from yakiire.supplychain.lock_add_cmd import refuse_secret_shaped
+
     text = plain_text(label, value)
     if not text.strip():
         raise BadUsage(label, "must not be empty")
+    refuse_secret_shaped(label, text)
     return text
 
 
@@ -279,13 +284,18 @@ def import_revocations(
 
 def _read_feed(path: Path, deps: "LockDeps") -> "Feed":
     from yakiire.core.safeio import read_untrusted_text
+    from yakiire.supplychain.lock_add_cmd import refuse_secret_shaped
     from yakiire.supplychain.revocation import parse_feed
 
     try:
         text = read_untrusted_text(deps.cwd / path, max_bytes=IMPORT_MAX_BYTES)
     except OSError:
         raise BadUsage("--import", "the feed file cannot be read") from None
-    return parse_feed(text)
+    feed = parse_feed(text)
+    for entry in feed.entries:  # kept by the store and printed; summaries are redacted there
+        refuse_secret_shaped("--import", entry.id)
+        refuse_secret_shaped("--import", entry.value)
+    return feed
 
 
 # --- what is shown ------------------------------------------------------------------------------

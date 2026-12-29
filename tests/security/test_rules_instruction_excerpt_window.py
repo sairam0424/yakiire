@@ -11,7 +11,8 @@ from tests.security.rule_helpers import make_ctx, make_view
 from yakiire.security.rules.instruction import dyn_001, inj_003
 from yakiire.security.rules.view import EXCERPT_LEAD
 
-PREFIX = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcd"  # 40 distinct characters
+# 40 distinct characters; the dot keeps them from being one long random-looking run
+PREFIX = "0123456789ABCDEFGHIJKLMNOPQRST.VWXYZabcd"
 COMMENT_BODY = "a" * 40
 COMMENT = f"<!--{COMMENT_BODY}-->"
 COMMAND = "echo hi"

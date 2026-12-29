@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from yakiire.core.redact import redact_text
 from yakiire.core.strictyaml import load_mapping
 from yakiire.market.checks.issues import plugin_label, unique_findings
 from yakiire.market.ci_model import CheckContext
@@ -205,8 +206,9 @@ def _declared_value(data: Mapping[str, object]) -> str | None:
 
 
 def _shown(text: str) -> str:
-    cut = "".join(char if char.isprintable() else "?" for char in text[:MAX_SHOWN_CHARS])
-    return f"'{cut}...'" if len(text) > MAX_SHOWN_CHARS else f"'{cut}'"
+    safe = redact_text(text)
+    cut = "".join(char if char.isprintable() else "?" for char in safe[:MAX_SHOWN_CHARS])
+    return f"'{cut}...'" if len(safe) > MAX_SHOWN_CHARS else f"'{cut}'"
 
 
 def _path_parts(value: str) -> tuple[tuple[str, ...], str | None]:

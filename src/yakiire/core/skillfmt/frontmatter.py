@@ -27,11 +27,12 @@ raises `ValueError`, `KeyError` and `TypeError` as well as its own errors, and `
 under stack pressure) comes back as a diagnostic, never as an exception.
 
 A message never carries the library's own text (it quotes the source line); it carries the one
-short `problem` phrase, cut to a fixed length. Marks are 0-based in the library and 1-based here:
+short `problem` phrase. That phrase, a key and a value quoted from the source are redacted first
+and then cut to a fixed length. Marks are 0-based in the library and 1-based here:
 file line = `fm_first_line` plus the mark's line, column = the mark's column plus one. An empty or
 comment-only block is an empty mapping (SK-FM-004 then reports the missing keys); a root that is
-not a mapping is `not_mapping`. ruamel.yaml is imported inside the functions that use it, so
-importing this module costs nothing until a block has to be loaded.
+not a mapping is `not_mapping`. ruamel.yaml and the redactor are imported inside the functions
+that use them, so importing this module costs nothing until a block has to be loaded.
 """
 
 import re
@@ -446,8 +447,18 @@ def _syntax_message(problem: str | None) -> str:
     return f"{_SYNTAX_PREFIX}: {_cut(problem, MAX_PROBLEM_CHARS)}"
 
 
+def _redacted(text: str) -> str:
+    """`text` with its secrets redacted. It is done before any cut: the redactor knows a secret
+    by its whole shape."""
+    from yakiire.core.redact_quoted import redact_quoted
+
+    return redact_quoted(text)
+
+
 def _cut(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + _ELLIPSIS
+    """`text`, redacted and then cut to `limit` characters, with an ellipsis when still longer."""
+    clean = _redacted(text)
+    return clean if len(clean) <= limit else clean[:limit] + _ELLIPSIS
 
 
 def _is_unknown_tag(error: "ConstructorError") -> bool:
@@ -473,12 +484,13 @@ def _duplicate_key(error: "MarkedYAMLError", block: str, fm_first_line: int) -> 
 
 
 def _key_at(block: str, mark: _Mark | None) -> str:
-    """The key that starts at `mark`, as the source spells it, cut to `MAX_KEY_CHARS`."""
+    """The key that starts at `mark`, as the source spells it, redacted and then cut to
+    `MAX_KEY_CHARS`."""
     lines = _lines(block)
     if mark is None or mark.line >= len(lines):
         return ""
     head = lines[mark.line][mark.column :].partition(":")[0]
-    return head.strip().strip("'\"")[:MAX_KEY_CHARS]
+    return _redacted(head.strip().strip("'\""))[:MAX_KEY_CHARS]
 
 
 def _offset_pos(error: "ReaderError", block: str, fallback: KeyPos) -> KeyPos:

@@ -12,6 +12,9 @@ exits 0. `--no-token` opens ingest only and warns on every start; the read API k
 `--spool-dir` drains the hook spool at the start and then every `_DRAIN_EVERY_SECONDS`, and only
 with consent: no opt-out in the environment and an `identity.json` with `enabled` true, asked again
 before every drain. Nothing else of that file is read here; its endpoint in particular is not.
+With an opt-out switch in the environment (asked once, at the start) the server starts all the
+same, says that nothing will be stored, answers every ingest post 403 without reading or writing
+it, and runs no rollup. The GET routes answer as before.
 A stop asked for during a drain is acted on between two of its batches. A folder that is not there
 yet is said once; a `--spool-dir` that is no folder is refused.
 
@@ -58,12 +61,21 @@ from yakiire.telemetry.receiver_guard import (
     API_TOKEN_NAME,
     BIND_ADDRESS,
     COLLECTOR_TOKEN_NAME,
+    STATUS_FORBIDDEN,
     RequestHeaders,
     load_or_create_token,
     load_token,
     resolve_bind_host,
 )
-from yakiire.telemetry.receiver_routes import ApiAccess, Reply, RouterConfig, handle
+from yakiire.telemetry.receiver_routes import (
+    _INGEST_ROUTES,
+    ApiAccess,
+    Reply,
+    RouterConfig,
+    _match,
+    _refusal,
+    handle,
+)
 from yakiire.telemetry.receiver_writer import ReceiverWriter
 from yakiire.telemetry.rollup import ROLLUP_EVERY_HOURS
 from yakiire.telemetry.store import TelemetryStore, open_store
@@ -86,6 +98,18 @@ _SHELL_VARIABLE: Final[str] = _TOKEN_REFERENCE.strip("${}")
 _READY: Final[str] = "serving; stop with Ctrl-C or SIGTERM"
 _PRIMARY_CODE_MASK: Final[int] = 0xFF
 _BUSY_CODES: Final[frozenset[int]] = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+
+
+def _refused_post(method: str, target: str) -> Reply | None:
+    """The answer to an ingest post when nothing may be stored; None for any other request.
+
+    OTLP/HTTP tells a sender not to retry a 403. The body is left unread, so the answer closes
+    the connection.
+    """
+    route, _ = _match(target.partition("?")[0], with_api=False)  # the router's own tables
+    if method != "POST" or route not in _INGEST_ROUTES:
+        return None
+    return _refusal(STATUS_FORBIDDEN, "telemetry is switched off; nothing is stored", route)
 
 
 def _interval_ms(text: str) -> int:
@@ -287,20 +311,29 @@ def serve_command(
             else None
         )
 
+        switched_off = opt_out_reason(os.environ)
+
         def route(method: str, target: str, headers: RequestHeaders, body: BodyStream) -> Reply:
-            return handle(method, target, headers, body, config)
+            refused = None if switched_off is None else _refused_post(method, target)
+            return handle(method, target, headers, body, config) if refused is None else refused
 
         server = LocalServer(route, port=port, host=host)  # no request before `serve_forever`
         server.reclaim_waiting = True  # at the limit a newcomer may take a slot outside the router
         try:
-            writer = ReceiverWriter(where.db, where.telemetry_dir, rollup_every_ms=every_ms)
+            writer = ReceiverWriter(
+                where.db,
+                where.telemetry_dir,
+                rollup_every_ms=every_ms if switched_off is None else None,
+            )
             config = RouterConfig(
                 port=server.server_port, ingest_token=ingest, writer=writer, api=access
             )
             _run(
                 server,
                 writer,
-                announce=lambda: _announce(server.server_port, ingest_file, where, api),
+                announce=lambda: _announce(
+                    server.server_port, ingest_file, where, api, switched_off
+                ),
                 drain=None if spool_dir is None else _SpoolDrain(where, spool_dir, stop),
                 stop=stop,
             )
@@ -346,9 +379,14 @@ def _wait(thread: threading.Thread, drain: _SpoolDrain | None, stop: list[int]) 
         raise typer.Exit(int(ExitCode.NEGATIVE))
 
 
-def _announce(port: int, ingest_file: Path | None, where: PipelinePaths, api: bool) -> None:
+def _announce(
+    port: int, ingest_file: Path | None, where: PipelinePaths, api: bool, switched_off: str | None
+) -> None:
     base = f"http://{BIND_ADDRESS}:{port}"
     typer.echo(f"listening on {base}")
+    if switched_off is not None:
+        said = f"{switched_off} is set: nothing will be stored, every ingest post is refused"
+        typer.echo(said, err=True)
     if ingest_file is None:
         typer.echo(
             "warning: --no-token: any program on this machine can send telemetry here", err=True

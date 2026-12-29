@@ -11,16 +11,19 @@ started by the library.
 import os
 import warnings
 from collections.abc import Callable
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final
 
 import typer
 
+from yakiire.core.redact import redact_text
 from yakiire.marketcli import common, ports
 
 if TYPE_CHECKING:
     from yakiire.market.ci_model import CiEvent, ValidatorOutcomeLike
+    from yakiire.market.report import ChangedPlugin, CheckFinding, CiReport
 
 STDOUT: Final = "-"
 # The report is written into a checkout that a pull request controls, so no link of it is followed:
@@ -57,7 +60,70 @@ def _claude_validator(
 ) -> "ValidatorOutcomeLike":
     from yakiire.core.lint.claude_validate import run_validate
 
-    return run_validate(path, claude_bin=claude_bin, timeout_s=timeout_s)
+    outcome = run_validate(path, claude_bin=claude_bin, timeout_s=timeout_s)
+    # Redacted here, before the check cuts each message short.
+    said = tuple(replace(item, message=redact_text(item.message)) for item in outcome.findings)
+    reason = None if outcome.reason is None else redact_text(outcome.reason)
+    return replace(outcome, findings=said, reason=reason)
+
+
+def _safe_path(path: str) -> str:
+    """`path`, or a ref, with each segment redacted on its own, so that no slash is lost."""
+    return "/".join(redact_text(part) for part in path.split("/"))
+
+
+def _safe_line(text: str, limit: int) -> str:
+    """One text of a finding, redacted and still within `limit` characters.
+
+    The report cuts a long text to `limit` and marks it with an ellipsis. The cut can leave the
+    start of a secret that no rule knows any more, so the last word of a cut text goes too.
+    """
+    from yakiire.market.report import ELLIPSIS
+
+    if len(text) >= limit and text.endswith(ELLIPSIS):
+        kept = text.removesuffix(ELLIPSIS).rpartition(" ")[0]
+        text = f"{kept} {ELLIPSIS}" if kept else ELLIPSIS
+    return redact_text(text, limit)
+
+
+def _safe_optional(text: str | None, limit: int) -> str | None:
+    return None if text is None else _safe_line(text, limit)
+
+
+def _safe_finding(item: "CheckFinding") -> "CheckFinding":
+    from yakiire.market.report import MAX_MESSAGE_CHARS, MAX_NAME_CHARS
+
+    return replace(
+        item,
+        plugin=_safe_optional(item.plugin, MAX_NAME_CHARS),
+        path=None if item.path is None else _safe_path(item.path),
+        message=_safe_line(item.message, MAX_MESSAGE_CHARS),
+        fix=_safe_optional(item.fix, MAX_MESSAGE_CHARS),
+    )
+
+
+def _safe_change(item: "ChangedPlugin") -> "ChangedPlugin":
+    from yakiire.market.report import MAX_NAME_CHARS
+
+    return replace(
+        item,
+        name=redact_text(item.name, MAX_NAME_CHARS),
+        path=_safe_path(item.path),
+        area=_safe_optional(item.area, MAX_NAME_CHARS),
+        version_before=_safe_optional(item.version_before, MAX_NAME_CHARS),
+        version_after=_safe_optional(item.version_after, MAX_NAME_CHARS),
+    )
+
+
+def _withheld(report: "CiReport") -> "CiReport":
+    """The report with what looks like a secret withheld from every text it quotes."""
+    return replace(
+        report,
+        base=None if report.base is None else _safe_path(report.base),
+        head=_safe_path(report.head),
+        changed_plugins=tuple(_safe_change(item) for item in report.changed_plugins),
+        checks=tuple(_safe_finding(item) for item in report.checks),
+    )
 
 
 def _emit(target: str, text: str, root: Path, show: Callable[..., None]) -> None:
@@ -190,6 +256,7 @@ def ci(
             mcp_finder=find_mcp_surfaces,
             claude_validator=_claude_validator,
         )
+    result = _withheld(result)
 
     if report is not None:
         _emit(report, report_to_json(result), root, common.echo_json)

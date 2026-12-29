@@ -33,6 +33,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Final
 
+from yakiire.core.redact import redact_text
 from yakiire.market.area import is_owner_token
 from yakiire.market.checks.issues import issue_findings, plugin_label, unique_findings
 from yakiire.market.ci_model import CheckContext
@@ -110,8 +111,9 @@ _OWNER_TOKEN_HELP: Final = "@user, @org/team or an e-mail address"
 
 def _shown(text: str) -> str:
     """Text from a manifest as it is quoted in a message: cut short, never trusted for layout."""
-    cut = text[:MAX_SHOWN_CHARS]
-    return f"'{cut}...'" if len(text) > MAX_SHOWN_CHARS else f"'{cut}'"
+    safe = redact_text(text)
+    cut = safe[:MAX_SHOWN_CHARS]
+    return f"'{cut}...'" if len(safe) > MAX_SHOWN_CHARS else f"'{cut}'"
 
 
 def _missing(key: str) -> _Problem:

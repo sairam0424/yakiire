@@ -12,8 +12,8 @@ Standard output holds the decision in both modes. `--json` prints `GateDecision.
 compact ASCII line with its five keys (`decision`, `reason`, `required`, `observed`,
 `scanned_hash`); the library shape is a superset of the four keys of the spec example and is the
 golden. The text form is `decision:` and `reason:` lines, the `required:` and `observed:` blocks and
-`scanned_hash:`, every value made printable. `--as NAME` is checked like any text option and echoed
-as `as: NAME` in the text form only (a PROPOSAL: a check records nobody).
+`scanned_hash:`, every value made printable. `--as NAME` is checked like any text option and echoed,
+redacted, as `as: NAME` in the text form only (a PROPOSAL: a check records nobody).
 
 The command only reads. The home is opened with `read_home` (a missing home is an empty store and is
 not created), the ledger and the store are opened read-only, no ledger row, lock file, folder or
@@ -103,6 +103,8 @@ def decision_json(decision: "GateDecision") -> str:
 
 def decision_text(decision: "GateDecision", actor: str | None = None) -> str:
     """The decision as lines of text, each value made printable once."""
+    from yakiire.core.redact import redact_text
+
     lines = [
         f"decision: {safe(decision.decision)}",
         f"reason: {safe(decision.reason)}",
@@ -114,7 +116,7 @@ def decision_text(decision: "GateDecision", actor: str | None = None) -> str:
     scanned = _ABSENT if decision.scanned_hash is None else safe(decision.scanned_hash)
     lines.append(f"scanned_hash: {scanned}")
     if actor is not None:
-        lines.append(f"as: {safe(actor)}")
+        lines.append(f"as: {safe(redact_text(actor))}")
     return "\n".join(lines) + "\n"
 
 

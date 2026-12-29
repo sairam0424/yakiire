@@ -1,15 +1,15 @@
 """What the first families of rules share: the fields of the frontmatter and where a finding sits.
 
-A rule shows a piece of the author's text only through `shown` (cut to `SHOWN_LIMIT` characters, so
-that a 64 KiB key never reaches a message) and names the kind of a value in plain words with
-`kind_of` and `found_text`. It reads a field through `required_text`, which skips the rule when the
-field is missing or is not text: SK-FM-004 and SK-FM-006 own that fault, and a rule that reported it
-again would say the same thing twice. A finding is anchored with `key_finding` (the line of the
-key, else the first frontmatter line) or `file_finding` (1:1, the place of a fault of the whole
-file); the file it names is the one the folder lists, `SKILL.md` or `skill.md`, because the
-suppression comments are matched by it. `diagnostic_findings` turns the diagnostics the parser
-recorded for a rule into findings, and `escalated` says whether a target of the run makes a
-finding an error (S01 4.4, 5.4 notes).
+A rule shows a piece of the author's text only through `shown` (redacted, then cut to
+`SHOWN_LIMIT` characters, so that a 64 KiB key never reaches a message) and names the kind of a
+value in plain words with `kind_of` and `found_text`. It reads a field through `required_text`,
+which skips the rule when the field is missing or is not text: SK-FM-004 and SK-FM-006 own that
+fault, and a rule that reported it again would say the same thing twice. A finding is anchored with
+`key_finding` (the line of the key, else the first frontmatter line) or `file_finding` (1:1, the
+place of a fault of the whole file); the file it names is the one the folder lists, `SKILL.md` or
+`skill.md`, because the suppression comments are matched by it. `diagnostic_findings` turns the
+diagnostics the parser recorded for a rule into findings, and `escalated` says whether a target of
+the run makes a finding an error (S01 4.4, 5.4 notes).
 """
 
 from collections.abc import Iterable, Mapping
@@ -18,6 +18,7 @@ from typing import Final
 from yakiire.core.lint.catalog import BY_ID
 from yakiire.core.lint.models import Finding, RuleSkipped
 from yakiire.core.lint.rules.common import finding, key_position
+from yakiire.core.redact_quoted import redact_quoted
 from yakiire.core.skillfmt.constants import Severity, Target
 from yakiire.core.skillfmt.models import ParsedSkill
 from yakiire.core.skillfmt.parser import SKILL_MD
@@ -30,8 +31,10 @@ _ELLIPSIS: Final = "..."
 
 
 def shown(text: str, limit: int = SHOWN_LIMIT) -> str:
-    """`text`, cut to `limit` characters and ended with an ellipsis when it was longer."""
-    return text if len(text) <= limit else text[:limit] + _ELLIPSIS
+    """`text` with its secrets redacted, then cut to `limit` characters and ended with an ellipsis
+    when it was still longer. The redaction comes first: it knows a secret by its whole shape."""
+    clean = redact_quoted(text)
+    return clean if len(clean) <= limit else clean[:limit] + _ELLIPSIS
 
 
 def kind_of(value: object) -> str:
