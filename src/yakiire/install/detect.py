@@ -4,7 +4,9 @@ A binary that is not on the given PATH is `found=False` (an absent PATH key mean
 never the ambient PATH). A binary killed on launch (exit 137, a shell's 128+9, or -9, what Python
 reports for a child that killed itself) is found but `runnable=False, reason="killed"`: file-only
 installs still proceed. A binary that hangs, floods, fails or prints a line the version regex does
-not match is found with the reason that says so. Cursor tries `cursor-agent`, then `agent`.
+not match is found with the reason that says so. Cursor tries `cursor-agent`, then `agent`. Any
+tool may ship a program named `agent`, so one of that name is run only when it resolves to a file
+called `cursor-agent`; any other counts as not found.
 """
 
 import re
@@ -17,11 +19,14 @@ from typing import Final
 
 from yakiire.install.capabilities import capabilities_for
 from yakiire.install.errors import InstallError
+from yakiire.install.roots import real
 from yakiire.install.runner import CommandRunner
 from yakiire.install.seam import AgentDetection, AgentId
 
 NOT_FOUND: Final = AgentDetection(False, None, None, False)
 KILLED_RETURNCODES: Final = frozenset({137, -signal.SIGKILL})
+CURSOR_BINARY: Final = "cursor-agent"
+GENERIC_BINARY: Final = "agent"
 VERSION_PATTERNS: Final[Mapping[AgentId, re.Pattern[str]]] = MappingProxyType(
     {
         "claude-code": re.compile(r"^(\d+\.\d+\.\d+)"),
@@ -48,10 +53,19 @@ def find_binary(name: str, env: Mapping[str, str]) -> Path | None:
     return None if found is None else Path(found)
 
 
+def _executable_candidate(name: str, env: Mapping[str, str]) -> Path | None:
+    """The file the PATH has for `name`, or None when it must not be run: `agent` is run only
+    when it resolves to `cursor-agent`."""
+    found = find_binary(name, env)
+    if found is None or name != GENERIC_BINARY or real(found).name == CURSOR_BINARY:
+        return found
+    return None
+
+
 def detect_agent(agent: AgentId, env: Mapping[str, str], runner: CommandRunner) -> AgentDetection:
     first_found: AgentDetection | None = None
     for name in capabilities_for(agent).detect_binaries:
-        path = find_binary(name, env)
+        path = _executable_candidate(name, env)
         if path is None:
             continue
         detection = _probe(agent, path, runner, env)
