@@ -163,6 +163,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "install", "agent run"),
             code("sync.auto_update"),
             cmd("", "lint check", "scan skill", "scan plugin"),
+            cmd("", "market", "sync"),
             opt("lint check", "--output", "--record"),
             opt("scan skill", "--output", "--record", "--skillspector"),
             opt("scan plugin", "--output", "--record", "--skillspector"),
@@ -444,6 +445,8 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             of(SETTINGS_SECTIONS, "discover", "papercuts", "signals", "scanner", "ablate"),
             of(_NOT_YET, "trace", "route"),
             cmd("", "yakiire doctor"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
             external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
             external(YAML_WORDS, "yes", "on"),
             exists(

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, of, opt, val
+from tests.contracts.test_docs_ledger_checks import cmd, code, external, of, opt, val
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
 
@@ -23,6 +23,7 @@ _READERS: Final = (
     "config path",
     "persona list",
 )
+_CODEX_PRINTED: Final = "the command of Codex that mcp register --dry-run prints"
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
@@ -64,6 +65,8 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "sync", "sync status", "mcp call", "mcp register"),
             cmd("mcp", "list", "search"),
             code("local.yaml", "config.yaml", ".cursor/mcp.json"),
+            opt("mcp register", "--dry-run"),
+            external(_CODEX_PRINTED, "codex mcp add"),
         ),
     ),
 )
@@ -78,6 +81,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("mcp", "list", "search"),
             opt("install", "--no-scan", "--yes"),
             code("local.yaml", "user.yaml", "config.yaml", ".cursor/mcp.json", "claude plugin"),
+            opt("mcp register", "--dry-run"),
+            external(_CODEX_PRINTED, "codex mcp add"),
         ),
     ),
 )

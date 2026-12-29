@@ -457,6 +457,8 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "The settings file is `config",
         (
             code("config.yaml"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
             path(".yakiire"),
             external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
             external(YAML_WORDS, "yes", "on", '"false"'),
