@@ -312,6 +312,7 @@ def test_background_starts_detached_prints_the_pid_and_builds_no_engine(
 ) -> None:
     spawner = RecordingSpawner()
     home = world.yakiire_home
+    home.chmod(0o700)
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": "/nowhere",
@@ -342,6 +343,7 @@ def test_background_starts_detached_prints_the_pid_and_builds_no_engine(
 
 def test_a_fifo_at_the_log_path_gives_exit_one_and_starts_nothing(world: TempWorld) -> None:
     spawner = RecordingSpawner()
+    world.yakiire_home.chmod(0o700)
     layout = SyncLayout(world.yakiire_home)
     layout.ensure_root()
     folder = layout.root / ".yakiire"
