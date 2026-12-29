@@ -46,6 +46,10 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             opt("scan plugin", "--output", "--record", "--skillspector"),
             cmd("telemetry", "init", "enable", "disable", "hooks", "status"),
             code("claude"),
+            cmd("", "install", "agent run", "agent detect", "plugin", "skill"),
+            cmd("", "plugin add", "plugin remove", "skill add", "skill remove"),
+            cmd("", "persona set", "persona unset"),
+            code("local.yaml", "sync.auto_update"),
         ),
     ),
     Entry(

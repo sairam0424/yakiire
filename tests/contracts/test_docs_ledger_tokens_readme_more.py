@@ -468,7 +468,7 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
-        "- **Not built yet:** an inst",
+        "- **Not built yet:** a comma",
         (
             opt("scan skill", "--home", "--json", "--skillspector"),
             opt("scan plugin", "--home", "--json", "--skillspector"),

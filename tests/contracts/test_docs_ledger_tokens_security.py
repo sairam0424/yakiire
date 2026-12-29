@@ -127,6 +127,9 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 "the command of Claude Code that --claude-validate starts",
                 "claude plugin validate <plugin root> --json",
             ),
+            cmd("", "install", "agent run", "agent detect", "plugin", "skill"),
+            code("local.yaml", "sync.auto_update", "codex", "opencode", "gemini"),
+            code("cursor-agent", "agent"),
         ),
     ),
     Entry(
