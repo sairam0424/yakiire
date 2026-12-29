@@ -14,10 +14,13 @@ the text holds (it can raise `DeadlineExpired`, which the scan turns into an inc
 The digest of a finding is the sha256 of the stripped matched line; a fingerprint is made from it,
 so it is checked against the spec's own fingerprint golden. An excerpt starts a few characters
 before the match, is cleaned (`display.clean_excerpt`: redacted, hidden characters dropped, `<` and
-`>` escaped) and is at most `EXCERPT_MAX` characters. Standard library only.
+`>` escaped) and is at most `EXCERPT_MAX` characters. On a longer line a secret of a known shape
+is replaced before the line is cut, and so is a random-looking run that the cut goes through.
+Standard library only.
 """
 
 import hashlib
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
@@ -35,10 +38,16 @@ from yakiire.security.text import Deadline, normalise_newlines, split_lines
 
 EXCERPT_LEAD: Final = 20  # characters of the line shown before the match
 EXCERPT_SPAN: Final = 4 * EXCERPT_MAX  # characters read before cleaning, so blanks cannot eat it
+MASK_MARGIN: Final = 4096  # characters also read on each side of that span
 
 _MARKDOWN_SUFFIX: Final = ".md"
 _SKILL_FILE: Final = "skill.md"
 _NOTE_SEPARATOR: Final = ","
+_UNSHOWN: Final = frozenset({"Cc", "Cf", "Co", "Cs"})  # general categories no excerpt shows
+# The redactor's one rule with no shape to know a secret by. Over the wider read it is used only
+# on a run that an end of the part read cuts through; a run that lies inside that part is seen
+# whole when the excerpt is cleaned.
+_SHAPELESS_RULE: Final = "R8-entropy"
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +117,57 @@ def join_notes(*notes: str) -> str:
 def excerpt_at(text: str, start: int) -> str:
     """A clean excerpt of `text` that begins `EXCERPT_LEAD` characters before offset `start`."""
     begin = max(0, start - EXCERPT_LEAD)
-    return clean_excerpt(text[begin : begin + EXCERPT_SPAN])
+    end = begin + EXCERPT_SPAN
+    if begin == 0 and end >= len(text):
+        return clean_excerpt(text)  # nothing is cut off, so the redactor sees all of it
+    return clean_excerpt(_masked_span(text, begin, end))
+
+
+def _masked_span(text: str, begin: int, end: int) -> str:
+    """`text[begin:end]` with each secret of a known shape replaced, also one that starts before
+    `begin` or ends after `end`, and each random-looking run that `begin` or `end` cuts through.
+
+    The redactor knows a secret by its whole shape, so it is given `MASK_MARGIN` characters more
+    on each side, read as the excerpt will show them. Without the redaction layer the span is
+    returned as it is; the scan then reports itself incomplete.
+    """
+    try:
+        from yakiire.core.redact import REDACTED, RULES, _fold
+    except ImportError:
+        return text[begin:end]
+    low = max(0, begin - MASK_MARGIN)
+    seen: list[str] = []
+    origin: list[int] = []  # the offset in `text` of each character of `seen`
+    for offset, char in enumerate(text[low : end + MASK_MARGIN], low):
+        if char.isspace():
+            piece = "" if seen[-1:] == [" "] else " "
+        elif unicodedata.category(char) in _UNSHOWN:
+            piece = ""
+        else:
+            piece = _fold(char)
+        seen.extend(piece)
+        origin.extend([offset] * len(piece))
+    shadow = "".join(seen)
+    found = (
+        (rule.name, origin[first], origin[last - 1] + 1)
+        for rule in RULES
+        for first, last in rule.find(shadow)
+        if last > first
+    )
+    spans = sorted(
+        (first, last)
+        for name, first, last in found
+        if name != _SHAPELESS_RULE or first < begin < last or first < end < last
+    )
+    parts: list[str] = []
+    cursor = begin
+    for first, last in spans:
+        if last <= cursor or first >= end:
+            continue
+        if not parts or first > cursor:  # else it overlaps the secret already replaced
+            parts.extend((text[cursor:first], REDACTED))
+        cursor = last
+    return "".join((*parts, text[cursor:end]))
 
 
 def make_finding(

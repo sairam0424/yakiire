@@ -10,11 +10,13 @@ error. `KeyboardInterrupt` and `SystemExit` are never caught.
 
 `build_result` turns what ran into a `SkillResult`: each finding gets its suppression, its blocking
 flag and the shown path, and the findings of the result come out sorted by file, line, column and
-rule, with ties in the order the rules emitted them.
+rule, with ties in the order the rules emitted them. What a result quotes from the files (the
+name, and each finding's message, hint and data) is redacted here. A quote that is cut to a length
+is redacted before the cut, where it is made (`fields.shown`).
 """
 
 import dataclasses
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -33,6 +35,7 @@ from yakiire.core.lint.models import (
     Status,
 )
 from yakiire.core.lint.registry import Selection, resolve_selection
+from yakiire.core.redact_quoted import redact_quoted
 from yakiire.core.skillfmt.constants import LINT_TIME_BUDGET_S, MAX_FINDINGS_PER_SKILL
 from yakiire.core.skillfmt.models import StageReport
 from yakiire.core.terminal import printable
@@ -182,7 +185,7 @@ def build_result(
     return SkillResult(
         path=path,
         scope=scope,
-        name=name,
+        name=None if name is None else redact_quoted(name),
         skill_sha256=skill_sha256,
         aliases=aliases,
         stages=stages,
@@ -210,7 +213,23 @@ def _finished(item: Finding, spec: RuleSpec, ctx: LintContext, shown: str) -> Fi
         item,
         file=shown_path(shown, item.file),
         blocking=finding_blocks(item, spec, ctx.tier),
+        message=redact_quoted(item.message),
+        hint=None if item.hint is None else redact_quoted(item.hint),
+        data={key: _redacted(value) for key, value in item.data.items()},
     )
+
+
+def _redacted(value: object) -> object:
+    """`value` with every text in it redacted, inside mappings, sequences and sets too."""
+    if isinstance(value, str):
+        return redact_quoted(value)
+    if isinstance(value, Mapping):
+        return {key: _redacted(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return tuple(_redacted(item) for item in value)
+    if isinstance(value, set | frozenset):
+        return frozenset(_redacted(item) for item in value)
+    return value
 
 
 def _sort_key(item: Finding) -> tuple[str, int, int, str]:

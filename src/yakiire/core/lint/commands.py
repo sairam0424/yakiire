@@ -44,6 +44,7 @@ from yakiire.core.lint.render import (
 from yakiire.core.lint.report import StageEntry, report_to_json, rules_to_json, stages_to_json
 from yakiire.core.lint.rules.fields import shown
 from yakiire.core.lint.store import RecordError, record_report
+from yakiire.core.redact_quoted import redact_quoted
 from yakiire.core.safeio import write_private_file
 from yakiire.core.skillfmt.constants import DISCOVERY_ENTRY_CAP, Target, Tier
 from yakiire.core.skillfmt.discovery import discover_skills
@@ -318,8 +319,9 @@ def skills_under(paths: Sequence[Path]) -> tuple[tuple[SkillRef, ...], tuple[str
 
 
 def stage_entry(ref: SkillRef) -> StageEntry:
-    """The path, name and stages of one skill; the name is the one the lint report shows."""
+    """The path, name and stages of one skill; the name is the one the lint report shows,
+    redacted as it is there."""
     parsed = parse_skill(ref.path)
     name = None if parsed.frontmatter is None else parsed.frontmatter.get("name")
     label = name if isinstance(name, str) and name.strip() else parsed.dir_name
-    return StageEntry(ref.display, label, stage_report(parsed))
+    return StageEntry(ref.display, redact_quoted(label), stage_report(parsed))
