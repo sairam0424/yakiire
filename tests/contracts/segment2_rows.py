@@ -1147,6 +1147,23 @@ T24: Final = Tranche(
 )
 
 
+# Tranche T27 (29 December 2026): the acceptance parts the owner deferred. The owner's answers of
+# 29 December 2026 ("Defer four, build 32", then "Defer 32 too"). The base is main as merged
+# with PR #70.
+T27: Final = Tranche(
+    name="T27",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/install/acceptance/deferred.py": (
+                "OD25: owner-approved 29 December 2026, tranche T27, records the "
+                "acceptance parts the owner deferred"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1172,6 +1189,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T22,
     T23,
     T24,
+    T27,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
