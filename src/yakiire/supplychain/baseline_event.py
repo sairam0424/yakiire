@@ -22,18 +22,22 @@ hash, a folder hash or a tier column, a tier outside the two, a wrong type) is i
 nothing. Only the exact shape, for exactly this hash, tier and ruleset, is an approval.
 
 `is_baseline_approved` is not `approvals_for`: that one is bound to the last approving row. This one
-fails closed on the WHOLE chain, in five steps. (1) One read-only SELECT of the ten ledger columns
+fails closed on the WHOLE chain, in six steps. (1) One read-only SELECT of the ten ledger columns
 of every `baseline` row, in id order. (2) `Ledger.verify_chain`: a tampered chain raises
 `LedgerTampered`, and so does the warning `mirror_behind` (a head row whose mirror line is missing
 may be a forged one, and the one tolerance of `approvals_for` is not extended here). (3) The same
 SELECT again: another answer is `LedgerTampered` (`rows_changed_during_read`). (4) Every row must
-parse and its hash must recompute. (5) The shape rules, then membership. A store that cannot be read
-is `StoreError`, never "not approved" (S12G-6). The limit of any unkeyed chain stays: a writer that
-recomputes every hash and every mirror line from the forged row on is not seen (S12 5.8).
+parse and its hash must recompute. (5) Only a row of the reading that was verified is honoured: the
+first rows of the table, as many as the report counts, must link from the start to its head hash,
+and every row of (1) must be one of them (`rows_changed_during_read`). (6) The shape rules, then
+membership. A store that cannot be read is `StoreError`, never "not approved" (S12G-6). The limit of
+any unkeyed chain stays: a writer that recomputes every hash and every mirror line from the forged
+row on is not seen (S12 5.8).
 
-The SELECT is the one direct SQL of the supply-chain wave. The private helpers of `ledger.py` it
-shares with `approvals_for` (`_COLUMNS`, `_parse`, `_sealed`, `_tampered`) are imported by name, so
-that a rename there fails the import and the pin test loudly, not silently here.
+These two SELECTs are the one direct SQL of the supply-chain wave. The private helpers of
+`ledger.py` it shares with `approvals_for` (`_COLUMNS`, `_parse`, `_sealed`, `_tampered`) are
+imported by name, so that a rename there fails the import and the pin test loudly, not silently
+here.
 
 A read opens the database without creating anything: `ledger_for(write=False)` answers None when
 `yakiire.db` is missing, never opens the mirror for writing and never creates the folder `security`.
@@ -62,9 +66,11 @@ from yakiire.supplychain.errors import StoreError
 from yakiire.supplychain.homecheck import ledger_mirror_path, store_file_path
 from yakiire.supplychain.ledger import (
     _COLUMNS,
+    GENESIS_PREV_HASH,
     HASH_MISMATCH,
     MIRROR_BEHIND,
     ROW_MALFORMED,
+    ChainReport,
     Ledger,
     LedgerEvent,
     _parse,
@@ -97,6 +103,7 @@ _SHA256_LENGTH: Final = 64
 _WHERE_TABLE: Final = "sec_ledger"
 _WHERE_OPEN: Final = "security store"
 _SELECT: Final = f"SELECT {_COLUMNS} FROM sec_ledger WHERE event = 'baseline' ORDER BY id"
+_SELECT_CHAIN: Final = f"SELECT {_COLUMNS} FROM sec_ledger ORDER BY id"
 _READ_ONLY: Final = "?mode=ro"
 _READ_IMMUTABLE: Final = "?mode=ro&immutable=1"
 _WAL_SUFFIX: Final = "-wal"
@@ -195,6 +202,22 @@ def _verified(raw: _Raw) -> LedgerEvent:
     return event
 
 
+def _verified_reading(handle: LedgerHandle, report: ChainReport) -> frozenset[_Raw]:
+    """The rows `report` is about, read again and held to its row count and head hash;
+    `LedgerTampered` when the table no longer holds them."""
+    found = read_rows(handle.conn, _WHERE_TABLE, _SELECT_CHAIN)
+    rows = [tuple(row) for row in found][: report.rows]
+    head = GENESIS_PREV_HASH
+    for raw in rows:
+        event = _verified(raw)
+        if event.prev_hash != head:
+            raise _tampered(ROWS_CHANGED, event.id)
+        head = event.hash
+    if len(rows) != report.rows or head != report.head_hash:
+        raise _tampered(ROWS_CHANGED)
+    return frozenset(rows)
+
+
 def _is_approval(
     event: LedgerEvent, *, baseline_sha256: str, tier: str, ruleset_version: str
 ) -> bool:
@@ -220,7 +243,7 @@ def _is_approval(
 def is_baseline_approved(
     handle: LedgerHandle, *, baseline_sha256: str, tier: str, ruleset_version: str
 ) -> bool:
-    """True when a chain-verified `baseline` event approves exactly this hash, tier and ruleset.
+    """True when a `baseline` event of the verified reading approves this hash, tier and ruleset.
 
     Raises `LedgerTampered` for a chain that does not verify, a mirror that is one line behind, a
     row that is malformed or not sealed, or `baseline` rows that changed during the read;
@@ -237,6 +260,8 @@ def is_baseline_approved(
     if _baseline_rows(handle) != first:
         raise _tampered(ROWS_CHANGED)
     events = [_verified(raw) for raw in first]
+    if not _verified_reading(handle, report).issuperset(first):
+        raise _tampered(ROWS_CHANGED)
     return any(
         _is_approval(
             event, baseline_sha256=baseline_sha256, tier=tier, ruleset_version=ruleset_version

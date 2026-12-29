@@ -51,9 +51,13 @@ NO_MODULE_WORD: Final = "none"
 # The module -> "package.module:function" of each module that has checks. CLI.md section 13 lists
 # the modules that are not built yet in `UNBUILT_MODULES`; building one moves its name here.
 REGISTRY: Final[Mapping[str, str]] = MappingProxyType(
-    {"core": "yakiire.core.doctor_core:run_checks"}
+    {
+        "core": "yakiire.core.doctor_core:run_checks",
+        "install": "yakiire.install.cli_doctor:run_checks",
+        "telemetry": "yakiire.telemetry.doctor_checks:run_checks",
+    }
 )
-UNBUILT_MODULES: Final = ("install", "telemetry", "gateway", "papercut", "scan")
+UNBUILT_MODULES: Final = ("gateway", "papercut", "scan")
 
 
 class Status(StrEnum):
