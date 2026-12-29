@@ -47,6 +47,14 @@ def test_a_missing_path_key_is_not_the_ambient_path(world: TempWorld) -> None:
     assert detect_agent("claude-code", env, runner_for(world)) == NOT_FOUND
 
 
+def link_agent_to_cursor_agent(world: TempWorld) -> None:
+    """Move the `agent` stub to a `cursor-agent` in another folder and link `agent` to it."""
+    folder = world.root / "cursor-install"
+    folder.mkdir()
+    alias = world.bin_dir / "agent"
+    alias.symlink_to(alias.rename(folder / "cursor-agent"))
+
+
 CASES = [
     ("claude-code", "claude", "2.1.332 (Claude Code)", "2.1.332"),
     ("codex", "codex", "codex-cli 0.167.1", "0.167.1"),
@@ -63,6 +71,8 @@ def test_each_agent_version_line_is_read_by_its_own_regex(
     world: TempWorld, agent: AgentId, binary: str, line: str, version: str
 ) -> None:
     install_stubs(world, [StubSpec(binary, line)])
+    if binary == "agent":
+        link_agent_to_cursor_agent(world)
     found = detect(world, agent)
     assert found == AgentDetection(True, world.bin_dir / binary, version, True, None)
 
@@ -163,6 +173,7 @@ def test_cursor_falls_through_to_agent_when_cursor_agent_gives_no_version(
             StubSpec("agent", "2026.05.01-abcdef0"),
         ],
     )
+    link_agent_to_cursor_agent(world)
     found = detect(world, "cursor")
     assert found == AgentDetection(True, world.bin_dir / "agent", "2026.05.01-abcdef0", True, None)
 

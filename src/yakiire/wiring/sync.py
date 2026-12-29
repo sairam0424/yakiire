@@ -2,6 +2,11 @@
 
 `sync_app_for(ambient)` is `cli_sync.build_sync_app` over `sync_deps_factory(ambient)`.
 
+THE STATE FOLDER is the first thing sync_deps_factory checks, as the lock commands that write
+check it (write_home): a missing one is made private when its parent folder exists. One that is
+not safe ends the run as a usage error before local.yaml is read, the database is opened or
+anything is fetched, and it is left as it is.
+
 THE MARKETPLACE comes only from `<state folder>/local.yaml`. Its name, url and ref are checked
 with the rules of the sync and recorded in the store before the sync reads the rows, and only that
 marketplace is synced. The catalog is capped at its `marketplace.max_tier`.
@@ -60,9 +65,10 @@ if TYPE_CHECKING:
     from yakiire.install.sync.engine import SyncDeps
     from yakiire.install.sync.gitrun import GitTransport
     from yakiire.install.sync.updates_apply import ReconcileUpdates
+    from yakiire.supplychain.lock_context import LockDeps
     from yakiire.wiring.ambient import Ambient
 
-__all__ = ["sync_app_for", "sync_deps_factory"]
+__all__ = ["adapters_of", "hosts_of", "sync_app_for", "sync_deps_factory"]
 
 STATE_VARIABLE: Final = "YAKIIRE_HOME"
 DEFAULT_REF: Final = "release"
@@ -135,6 +141,39 @@ def _trusted_store(
     return TrustedStore(conn, clock, ids)
 
 
+def _lock_deps(folder: Path, clock: Clock, ids: UlidGenerator) -> LockDeps:
+    """What the supply chain is given here: no environment, no listener, `folder` as the
+    working folder."""
+    from yakiire.core.events import NullSink
+    from yakiire.supplychain.lock_context import LockDeps
+    from yakiire.supplychain.terminal_gate import SystemTerminal
+
+    return LockDeps(
+        clock=clock,
+        ids=ids,
+        environ=MappingProxyType({}),
+        terminal=SystemTerminal(),
+        sink=NullSink(),
+        cwd=folder,
+    )
+
+
+def _require_safe_state(home: Path) -> None:
+    """Make the state folder `home` when it is missing; end the command with a usage error,
+    changing nothing, when it is not safe."""
+    from yakiire.core.clock import SystemClock
+    from yakiire.core.ids import UlidGenerator
+    from yakiire.supplychain.homecheck import HomeUnsafe
+    from yakiire.supplychain.lock_context import write_home
+
+    clock = SystemClock()
+    try:
+        write_home(home, _lock_deps(home, clock, UlidGenerator(clock)))
+    except HomeUnsafe as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(error.exit_code) from None
+
+
 class _OwnerGate:
     """The install gate of one state folder, as an `InstallGate` with its revocation hook.
 
@@ -165,19 +204,9 @@ class _OwnerGate:
 
     @contextmanager
     def _opened(self) -> Iterator[S12Gate]:
-        from yakiire.core.events import NullSink
         from yakiire.install.gate_s12 import open_gate
-        from yakiire.supplychain.lock_context import LockDeps
-        from yakiire.supplychain.terminal_gate import SystemTerminal
 
-        deps = LockDeps(
-            clock=self._clock,
-            ids=self._ids,
-            environ=MappingProxyType({}),
-            terminal=SystemTerminal(),
-            sink=NullSink(),
-            cwd=self._folder,
-        )
+        deps = _lock_deps(self._folder, self._clock, self._ids)
         with open_gate(self._home, deps, catalog=self._catalog) as gate:
             yield gate
 
@@ -227,7 +256,7 @@ class _OwnerGate:
         )
 
 
-def _adapters_of(
+def adapters_of(
     ambient: Ambient, roots: Roots
 ) -> Callable[[DirectoryApplier | None], Mapping[AgentId, AgentAdapter]]:
     """A builder of the five adapters, in the agent folders of `roots`."""
@@ -263,6 +292,20 @@ def _adapters_of(
         return adapters.build_adapters(adapters.AdapterDeps(runner, native, applier), table)
 
     return build
+
+
+def hosts_of(
+    ambient: Ambient, roots: Roots, adapters: Mapping[AgentId, AgentAdapter]
+) -> dict[AgentId, AgentDetection]:
+    """What is installed here. Cursor is asked as `agent detect` asks it: an `agent` link to
+    `cursor-agent` is run by its path on the PATH, not by the linked file, which the runner
+    refuses when its folder is not on the PATH."""
+    from yakiire.install.adapters import detect_all
+    from yakiire.install.detect import detect_agent
+
+    env = child_environ(ambient, roots)
+    cursor = detect_agent("cursor", env, runner_for(ambient, roots))
+    return {**detect_all(adapters, env), "cursor": cursor}
 
 
 def _config_at(ambient: Ambient, roots: Roots, folder: Path) -> EffectiveConfig:
@@ -301,12 +344,11 @@ def _updater(
     clock: Clock,
     ids: UlidGenerator,
 ) -> ReconcileUpdates:
-    from yakiire.install.adapters import detect_all
     from yakiire.install.store import InstallStore
     from yakiire.install.sync.updates_apply import ReconcileUpdates
     from yakiire.wiring.apply_context import apply_context
 
-    adapters_for = _adapters_of(ambient, roots)
+    adapters_for = adapters_of(ambient, roots)
 
     def load_config(folder: Path) -> EffectiveConfig:
         gate.use_policy_of(folder)
@@ -315,7 +357,7 @@ def _updater(
     return ReconcileUpdates(
         store=InstallStore(conn, clock, ids),
         roots=roots,
-        hosts=lambda: detect_all(adapters_for(None), child_environ(ambient, roots)),
+        hosts=lambda: hosts_of(ambient, roots, adapters_for(None)),
         load_config=load_config,
         apply_context=lambda _: apply_context(roots, conn=conn, clock=clock, ids=ids),
         gate=gate,
@@ -374,6 +416,7 @@ def sync_deps_factory(
 
     def build(options: SyncOptions) -> SyncDeps:
         roots = replace(roots_for(ambient, None, None), state_home=options.home)
+        _require_safe_state(options.home)
         source = _source_of(ambient, roots, options.json)
         return _sync_deps(ambient, roots, source, transport)
 
