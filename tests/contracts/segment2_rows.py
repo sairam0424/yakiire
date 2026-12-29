@@ -962,6 +962,101 @@ T18: Final = Tranche(
     ),
 )
 
+# Tranche T19 (28 December 2026): wave 15, which registers the installer, sync and MCP
+# commands. The owner's answer of 28 December 2026 ("Approve, W15 first"). The base is main as
+# merged with PR #61.
+T19: Final = Tranche(
+    name="T19",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/core/cli_doctor.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the help of doctor says "
+                "which modules have checks"
+            ),
+            "src/yakiire/install/mcp/gateway.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the missing-gateway "
+                "message names no key this version refuses"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/mcp/test_cli_mcp_exits.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the mcp group is now "
+                "registered"
+            ),
+            "tests/install/sync/test_cli_sync.py": (
+                "OD25: owner-approved 28 December 2026, tranche T19, the sync group is now "
+                "registered"
+            ),
+        }
+    ),
+)
+
+# Tranche T20 (28 December 2026): a signals file whose hash is not the plugin's is refused. The
+# owner's answer of 28 December 2026 ("Refuse, approve 7"). The base is main as merged with PR #61.
+T20: Final = Tranche(
+    name="T20",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/marketcli/inputs.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, a signals file whose "
+                "hash is not the plugin's is refused"
+            ),
+            "src/yakiire/market/score_run.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, score refuses a signals "
+                "file whose hash is not the plugin's"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/market/test_cli_gates.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_cli_moves.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_cli_release.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_cli_store.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+            "tests/market/test_gates_all_wave2.py": (
+                "OD25: owner-approved 28 December 2026, tranche T20, the signals file carries "
+                "the hash of the plugin it is used with"
+            ),
+        }
+    ),
+)
+
+# Tranche T21 (28 December 2026): three small fixes. The owner's answer of 28 December 2026
+# (all three selected). The base is main as merged with PR #61.
+T21: Final = Tranche(
+    name="T21",
+    base="6be4157de9b028b760911cf9158394ec5c9abcc0",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/baseline_event.py": (
+                "OD25: owner-approved 28 December 2026, tranche T21, a baseline approval is "
+                "honoured only from the verified reading"
+            ),
+            "src/yakiire/install/mcp/register.py": (
+                "OD25: owner-approved 28 December 2026, tranche T21, a different existing "
+                "Codex entry is not replaced"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
 # Tranche T23 (28 December 2026): more places that print a token-shaped value, and two tests
 # that now clear the environment switches. The owner's answers of 28 December 2026 (all three;
 # "Approve"). The base is main as merged with PR #61.
@@ -1017,6 +1112,9 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T16,
     T17,
     T18,
+    T19,
+    T20,
+    T21,
     T23,
 )
 

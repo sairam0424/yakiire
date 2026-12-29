@@ -20,11 +20,11 @@ timeline the tables own (`store_timeline.apply_timeline`) and then compute.
 - A failure after the first write (an id source that raises, say) leaves the rows written so far
   in the open transaction; the caller rolls back.
 
-PROPOSALS where the spec is silent: the source is asked only for evidence of a (plugin, version)
-and the store anchors it, because a published (plugin, version) is immutable and so pins the
-content hash and the tier of the newest release; evidence for another plugin or version raises
-`StoreError`. The always-on budget of gate A4 is the skills and listing characters of the
-always-on plugins of the newest release plus the candidate's.
+PROPOSALS where the spec is silent: the source is asked only for evidence of a (plugin, version);
+the evidence has to name the content hash the store holds for it (`require_same_content`, else
+`SignalsUnavailable`), and its tier is the one of the newest release; evidence for another plugin
+or version raises `StoreError`. The always-on budget of gate A4 is the skills and listing
+characters of the always-on plugins of the newest release plus the candidate's.
 """
 
 import sqlite3
@@ -35,6 +35,7 @@ from typing import Final
 
 from yakiire.market.config_model import MarketConfig
 from yakiire.market.demotion import evaluate_demotion
+from yakiire.market.errors import SignalsUnavailable
 from yakiire.market.gate_models import AlwaysOnBudget, GateEvidence, GateResult, QualityScore
 from yakiire.market.gates import evaluate_gates
 from yakiire.market.index import TIMESTAMP_FORMAT
@@ -49,9 +50,20 @@ from yakiire.market.store_timeline import (
     read_timeline,
 )
 
-__all__ = ["gates_scan", "score_week"]
+__all__ = ["gates_scan", "require_same_content", "score_week"]
 
 _HASH_PREFIX: Final = "sha256:"
+_OTHER_CONTENT: Final = (
+    "the signals file (it is about other content than {judged}; measure that content and write "
+    "sha256: followed by the 64 hex characters that yakiire scan hash prints first for {folder}; "
+    "copy only those, not the file and byte counts)"
+)
+# what the file has to match, and the folder to hash for it
+_CHECKED_OUT: Final = ("the plugin folder holds", "the plugin folder")
+_RELEASED: Final = (
+    "the newest stored release of the plugin holds",
+    "the plugin folder as that release holds it",
+)
 _TIER_ABOVE: Final = {Tier.DOMAIN: Tier.CORE, Tier.CORE: Tier.ALWAYS_ON}
 _LISTING: Final = (
     "SELECT skill_count, listing_chars FROM mk_plugin_versions WHERE plugin = ? AND version = ?"
@@ -64,6 +76,18 @@ def _aware(now: datetime) -> datetime:
     return now.astimezone(UTC)
 
 
+def require_same_content(ev: GateEvidence, content_hash: str, *, released: bool) -> None:
+    """Refuse evidence that names other content than `content_hash` (bare or `sha256:` form).
+
+    `released` says that `content_hash` is the one of the newest stored release, not of the
+    plugin folder, and the message names the one that applies. It never shows the hash found
+    in the evidence.
+    """
+    if ev.content_hash != _HASH_PREFIX + content_hash.removeprefix(_HASH_PREFIX):
+        judged, folder = _RELEASED if released else _CHECKED_OUT
+        raise SignalsUnavailable((_OTHER_CONTENT.format(judged=judged, folder=folder),))
+
+
 def _evidence(
     conn: sqlite3.Connection, source: SignalSource, current: CurrentPlugin, now: datetime
 ) -> GateEvidence:
@@ -72,9 +96,8 @@ def _evidence(
         raise StoreError(
             f"the signal source gave evidence for another version than {current.plugin}"
         )
-    anchored = replace(
-        ev, content_hash=_HASH_PREFIX + current.content_hash, current_tier=Tier(current.tier)
-    )
+    require_same_content(ev, current.content_hash, released=True)
+    anchored = replace(ev, current_tier=Tier(current.tier))
     return apply_timeline(anchored, read_timeline(conn, current.plugin, current.content_hash))
 
 

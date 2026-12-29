@@ -225,6 +225,27 @@ PINS: Final = {
         "test_rows": 3,
         "test_digest": "e46804dafe1434f01d34e1af390853260bb7c85284b2b8a6858d3c6ea1328a9d",
     },
+    "T19": {
+        "base": "6be4157de9b028b760911cf9158394ec5c9abcc0",
+        "src_rows": 2,
+        "src_digest": "124ac1f7046549ec1934784df8ac2678adbf1881cc319960abdbf5744bec5059",
+        "test_rows": 2,
+        "test_digest": "1d8067ab24df303402874f2b9e803eb9debd068488d9b808e7cc57205e12f46c",
+    },
+    "T20": {
+        "base": "6be4157de9b028b760911cf9158394ec5c9abcc0",
+        "src_rows": 2,
+        "src_digest": "09892b371c82c41c73abbc5562f3fedda3281838ab1ff3d7e7e97d5976005972",
+        "test_rows": 5,
+        "test_digest": "b9be026901abd5a3dd087659298b33f5981b1b27b6dc2f9824da99c6701234a1",
+    },
+    "T21": {
+        "base": "6be4157de9b028b760911cf9158394ec5c9abcc0",
+        "src_rows": 2,
+        "src_digest": "573022ad2e746bc346c378a81ea63923850bd728eb36f2fab372bc21c0f10744",
+        "test_rows": 0,
+        "test_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    },
     "T23": {
         "base": "6be4157de9b028b760911cf9158394ec5c9abcc0",
         "src_rows": 3,

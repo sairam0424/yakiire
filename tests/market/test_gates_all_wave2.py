@@ -10,8 +10,8 @@ What is pinned here, against this file's own copy of the unit text:
 - the score is not committed (a rollback removes it), a naive `now` and evidence for another
   plugin are `StoreError` (exit 2) and write nothing;
 - `gates_scan` writes nothing, evaluates the graduation toward the tier above and the demotion
-  toward the tier below in plugin order, anchors the evidence to the stored tier and hash, and
-  applies the stored timeline (its result differs from the evaluation of the raw fixture);
+  toward the tier below in plugin order, anchors the evidence of the stored hash to the stored
+  tier, and applies the stored timeline (its result differs from the evaluation of the raw fixture);
 - the A4 budget of a graduation toward always-on counts the always-on plugins already listed.
 
 Mutation check, each turns the named tests red: `SignalsUnavailable` caught and nothing scored (the
@@ -65,8 +65,19 @@ ADAPTER_FAMILIES: Final = ("S05", "S08", "S09", "S12")
 type World = tuple[sqlite3.Connection, m3world.FakeIds]
 
 
+def _released_hash(plugin: str, version: str) -> str:
+    """The content hash the worlds below store for (plugin, version)."""
+    analyst = m3world.data_analyst()
+    if plugin == analyst.name:
+        return analyst.content_hash
+    return m3world.make_plugin(plugin, version=version).content_hash
+
+
 class FixtureSource:
-    """A signal source that answers every (plugin, version) with the fixture evidence."""
+    """A signal source that answers every (plugin, version) with the fixture evidence.
+
+    The evidence names the content hash the worlds store for the plugin asked about.
+    """
 
     def __init__(self, *, plugin_override: str | None = None) -> None:
         self.asked: list[tuple[str, str]] = []
@@ -78,7 +89,8 @@ class FixtureSource:
     def gate_evidence(self, plugin: str, version: str, *, now: datetime) -> GateEvidence:
         self.asked.append((plugin, version))
         named = self._plugin_override or plugin
-        return replace(self.base, plugin=named, version=version)
+        content = _released_hash(plugin, version)
+        return replace(self.base, plugin=named, version=version, content_hash=content)
 
 
 def _world(plugins: Sequence[IndexPlugin]) -> World:

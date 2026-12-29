@@ -429,7 +429,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             opt("doctor", "--json", "--module"),
             code("yakiire.doctor-report/1", "config.yaml", "yakiire.db"),
             absent("doctor", "-q"),
-            of(DOCTOR_MODULES, "core", "install", "telemetry", "gateway", "papercut", "scan"),
+            of(DOCTOR_MODULES, "core", "gateway", "papercut", "scan"),
             of(DOCTOR_CHECKS, "home", "config", "db"),
         ),
     ),

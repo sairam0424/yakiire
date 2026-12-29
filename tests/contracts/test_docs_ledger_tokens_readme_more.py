@@ -28,6 +28,9 @@ from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES, Status
 from yakiire.core.doctor_core import CONFIG_CHECK, DB_CHECK, HOME_CHECK
 from yakiire.core.settings import _NOT_YET, Settings
+from yakiire.install.doctor_checks import CHECK_IDS as INSTALL_CHECK_IDS
+from yakiire.telemetry.doctor_checks import CHECK_IDS as TELEMETRY_CHECK_IDS
+from yakiire.telemetry.doctor_checks import OTEL_LOG_PREFIX
 
 DOCTOR_MODULES: Final = frozenset(REGISTRY) | frozenset(UNBUILT_MODULES)
 DOCTOR_CHECKS: Final = frozenset({HOME_CHECK, CONFIG_CHECK, DB_CHECK})
@@ -414,6 +417,16 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (
             cmd("", "yakiire doctor"),
             of(DOCTOR_CHECKS, "home", "config", "db"),
+            of(
+                INSTALL_CHECK_IDS,
+                "agents-detected",
+                "marketplace-fresh",
+                "drift",
+                "lock-consistent",
+                "duplicates",
+                "listing-budget",
+            ),
+            of(TELEMETRY_CHECK_IDS, "db-modes", "pseudonym-key", "otel-log-env"),
             of(DOCTOR_MODULES, "core", "install", "telemetry", "gateway", "papercut", "scan"),
             of(DOCTOR_STATUS, "pass", "warn", "fail", "skip"),
             val("doctor", "--module NAME", "--home PATH"),
@@ -427,8 +440,9 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         (
             cmd("", "doctor"),
             code("config.yaml", "yakiire.db", "settings.json"),
-            path("~/.claude"),
+            path("~/.claude", "state/"),
             of(DOCTOR_CHECKS, "db"),
+            of((f"{OTEL_LOG_PREFIX}*",), "OTEL_LOG_*"),
         ),
     ),
     Entry(

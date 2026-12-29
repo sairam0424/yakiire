@@ -52,6 +52,11 @@ from yakiire.core.doctor import (
 )
 
 CONFIG_NAME: Final = "config.yaml"
+INSTALL_STATE_FILES: Final = (
+    "state/install-state.json",
+    "state/installed-skills.json",
+    "state/sync-status.json",
+)
 DB_NAME: Final = "yakiire.db"
 SQLITE_MAGIC: Final = b"SQLite format 3\x00"  # the SQLite file format, section "database header"
 HEADER_OK: Final = "header ok; schema not checked in this version"
@@ -600,11 +605,18 @@ def test_a_plain_run_over_a_fresh_state_folder_is_green_and_lists_what_is_not_bu
         "skip core.db: no yakiire.db yet; a command that records something creates it",
         f"pass core.home: {home} is a folder that only its owner can use",
         "skip gateway: not built in this version",
-        "skip install: not built in this version",
+        "skip install.agents-detected: install-state.json is not there yet",
+        "skip install.drift: install-state.json is not there yet",
+        "skip install.duplicates: install-state.json is not there yet",
+        "skip install.listing-budget: not computable from the state files",
+        "skip install.lock-consistent: install-state.json is not there yet",
+        "skip install.marketplace-fresh: sync-status.json is not there yet",
         "skip papercut: not built in this version",
         "skip scan: not built in this version",
-        "skip telemetry: not built in this version",
-        "doctor: 2 pass, 0 warn, 0 fail, 6 skip",
+        "skip telemetry.db-modes: no database yet",
+        "pass telemetry.otel-log-env: no OTEL_LOG_* variable is set",
+        "skip telemetry.pseudonym-key: no database yet",
+        "doctor: 3 pass, 0 warn, 0 fail, 12 skip",
     ]
 
 
@@ -661,7 +673,7 @@ def test_importing_the_checks_loads_no_database_no_yaml_library_and_no_cli() -> 
 # TMPDIR are the folders of the test) under the instrument of `run_audited_code`, which records
 # every call that writes, makes a folder, renames, removes, connects a database or starts a
 # process. This hook adds the other half: every file opened (to find a read of `~/.claude` or of
-# anything but the two files of the state folder) and every network call.
+# anything but the expected files of the state folder) and every network call.
 CHILD_PRELUDE: Final = """
 import json
 import os
@@ -749,6 +761,7 @@ def _healthy_state(state: Path) -> None:
     state.chmod(PRIVATE_DIR)
     _config(state, VALID_CONFIG)
     _plain_database(state / DB_NAME)
+    (state / DB_NAME).chmod(0o600)  # 0600 so that telemetry.db-modes passes
 
 
 def _empty_state(state: Path) -> None:
@@ -770,7 +783,8 @@ def _nothing(state: Path) -> None:
 @dataclass(frozen=True, slots=True)
 class Scene:
     """A state that a run is audited in: how to make the state folder, the exit code, the files
-    of it that the run may open, and lines that its report must hold (`{state}` is the folder)."""
+    of it that the run opens besides the install state files, and lines that its report must hold
+    (`{state}` is the folder)."""
 
     build: Callable[[Path], None]
     exit_code: int
@@ -782,7 +796,7 @@ class Scene:
 NOT_THERE: Final = (
     "skip core.home: no state folder at {state} yet; a command that records something creates it",
     "pass core.config: no config.yaml; the defaults apply",
-    "doctor: 1 pass, 0 warn, 0 fail, 7 skip",
+    "doctor: 2 pass, 0 warn, 0 fail, 13 skip",
 )
 SCENES: Final[dict[str, Scene]] = {
     "folder-not-there": Scene(_nothing, 0, (), NOT_THERE),
@@ -812,7 +826,7 @@ SCENES: Final[dict[str, Scene]] = {
 
 
 @pytest.mark.parametrize("scene", SCENES.values(), ids=SCENES.keys())
-def test_a_run_changes_nothing_reaches_nothing_and_opens_only_the_two_files(
+def test_a_run_changes_nothing_reaches_nothing_and_opens_only_the_state_files(
     world: World, scene: Scene
 ) -> None:
     """The four folders are the same before and after (bytes, modes, times, links), the audit shows
@@ -827,7 +841,8 @@ def test_a_run_changes_nothing_reaches_nothing_and_opens_only_the_two_files(
     assert report["exit"] == scene.exit_code
     assert report["network"] == []
     assert report["sqlite3"] is False
-    assert _reads_below(world, report) == {str(state / name) for name in scene.reads}
+    read = (*scene.reads, *INSTALL_STATE_FILES)
+    assert _reads_below(world, report) == {str(state / name) for name in read}
     lines = str(report["text"]).splitlines()
     for expected in scene.lines:
         wanted = expected.format(state=state)

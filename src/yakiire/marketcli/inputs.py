@@ -1,9 +1,9 @@
 """The plugin a `market` command is about, and the evidence it is judged on.
 
 The plugin is the record discovery makes of the checkout. The evidence is a signals file, read as
-one plain file (a link is refused) and parsed strictly. The file says which plugin and version it
-is about and is refused for any other; the content hash and the tier are always those of the
-record, so a file cannot speak for another content of the plugin.
+one plain file (a link is refused) and parsed strictly. The file says which plugin, version and
+content it is about and is refused for any other (`score_run.require_same_content`); the current
+tier is always the one of the record.
 
 Nothing of `yakiire.market` is imported at module level, so loading the command group stays cheap.
 """
@@ -64,13 +64,13 @@ class FileSignalSource:
 
 
 def anchored(record: "PluginRecord", path: Path, *, now: datetime) -> "GateEvidence":
-    """The evidence of the file `path` for `record`, with the hash and the tier of the record."""
+    """The evidence of the file `path`, about the content of `record`, with the record's tier."""
     from yakiire.market.errors import MarketError
+    from yakiire.market.score_run import require_same_content
 
     if record.name is None or record.version is None or record.content_hash is None:
         raise MarketError("the plugin has no readable name, version or content; run market ci")
     source = FileSignalSource(read_signals(path))
     evidence = source.gate_evidence(record.name, record.version, now=now)
-    # one prefix, whichever form the record holds
-    digest = "sha256:" + record.content_hash.removeprefix("sha256:")
-    return replace(evidence, content_hash=digest, current_tier=record.tier)
+    require_same_content(evidence, record.content_hash, released=False)
+    return replace(evidence, current_tier=record.tier)

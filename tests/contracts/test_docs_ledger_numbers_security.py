@@ -59,7 +59,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("redaction helper [first] and is", R_ORDINARY),
     tie("cut to [80] characters). Their", t.EXCERPT_CHARS),
     # line 29: `yakiire doctor`
-    tie("and the [16] bytes at", len(SQLITE_HEADER)),
+    tie("`config.yaml`, the [16] bytes at", len(SQLITE_HEADER)),
     tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
     prose("256 KiB, UTF-[8] without a", R_NAME),
     # line 29
