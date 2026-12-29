@@ -209,8 +209,9 @@ class _OwnerGate:
             return f"unchecked:{UNREADABLE_REASON}"
 
     def _holders_of(self, candidate: CandidateLike) -> tuple[CandidateLike, ...]:
-        """For a feed candidate, each plugin of the catalog that holds a skill of its name."""
-        from yakiire.install.gate import candidate_of
+        """For a feed candidate, each plugin of the catalog that holds a skill of its name. They
+        are asked about revocations only, so each is given the most restrictive tier."""
+        from yakiire.install.gate import GateCandidate
         from yakiire.install.sync.feed import FeedCandidate
 
         catalog = self._catalog
@@ -218,7 +219,9 @@ class _OwnerGate:
             return ()
         holding = {skill.plugin for skill in catalog.skills_named(candidate.name)}
         return tuple(
-            candidate_of(catalog.plugin_item(plugin))
+            GateCandidate(
+                "plugin", plugin.name, candidate.origin, "external", plugin.path, plugin.version
+            )
             for plugin in catalog.plugins
             if plugin.name in holding
         )
