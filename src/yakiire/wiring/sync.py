@@ -220,7 +220,7 @@ class _OwnerGate:
         holding = {skill.plugin for skill in catalog.skills_named(candidate.name)}
         return tuple(
             GateCandidate(
-                "plugin", plugin.name, candidate.origin, "external", plugin.path, plugin.version
+                "plugin", plugin.name, catalog.name, "external", plugin.path, plugin.version
             )
             for plugin in catalog.plugins
             if plugin.name in holding
