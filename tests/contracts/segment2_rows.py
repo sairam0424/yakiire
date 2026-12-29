@@ -1147,6 +1147,82 @@ T24: Final = Tranche(
 )
 
 
+# Tranche T25 (29 December 2026): the last wiring step switches the installer, sync and MCP
+# commands on. The owner's answers of 29 December 2026 ("Yes, merge when green", "Fix the
+# help text", docstrings "Yes", "Write nothing"). The base is main as merged with PR #70.
+T25: Final = Tranche(
+    name="T25",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/cli_help.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the --no-scan and --yes "
+                "help say what the gate does"
+            ),
+            "src/yakiire/install/cli.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_agent.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_config.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_items.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_persona.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_deps.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_doctor.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says why "
+                "the install hints are left out"
+            ),
+            "src/yakiire/wiring/engine.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, a command that only "
+                "reads creates no state database"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_cli_registration_install.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the installer commands "
+                "give their wired answers, each pinned exactly"
+            ),
+            "tests/contracts/ledger_wave2/s03_tokens.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the ledger rows follow "
+                "the sentences about the installer commands"
+            ),
+            "tests/test_root_aliases.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the pinned root help "
+                "sentence follows the commands that exist"
+            ),
+            "tests/install/test_cli_help_frozen.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the pinned --no-scan and "
+                "--yes help follow the corrected text"
+            ),
+            "tests/install/cli_help_golden.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the golden help follows "
+                "the corrected --no-scan and --yes text"
+            ),
+            "tests/install/test_cli_help_wording.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the wording check asks "
+                "that --no-scan says the item is refused"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1172,6 +1248,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T22,
     T23,
     T24,
+    T25,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
