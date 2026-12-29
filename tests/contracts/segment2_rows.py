@@ -1244,6 +1244,34 @@ T26: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T28 (29 December 2026): a background sync refuses an unsafe state folder, and two
+# detection tests set up agent as a link to cursor-agent. The owner's answers of 29 December
+# 2026 ("detect.py + test setup", "Yes"). The base is main as merged with PR #70.
+T28: Final = Tranche(
+    name="T28",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/cli_sync.py": (
+                "OD25: owner-approved 29 December 2026, tranche T28, a background sync "
+                "refuses a state folder that is not safe before it creates anything"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/skillstore/test_detect.py": (
+                "OD25: owner-approved 29 December 2026, tranche T28, the agent of two "
+                "detection tests is a link to cursor-agent"
+            ),
+            "tests/install/sync/test_acceptance_sync_a.py": (
+                "OD25: owner-approved 29 December 2026, tranche T28, two temporary state "
+                "folders are created private"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1271,6 +1299,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T24,
     T25,
     T26,
+    T28,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
