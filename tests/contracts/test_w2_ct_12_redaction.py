@@ -133,6 +133,8 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
     home, work, inputs = tmp_path / "home", tmp_path / "work", tmp_path / "inputs"
     home.mkdir(mode=0o700)  # the scan refuses a home that others may open
     isolate(monkeypatch, home, work)
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
     inputs.mkdir()
     yield SimpleNamespace(home=home, work=work, inputs=inputs)
 

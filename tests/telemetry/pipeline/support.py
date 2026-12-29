@@ -52,6 +52,8 @@ def isolate(root: Path, monkeypatch: Any) -> None:
     monkeypatch.setenv("HOME", str(root / "no-home"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "no-config"))
     monkeypatch.delenv("YAKIIRE_HOME", raising=False)
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
     monkeypatch.chdir(root)
 
 

@@ -334,7 +334,9 @@ What it does and does not do:
 
 The pipeline is experimental, like the collector. It stores hook events and the log events of Claude Code's OpenTelemetry export in a local database and computes measures. Under `yakiire telemetry`: `ingest`, `rollup`, `measures`, `leaders`, `doctor`, `prune`, `otel-env`, `token` and `serve`. Under `yakiire dash`: `build` and `serve`. `telemetry serve` listens on `127.0.0.1:4318` and `dash serve` on `127.0.0.1:8767`, unless you pass `--port`; each runs until you stop it.
 
-`enable` and `disable` are the switch of the hook and of the spool drain of `telemetry serve --spool-dir`. `telemetry serve` and `telemetry ingest` store events even if you never ran `enable`, `DO_NOT_TRACK=1` does not stop them, and `disable` does not stop a running `serve`. To stop the pipeline, end `serve` with Ctrl-C and remove the environment lines you added for the export (those of `otel-env` and the token lines that `serve` prints); a shell or agent session that already has them keeps them until it ends.
+`enable` and `disable` are the switch of the hook and of the spool drain of `telemetry serve --spool-dir`. `telemetry serve` and `telemetry ingest` store events even if you never ran `enable`, though not with `DO_NOT_TRACK=1` set, and `disable` does not stop a running `serve`. To stop the pipeline, end `serve` with Ctrl-C and remove the environment lines you added for the export (those of `otel-env` and the token lines that `serve` prints); a shell or agent session that already has them keeps them until it ends.
+
+`YAKIIRE_TELEMETRY=off` stops them as `DO_NOT_TRACK=1` does: under these switches `telemetry ingest` stores nothing and says why, and `telemetry serve` starts, says that nothing will be stored and refuses every post.
 
 The dashboard and the read API (`serve --api`) show a user count below `3`, and the ratios built from it, as `<3`; `measures` and `leaders` are the owner view and show exact counts. `telemetry prune` deletes database rows only when you run it, keeps a row that is exactly on its limit and never deletes a spool file. The sessions, the stored measures and the install and version history are not pruned.
 

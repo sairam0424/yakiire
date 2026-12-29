@@ -6,7 +6,9 @@ is pre-created with mode 0600 (`O_NOFOLLOW`, no truncation, `fchmod` so the umas
 (3) `core.db.open_db` applies the schema, (4) WAL, `synchronous=NORMAL`, `busy_timeout` and
 `foreign_keys` are asserted again, (5) a SQLite older than 3.24 or without `json_extract` is a
 `ConfigError` (exit 2), (6) the database and its `-wal` and `-shm` files are set to 0600.
-`open_store_readonly` opens an existing database for reading and never creates one.
+A database that is busy or locked during steps (3) to (5) is `StoreBusy`.
+`open_store_readonly` opens an existing database for reading and never creates one; one that
+another program holds is `StoreBusy` there, not at the first query.
 
 `TelemetryStore.ingest` writes one `DecodeResult` inside ONE `BEGIN IMMEDIATE` transaction, whatever
 the number of records. The `tel_batch` row is inserted first and updated last with the counts of the
@@ -102,6 +104,18 @@ def open_store(path: Path | str) -> sqlite3.Connection:
         return open_db(MEMORY)
     db_path = Path(target)
     _prepare_files(db_path)
+    try:
+        conn = _open_prepared(db_path)
+    except sqlite3.OperationalError as exc:
+        if _is_busy(exc):
+            raise _store_busy() from exc
+        raise
+    tighten_modes(db_path)
+    return conn
+
+
+def _open_prepared(db_path: Path) -> sqlite3.Connection:
+    """Open an existing 0600 database, apply the schema and assert the settings."""
     conn = open_db(db_path)
     try:
         _require_modern_sqlite(conn)
@@ -109,7 +123,6 @@ def open_store(path: Path | str) -> sqlite3.Connection:
     except BaseException:
         conn.close()
         raise
-    tighten_modes(db_path)
     return conn
 
 
@@ -181,6 +194,10 @@ def tighten_modes(db_path: Path) -> None:
             os.close(fd)
 
 
+class StoreBusyOnRead(StoreBusy, sqlite3.OperationalError):
+    """`StoreBusy` met by a reader; still an SQLite error to a caller that reports any of them."""
+
+
 def open_store_readonly(path: Path | str) -> sqlite3.Connection:
     """Open an existing database for reading only; a missing one is a `ConfigError`.
 
@@ -194,6 +211,12 @@ def open_store_readonly(path: Path | str) -> sqlite3.Connection:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA schema_version").fetchone()  # a holder's lock is met here
+    except sqlite3.OperationalError as exc:
+        conn.close()
+        if _is_busy(exc):
+            raise _store_busy(StoreBusyOnRead) from exc
+        raise
     except BaseException:
         conn.close()
         raise
@@ -214,11 +237,15 @@ def _is_busy(exc: sqlite3.OperationalError) -> bool:
     The message is the fallback for a build that reports no code. "no such table" and every other
     operational error stay unchanged.
     """
-    code = exc.sqlite_errorcode
+    code = getattr(exc, "sqlite_errorcode", None)  # not set on an error of the module itself
     if code is not None and (code & _PRIMARY_CODE_MASK) in _BUSY_CODES:
         return True
     text = str(exc).lower()
     return "database is locked" in text or "database is busy" in text
+
+
+def _store_busy(kind: type[StoreBusy] = StoreBusy) -> StoreBusy:
+    return kind(f"the telemetry database is busy, retry after {kind.retry_after} seconds")
 
 
 def _ended(rec: LogRecord) -> tuple[str | None, str | None]:
@@ -285,9 +312,7 @@ class TelemetryStore:
         except sqlite3.OperationalError as exc:
             self._conn.rollback()
             if _is_busy(exc):
-                raise StoreBusy(
-                    f"the telemetry database is busy, retry after {StoreBusy.retry_after} seconds"
-                ) from exc
+                raise _store_busy() from exc
             raise
         except BaseException:
             self._conn.rollback()

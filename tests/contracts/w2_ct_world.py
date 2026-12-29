@@ -75,6 +75,8 @@ def publish_and_sync(
     a day later, as version `NEXT_VERSION`.
     """
     prworld.clean_ambient(monkeypatch)
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("YAKIIRE_TELEMETRY", raising=False)
     for name in _CI_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(

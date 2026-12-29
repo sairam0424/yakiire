@@ -687,4 +687,11 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             opt("lock ledger verify", "--anchor"),
         ),
     ),
+    Entry(
+        "- **What the opt-out switche",
+        (
+            code("DO_NOT_TRACK=1", "YAKIIRE_TELEMETRY=off"),
+            cmd("", "telemetry ingest", "telemetry serve"),
+        ),
+    ),
 )
