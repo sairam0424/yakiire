@@ -1223,6 +1223,27 @@ T25: Final = Tranche(
     ),
 )
 
+# Tranche T26 (29 December 2026): install and sync refuse an unsafe state folder, and a program
+# named agent is run only when it is cursor-agent. The owner's answers of 29 December 2026
+# ("Yes, before switch-on", to both). The base is main as merged with PR #70.
+T26: Final = Tranche(
+    name="T26",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/wiring/sync.py": (
+                "OD25: owner-approved 29 December 2026, tranche T26, sync refuses a state "
+                "folder that is not safe before it reads or changes it"
+            ),
+            "src/yakiire/install/detect.py": (
+                "OD25: owner-approved 29 December 2026, tranche T26, a program named agent is "
+                "run only when it is cursor-agent"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1249,6 +1270,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T23,
     T24,
     T25,
+    T26,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
