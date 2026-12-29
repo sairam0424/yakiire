@@ -1223,6 +1223,39 @@ T25: Final = Tranche(
     ),
 )
 
+# Tranche T29 (29 December 2026): comments that said a command was not yet mounted or connected.
+# The owner's answer of 29 December 2026 ("Yes, all six"); a package init can hold no row, so
+# five files are listed. Comments only. The base is main as merged with PR #70.
+T29: Final = Tranche(
+    name="T29",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/cli_install.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says how "
+                "the command is reached"
+            ),
+            "src/yakiire/install/native_apply.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says who "
+                "passes the native policy"
+            ),
+            "src/yakiire/install/cli_ask.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says what "
+                "--no-scan does with the gate"
+            ),
+            "src/yakiire/supplychain/cli_lock.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says how "
+                "the command is reached"
+            ),
+            "src/yakiire/dash/cli.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says how "
+                "the command is reached"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1249,6 +1282,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T23,
     T24,
     T25,
+    T29,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
