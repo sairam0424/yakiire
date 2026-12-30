@@ -20,6 +20,7 @@ from tests.contracts.test_docs_ledger_checks import (
 )
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
+from yakiire.install.doctor_checks import CHECK_IDS
 
 _GROUPS: Final = ("install", "plugin", "skill", "agent", "config", "persona")
 _ALL: Final = (*_GROUPS, "sync", "mcp")
@@ -58,6 +59,18 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry("| `yakiire persona` | List,", (cmd("", "yakiire persona"),)),
     Entry("| `yakiire sync` | Refresh t", (cmd("", "yakiire sync"),)),
     Entry("| `yakiire mcp` | Call, list", (cmd("", "yakiire mcp"),)),
+    Entry(
+        "`skills.lock` is not `lock.j",
+        (code("skills.lock", "lock.json"), cmd("", "yakiire lock", "install --frozen")),
+    ),
+    Entry(
+        "- **Also not built:** a gate",
+        (
+            cmd("", "mcp call", "agent run", "lock add", "lock verify --rescan"),
+            cmd("mcp", "list", "search"),
+            of(frozenset(UNBUILT_MODULES), "gateway", "papercut", "scan"),
+        ),
+    ),
     Entry(
         "The installer commands are `",
         (
@@ -194,7 +207,8 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         "- `yakiire doctor` also runs",
         (
             cmd("", "yakiire doctor"),
-            of(_MODULES, "install", "telemetry", "gateway", "papercut", "scan"),
+            of(_MODULES, "install", "telemetry"),
+            of(frozenset(CHECK_IDS), "agents-detected"),
         ),
     ),
 )

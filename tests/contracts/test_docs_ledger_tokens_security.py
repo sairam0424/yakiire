@@ -71,7 +71,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `lint check` and the `scan",
         (
-            cmd("", "lint check", "scan", "lint"),
+            cmd("", "lint check", "scan", "lint", "scan baseline add"),
             code("yakiire-lint.toml", "claude", "settings.json", "yakiire.db"),
             opt("lint check", "--claude-validate", "--output", "--record", "--home"),
             opt("scan skill", "--output", "--record", "--skillspector"),
