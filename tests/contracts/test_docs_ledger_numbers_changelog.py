@@ -178,7 +178,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("follow the [second] half of", R_ORDINARY),
     prose("the second [half] of that", R_ORDINARY),
     # the bullet that adds the two commands
-    prose("command withdraws [one].", R_DET),
+    prose("command withdraws [one]. Removing a", R_DET),
     # the section "Changed": the bullet on the command of a plugin hook, with its scores
     prose("a real [one], so a", R_DET),
     prose("plugin with [one] hook, scored", R_DET),

@@ -1,9 +1,9 @@
 """AT-S03-24, 25, 29 and 34 end to end, and the two named mutant tests (W8-U10).
 
 AT-S03-24, 25 and 29 reuse the scenario runners of `apply_scenarios` (the real `apply_plan` over a
-real temp tree); AT-S03-34 and the mutant tests drive the real chain of `flow_world`. D-7a is
-closed on the WRITER side only: nothing on main reads a `remove` ledger event, so "a later install
-asks again" is proven against the recording gate double `ApprovalGate`, not against the real gate.
+real temp tree); AT-S03-34 and the mutant tests drive the real chain of `flow_world`. D-7a: "a
+later install asks again" is proven here against the recording gate double `ApprovalGate`;
+`test_remove_withdraws_the_approval.py` proves it against the real gate.
 Nothing starts claude.
 """
 
