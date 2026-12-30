@@ -76,8 +76,11 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 ".agents/skills/<name>/",
                 ".claude/skills/<name>",
                 ".yakiire/tmp/",
+                ".yakiire/removed/",
             ),
-            literal("a file that the sentence says is not touched", ".gitignore"),
+            cmd("", "skill remove", "plugin remove"),
+            literal("the ignore file: yours is not changed, the kept copies get one", ".gitignore"),
+            literal("the only line of the ignore file of the kept copies", "*"),
         ),
     ),
     Entry(
