@@ -421,7 +421,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 114
     prose("chain of [10,000] events was", R_SLOW_TEST),
     prose("at under [0.1] seconds to", R_SLOW_TEST),
-    prose("to, under [0.2] seconds to", R_SLOW_TEST),
+    prose("to, under [0.3] seconds to", R_SLOW_TEST),
     prose("and under [0.2] seconds to", R_SLOW_TEST),
     prose("fails above [2], 5 and", R_SLOW_TEST),
     prose("above 2, [5] and 5", R_SLOW_TEST),
