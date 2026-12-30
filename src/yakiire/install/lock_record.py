@@ -9,7 +9,7 @@ the state folder's file does not list it.
 
 WHEN. Only after a run in which no op failed. A run of noop and skip ops that the files already
 confirm writes nothing, so a `--frozen` run leaves them as they are. A dry run does not get here,
-and the background updater (`require_live_row`) does not rewrite them. `--frozen` compares a
+and the updater of a sync (`require_live_row`) does not rewrite them. `--frozen` compares a
 skill by its hashes and not by its version, so it reports an update that changed the content of a
 skill; a plugin installed as skill links is checked for presence only, so a run of noops that the
 files confirm leaves its entry as it was.

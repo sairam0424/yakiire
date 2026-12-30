@@ -4,6 +4,7 @@ over temp folders with a fake `claude` on the PATH."""
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -155,6 +156,30 @@ def test_an_install_that_changes_nothing_writes_a_missing_lock_file(cli: Cli) ->
 
     assert list(_entries(_user_lock(cli))) == ["wave"]
     _ok(_install(cli, "--frozen"))
+
+
+def _files(root: Path) -> dict[str, bytes | str]:
+    """Every file and link under `root`, with its content or its target."""
+    return {
+        found.relative_to(root).as_posix(): (
+            os.readlink(found) if found.is_symlink() else found.read_bytes()
+        )
+        for found in root.rglob("*")
+        if found.is_symlink() or found.is_file()
+    }
+
+
+def test_an_idle_project_install_writes_only_the_missing_project_lock_file(cli: Cli) -> None:
+    root = _project(cli)
+    _ok(_install(cli, "--yes"))
+    _project_lock(cli).unlink()
+    before = _files(root)
+
+    _ok(_install(cli, "--yes"))
+
+    after = _files(root)
+    assert set(before) <= set(after)
+    assert {name for name in after if after[name] != before.get(name)} == {".yakiire/lock.json"}
 
 
 def test_a_dry_run_writes_no_lock_file(cli: Cli) -> None:
@@ -322,8 +347,8 @@ def test_the_documents_say_what_frozen_compares() -> None:
     for sentence in (
         "A file is rebuilt from what is installed on this machine, after a run in which no item "
         "failed; a run that changes nothing writes no lock file while the lock files agree with it "
-        "in what `--frozen` compares, and `--dry-run` and the background update do not rewrite "
-        "them.",
+        "in what `--frozen` compares, and `--dry-run` and the updates that `sync` applies do not "
+        "rewrite them.",
         "`install --frozen` ends with `E_FROZEN_MISMATCH` (exit status 5) when the run would "
         "change something or an installed copy has drifted, or when `lock.json` does not list a "
         "planned item that the run does not skip, or records another source or installed hash "
@@ -337,15 +362,16 @@ def test_the_documents_say_what_frozen_compares() -> None:
         assert sentence in readme
     assert (
         "`install --frozen` passes on an unchanged setup and ends with `E_FROZEN_MISMATCH` when "
-        "the run would change something, or when `lock.json` does not list a planned item that "
-        "the run does not skip, or records another hash for a skill; for a plugin installed as "
-        "skill links, what it checks in `lock.json` is only that the plugin is listed."
+        "the run would change something or an installed copy has drifted, or when `lock.json` "
+        "does not list a planned item that the run does not skip, or records another hash for a "
+        "skill; for a plugin installed as skill links, what it checks in `lock.json` is only that "
+        "the plugin is listed."
     ) in _said("CHANGELOG.md")
     module = _said("src/yakiire/install/lock_record.py")
     for sentence in (
         "and a user item against the state folder's, or against the repository's when the state "
         "folder's file does not list it.",
-        "the background updater (`require_live_row`) does not rewrite them. `--frozen` compares "
+        "the updater of a sync (`require_live_row`) does not rewrite them. `--frozen` compares "
         "a skill by its hashes and not by its version, so it reports an update that changed the "
         "content of a skill; a plugin installed as skill links is checked for presence only, so "
         "a run of noops that the files confirm leaves its entry as it was.",

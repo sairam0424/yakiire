@@ -90,6 +90,8 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 ".yakiire/removed/",
             ),
             cmd("", "skill remove", "plugin remove", "install --prune"),
+            cmd("", *_WRITERS),
+            code("lock.json", ".yakiire/lock.json"),
             literal("the ignore file: yours is not changed, the kept copies get one", ".gitignore"),
             literal("the only line of the ignore file of the kept copies", "*"),
         ),
@@ -97,7 +99,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "`install`, `plugin add`, `pl",
         (
-            cmd("", *_WRITERS, "install --frozen"),
+            cmd("", *_WRITERS, "install --frozen", "sync"),
             opt("install", "--frozen", "--dry-run"),
             code("lock.json", ".yakiire/lock.json", "E_FROZEN_MISMATCH"),
         ),
@@ -148,6 +150,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
                 ".git/info/exclude",
                 "info",
             ),
+            path("lock.json", "<project>/.yakiire/lock.json"),
         ),
     ),
     Entry(

@@ -28,10 +28,19 @@ def test_the_paragraph_names_the_kept_copy_of_a_changed_skill() -> None:
 
 def test_the_paragraph_says_that_only_the_block_needs_a_git_repository() -> None:
     assert _paragraph().endswith(
-        "A run in user scope, a `--dry-run` and a run that changes nothing neither run git in "
-        "your project's repository nor write there, and outside a git repository no block is "
-        "written."
+        "A run in user scope and a `--dry-run` neither run git in your project's repository nor "
+        "write there. A run that changes nothing in the project runs no git there, and writes "
+        "nothing there except, at most, `.yakiire/lock.json`. Outside a git repository no block "
+        "is written."
     )
+
+
+def test_the_paragraph_names_both_lock_json_files() -> None:
+    assert (
+        "`install`, `plugin add`, `plugin remove`, `skill add`, `skill remove` and `agent run` "
+        "also write `.yakiire/lock.json` at the root of the repository; `lock.json` in the state "
+        "folder is for user-scope installs (next paragraph)."
+    ) in _paragraph()
 
 
 def test_the_paragraph_says_where_sync_writes_right_after_the_files_it_writes() -> None:
