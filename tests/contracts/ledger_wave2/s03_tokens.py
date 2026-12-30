@@ -78,7 +78,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 ".yakiire/tmp/",
                 ".yakiire/removed/",
             ),
-            cmd("", "skill remove", "plugin remove"),
+            cmd("", "skill remove", "plugin remove", "install --prune"),
             literal("the ignore file: yours is not changed, the kept copies get one", ".gitignore"),
             literal("the only line of the ignore file of the kept copies", "*"),
         ),
