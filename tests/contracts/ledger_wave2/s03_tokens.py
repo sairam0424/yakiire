@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, external, of, opt, val
+from tests.contracts.test_docs_ledger_checks import cmd, code, external, literal, of, opt, val
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
 
@@ -24,6 +24,15 @@ _READERS: Final = (
     "persona list",
 )
 _CODEX_PRINTED: Final = "the command of Codex that mcp register --dry-run prints"
+# the commands that write lock.json
+_WRITERS: Final = (
+    "install",
+    "plugin add",
+    "plugin remove",
+    "skill add",
+    "skill remove",
+    "agent run",
+)
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
@@ -50,6 +59,14 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 allowed=("auto", "native", "skills-dir"),
             ),
             code("local.yaml", "user.yaml", ".claude/skills"),
+        ),
+    ),
+    Entry(
+        "`install`, `plugin add`, `pl",
+        (
+            cmd("", *_WRITERS, "install --frozen"),
+            opt("install", "--frozen", "--dry-run"),
+            code("lock.json", ".yakiire/lock.json", "E_FROZEN_MISMATCH"),
         ),
     ),
     Entry(
@@ -85,9 +102,24 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             external(_CODEX_PRINTED, "codex mcp add"),
         ),
     ),
+    Entry(
+        "- **`lock.json`.** `install`",
+        (
+            cmd("", *_WRITERS),
+            code("lock.json", ".yakiire/lock.json", ".yakiire"),
+            literal("the shape of an address that names its scheme", "scheme://"),
+        ),
+    ),
 )
 
 CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
+    Entry(
+        "- `lock.json` is written by",
+        (
+            cmd("", *_WRITERS, "install --frozen"),
+            code("lock.json", ".yakiire/lock.json", "E_FROZEN_MISMATCH"),
+        ),
+    ),
     Entry(
         "- `yakiire install`, `plugin",
         (
