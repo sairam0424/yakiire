@@ -3,6 +3,7 @@ roots and the command runner."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from collections.abc import Iterator, Mapping
@@ -15,8 +16,10 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from tests.install.support.market import build_acme
-from tests.wiring.support import World, build_world
+from tests.wiring.support import UNPICKED, World, build_world
+from yakiire.cli import app
 from yakiire.install.mcp.cli_mcp import McpCliDeps, build_mcp_app, default_deps
+from yakiire.install.roots import AGENT_DIR_VARIABLES
 from yakiire.wiring.ambient import Ambient
 from yakiire.wiring.mcp import mcp_members
 
@@ -40,12 +43,38 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
 
 def _fake_codex(world: World) -> Path:
-    """A `codex` beside the fake `claude`; the file it returns exists once it was started."""
+    """A `codex` beside the fake `claude`. The file it returns exists once it was started and holds
+    the arguments of each start on a line; `codex-env.txt` holds the environment of the last."""
     marker = world.base / "codex-ran.txt"
     program = world.claude.parent / "codex"
-    program.write_text(f'#!/bin/sh\necho "$@" >> "{marker}"\n', encoding="utf-8")
+    program.write_text(
+        f'#!/bin/sh\n/usr/bin/env > "{world.base / "codex-env.txt"}"\necho "$@" >> "{marker}"\n',
+        encoding="utf-8",
+    )
     program.chmod(0o755)
     return marker
+
+
+def _codex_env(world: World) -> Mapping[str, str]:
+    """The environment the last fake `codex` was started with."""
+    lines = (world.base / "codex-env.txt").read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+def _assert_one_codex_add_in_the_moved_folder(world: World, codex: Path) -> None:
+    """`codex` was started once, to add the entry, in the moved `CODEX_HOME` and on the `PATH` of
+    the user; `claude` was not started, and the moved folder was not created."""
+    assert codex.read_text(encoding="utf-8").splitlines() == [
+        f"mcp add yakiire --url {GATEWAY} --bearer-token-env-var {CREDENTIAL_NAME}"
+    ]
+    handed = _codex_env(world)
+    assert handed["CODEX_HOME"] == str(world.real_home / "moved-codex")
+    assert handed["PATH"] == world.ambient.environ["PATH"]
+    assert handed["HOME"] == str(world.real_home)
+    assert CREDENTIAL_NAME not in handed
+    assert UNPICKED not in handed
+    assert not world.record.exists()
+    assert not (world.real_home / "moved-codex").exists()
 
 
 def _state(world: World) -> Path:
@@ -174,17 +203,38 @@ def test_a_codex_dry_run_shows_the_command_and_starts_nothing(world: World) -> N
     assert not codex.exists()
 
 
-def test_codex_without_a_dry_run_is_refused_before_any_program_starts(world: World) -> None:
+def test_codex_register_runs_mcp_add_once_in_the_moved_codex_folder(world: World) -> None:
     _company(world)
     codex = _fake_codex(world)
+    ambient = _with_environ(world.ambient, {CREDENTIAL_NAME: "example-value"})
 
-    done = _invoke(world, "register", "--agent", "codex")
+    done = _invoke(world, "register", "--agent", "codex", ambient=ambient)
 
-    assert done.exit_code != 0
-    assert "E_AGENT_CMD_FAILED" in done.stderr
-    assert "was refused" in done.stderr
-    assert not codex.exists()
-    assert not (world.real_home / "moved-codex").exists()
+    assert done.exit_code == 0, done.stderr
+    assert done.stderr == ""
+    assert done.stdout.startswith(f"codex mcp add yakiire --url {GATEWAY} ")
+    assert "example-value" not in done.stdout
+    _assert_one_codex_add_in_the_moved_folder(world, codex)
+
+
+def test_the_root_command_runs_codex_mcp_add_in_the_moved_codex_folder(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _company(world)
+    codex = _fake_codex(world)
+    for name in [name for name in os.environ if name.startswith(("YAKIIRE_", "OTEL_"))]:
+        monkeypatch.delenv(name)
+    for name in AGENT_DIR_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {**world.ambient.environ, CREDENTIAL_NAME: "example-value"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.chdir(world.work)
+
+    done = CliRunner().invoke(app, ["mcp", "register", "--agent", "codex"])
+
+    assert done.exit_code == 0, done.stderr
+    assert done.stderr == ""
+    _assert_one_codex_add_in_the_moved_folder(world, codex)
 
 
 def test_register_merges_the_cursor_file_under_the_home_of_the_reading(world: World) -> None:

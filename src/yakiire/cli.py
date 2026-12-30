@@ -517,6 +517,7 @@ class _DeferredMcp(_DeferredGroup):
                 env=lambda: members()["env"](),
                 roots=lambda: members()["roots"](),
                 runner=lambda: members()["runner"](),
+                command_env=lambda: members()["command_env"](),
             )
         )
 

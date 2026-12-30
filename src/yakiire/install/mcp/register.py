@@ -7,9 +7,11 @@ What each agent gets is fixed by what is known about its config:
   edits the user config, so the project scope is refused (PROPOSAL). It replaces an entry of the
   same name, so `config.toml` is read first: the same entry is a `noop`; another one, or a file
   that cannot be read, is `refused` unless `force` is given. The command is told the directory
-  that was read: with a `CODEX_HOME` that is not `~/.codex`, or with `command_env`, it runs with
-  exactly `command_env` plus that `CODEX_HOME`. An explicit environment replaces the runner's
-  own, so such a caller passes what the command needs (`PATH`, `HOME`) in `command_env`.
+  that was read: with a `CODEX_HOME` that is not `~/.codex`, or with `command_env`, the runner is
+  handed exactly `command_env` plus that `CODEX_HOME`. An explicit environment replaces the
+  runner's own, so such a caller passes what the command needs (`PATH`, `HOME`) in
+  `command_env`. The wired runner takes `HOME` and the folder variables from its roots, so there a
+  `CODEX_HOME` at its default stays unset unless the user wrote it.
 - Cursor: a merge into `<scope_root>/.cursor/mcp.json`, atomic or not at all. A file the strict
   parse cannot vouch for is reported as `refused` with the snippet to paste by hand.
 - Claude Code, OpenCode and Gemini: the text is printed and nothing is written. Header
