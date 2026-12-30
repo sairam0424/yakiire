@@ -82,7 +82,7 @@ OPTION_HELP: Final[Mapping[str, str]] = MappingProxyType(
         "--strict": "Fail when a control cannot be enforced for an agent.",
         "--force": "Overwrite local changes that would otherwise stop the run.",
         "--prune": "Also remove installed items that the configuration no longer lists.",
-        "--frozen": "Install exactly what the lock file records, and fail if that differs.",
+        "--frozen": "Install nothing: fail if the run would change something or lock.json differs.",
         "--dry-run": "Show what would run or change; write nothing.",
         "--no-sync": "Do not start the background marketplace sync.",
         "--purge": "Also drop the lock entry; this build removes the item only and says so.",
