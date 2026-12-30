@@ -1322,6 +1322,34 @@ T29: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T33 (30 December 2026): the background sync hands its child the group, persona and
+# agent folder names, so it reads the same layers and folders as a sync in the terminal. The
+# owner's answer of 30 December 2026. The base is main as merged with PR #71.
+T33: Final = Tranche(
+    name="T33",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/auto_sync.py": (
+                "OD25: owner-approved 30 December 2026, tranche T33, the background sync "
+                "child gets the group and persona names"
+            ),
+            "src/yakiire/install/sync/spawn.py": (
+                "OD25: owner-approved 30 December 2026, tranche T33, the background sync "
+                "child gets the group, persona and agent folder names"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/sync/test_spawn.py": (
+                "OD25: owner-approved 30 December 2026, tranche T33, the expected names "
+                "include the group, persona and agent folder names"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1352,6 +1380,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T27,
     T28,
     T29,
+    T33,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
