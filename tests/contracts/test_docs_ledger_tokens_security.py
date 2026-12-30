@@ -135,6 +135,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             code("yakiire"),
             opt("mcp register", "--dry-run"),
             val("mcp register", "--scope project", allowed=("user", "project")),
+            external("the command of git that a change in project scope starts", "git rev-parse"),
         ),
     ),
     Entry(

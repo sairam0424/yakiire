@@ -8,7 +8,16 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, external, of, opt, val
+from tests.contracts.test_docs_ledger_checks import (
+    cmd,
+    code,
+    external,
+    literal,
+    of,
+    opt,
+    path,
+    val,
+)
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
 
@@ -26,6 +35,8 @@ _READERS: Final = (
 _CODEX_COMMAND: Final = "the command of Codex that mcp register starts, or prints with --dry-run"
 # the entry name that decides whether that command starts
 _CODEX_NAMES: Final = ("yakiire",)
+_GIT_STARTED: Final = "the command of git that a change in project scope starts"
+_MARKERS: Final = ("# BEGIN yakiire managed entries", "# END yakiire managed entries")
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
@@ -52,6 +63,26 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 allowed=("auto", "native", "skills-dir"),
             ),
             code("local.yaml", "user.yaml", ".claude/skills"),
+        ),
+    ),
+    Entry(
+        "In project scope (`--scope p",
+        (
+            val("install", "--scope project", allowed=("user", "project")),
+            opt("install", "--dry-run"),
+            cmd("", "install", "plugin", "skill", "agent run", "sync"),
+            external(_GIT_STARTED, "git rev-parse"),
+            code(*_MARKERS, ".yakiire/apply.lock", ".yakiire/install.lock"),
+            path(
+                ".git/info/exclude",
+                ".agents/skills/<name>/",
+                ".claude/skills/<name>",
+                ".yakiire/tmp/",
+                ".yakiire/removed/",
+            ),
+            cmd("", "skill remove", "plugin remove", "install --prune"),
+            literal("the ignore file: yours is not changed, the kept copies get one", ".gitignore"),
+            literal("the only line of the ignore file of the kept copies", "*"),
         ),
     ),
     Entry(
@@ -89,6 +120,17 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             val("mcp register", "--scope project", allowed=("user", "project")),
             external(_CODEX_COMMAND, "codex mcp add"),
             code(*_CODEX_NAMES),
+            code(*_MARKERS),
+            path(
+                "apply.lock",
+                "install.lock",
+                ".yakiire",
+                "~/.yakiire",
+                "<project>/.yakiire",
+                ".yakiire/tmp/",
+                ".git/info/exclude",
+                "info",
+            ),
         ),
     ),
 )

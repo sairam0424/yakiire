@@ -62,6 +62,7 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("`config.yaml`, the [16] bytes at", len(SQLITE_HEADER)),
     tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
     prose("256 KiB, UTF-[8] without a", R_NAME),
+    prose("also make [two] lock files,", R_COUNT),
     # line 29
     prose("except the [one] you ask", R_DET),
     tie("it gets [30] seconds (10", t.CLAUDE_SECONDS),

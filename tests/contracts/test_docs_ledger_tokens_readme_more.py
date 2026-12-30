@@ -481,6 +481,7 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
                 "external.skillspector",
             ),
             code("null"),
+            cmd("", "market gates"),
         ),
     ),
     Entry(
@@ -544,6 +545,7 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
     Entry(
         "- The state directory holds",
         (
+            cmd("", "install", "plugin", "skill", "agent run", "sync"),
             path(
                 "telemetry/identity.json",
                 "telemetry/emitter-errors.jsonl",
