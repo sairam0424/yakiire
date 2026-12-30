@@ -18,9 +18,10 @@ equals `source_sha256` only when the install drops no file (`yakiire-evals/`) an
 """
 
 import json
+import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -103,7 +104,15 @@ def _stand_ins(folder: Path, bare: Path, agent_calls: Path, remote_calls: Path) 
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> World:
+def owner_only_writes() -> Iterator[None]:
+    """yakiire refuses a folder that others can write, so the folders made here are not such."""
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@pytest.fixture
+def world(tmp_path: Path, owner_only_writes: None) -> World:
     base = tmp_path.resolve()
     home, state, author, project = (base / n for n in ("home", "state", "author", "project"))
     for folder in (home, author, project, base / "tmp"):
