@@ -1322,6 +1322,23 @@ T29: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T34 (30 December 2026): install writes lock.json, so the test that lists the files an
+# install leaves behind names one more. The owner's answer of 30 December 2026. The base is
+# main as merged with PR #71.
+T34: Final = Tranche(
+    name="T34",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/wiring/test_root_commands.py": (
+                "OD25: owner-approved 30 December 2026, tranche T34, the files an install "
+                "leaves behind include lock.json"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1352,6 +1369,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T27,
     T28,
     T29,
+    T34,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
