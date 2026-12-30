@@ -7,13 +7,15 @@ before the first write, a native Claude remove is skipped when the plugin regist
 (`W_REGISTRY_VERSION`), a shared folder is deleted only with its last live row, and every delete
 runs through `FsJail`. This module deletes nothing itself.
 
-WITHDRAW FIRST (D-7a, writer side). For each removed row the approval is withdrawn through the
+WITHDRAW FIRST (D-7a). For each removed row the approval is withdrawn through the
 `WithdrawSink` BEFORE anything is deleted: `apply_plan` runs the hook before the adapter, outside
 every transaction. A sink that raises leaves that row installed and its folder present (fail
 closed: a removal must be able to say so in the ledger or it does not happen). The converse can
 happen and is accepted: a withdraw followed by a delete that then fails leaves the item installed
-with its approval withdrawn, so the next install asks again. Nothing on main reads a withdrawal
-yet (see `withdraw`), so this closes the writer side only.
+with its approvals withdrawn, so the next install that needs an approval asks again, unless an
+approval of the same hash and tier stands under another name.
+`Ledger.approvals_for` reads the withdrawal (see `withdraw`): removing an item from one agent
+withdraws its approvals, from every origin, for all agents.
 
 - `remove_items` removes what the caller named (`plan_remove`: `E_REQUIRED_BY_LAYER` for an item a
   layer asks for, `E_UNKNOWN_*` for an item that is not installed, both before any write).

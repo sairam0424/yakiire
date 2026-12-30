@@ -13,12 +13,20 @@ tamper) and the NEXT append first writes the missing line, after it re-hashed th
 is healed and nothing is repaired on request (defect S-15): a mirror two lines behind, an edited
 line or an extra line is `LedgerTampered` for an append and a named reason for `verify_chain`.
 
+A `remove` row withdraws approvals: `approvals_for` leaves out an approval that a later removal of
+the same kind and name at the same folder hash follows, whatever origin or tier the removal names,
+and an approval written after the removal stands. A subject key outside the key grammar of
+`skills.lock` is withdrawn only by a removal of exactly that key. An approval is keyed by hash and
+tier, so another name approved with the same hash (identical content) still passes it.
+
 `approvals_for` returns an event only if the chain verifies up to and including the last approving
-row (id order, link, hash and mirror line) and every later row links to the one before it, else it
-raises `LedgerTampered`: the gate then denies (S12G-4, owner's option 1: fail closed). The mirror
-line of the last approving row is always required, the head included, so a process that can write
-the database but not the mirror cannot have a forged head approval honoured. The price is stated:
-an approval whose append crashed between the commit and the mirror write is refused
+row, or the last removal of that hash when it is later (id order, link, hash and mirror line), and
+every later row links to the one before it, else it raises `LedgerTampered`: the gate then denies
+(S12G-4, owner's option 1: fail closed). A removal is looked for in the rows and in the mirror, so
+a removal row that the mirror names and that was edited or dropped is refused. The mirror line of
+the last row verified is always required, the head included, so a process that can write the
+database but not the mirror cannot have a forged head approval honoured. The price is stated: an
+approval or a removal whose append crashed between the commit and the mirror write is refused
 (`mirror_truncated`, naming that row) until the next append writes its line. `verify_chain` still
 reports a mirror one line behind as the warning `mirror_behind` only.
 
@@ -38,8 +46,8 @@ with the user's file rights that recomputes hash, link and mirror line of the fo
 every row after it, and the mirror, extends or rewrites the ledger undetected. Only `anchor` (the
 head hash kept somewhere the user cannot rewrite) or signed approvals reveal that case (S12 5.8).
 
-Standard library plus `core.canonical_json`, `core.clock`, `core.ids`, the S05 redactor and this
-package's errors.
+Standard library plus `core.canonical_json`, `core.clock`, `core.ids`, the S05 redactor, this
+package's errors and, to read a removal, the key grammar of `lockfile`.
 """
 
 import fcntl
@@ -357,6 +365,50 @@ def _require_linked(later: list[_Raw], head_hash: str) -> None:
         previous = digest
 
 
+def _removal_in_line(line: bytes, folder_hash: str) -> str | None:
+    """The id of a mirror line that records a removal of this hash, else None."""
+    try:
+        value = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    if (value.get("event"), value.get("folder_hash")) != ("remove", folder_hash):
+        return None
+    found = value.get("id")
+    return found if isinstance(found, str) and is_ulid(found) else None
+
+
+def _approves(event: LedgerEvent, folder_hash: str, tier_class: str) -> bool:
+    return (event.event, event.folder_hash, event.tier) == ("approve", folder_hash, tier_class)
+
+
+def _named_by(subject_key: str) -> tuple[str, ...]:
+    """What a subject key names for a withdrawal: the kind and the name of a `skills.lock` key
+    (`<kind>:<name>@<origin>`), whatever its origin; any other key names only itself. In that
+    grammar a name holds no `@` or `:`, so where it ends is never in doubt."""
+    from yakiire.supplychain.lockfile import _KEY
+
+    matched = _KEY.fullmatch(subject_key)
+    return (subject_key,) if matched is None else (matched[1], matched[2])
+
+
+def _standing(
+    events: tuple[LedgerEvent, ...], folder_hash: str, tier_class: str
+) -> tuple[LedgerEvent, ...]:
+    """The approvals of this hash and tier that no later removal of the same kind and name at this
+    hash follows. `events` are in id order; neither the origin nor the tier of a removal is
+    compared."""
+    standing: tuple[LedgerEvent, ...] = ()
+    for event in events:
+        if _approves(event, folder_hash, tier_class):
+            standing = (*standing, event)
+        elif (event.event, event.folder_hash) == ("remove", folder_hash):
+            removed = _named_by(event.subject_key)
+            standing = tuple(each for each in standing if _named_by(each.subject_key) != removed)
+    return standing
+
+
 def _require_text(name: str, value: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty text")
@@ -521,35 +573,48 @@ class Ledger:
             os.close(fd)
 
     def approvals_for(self, folder_hash: str, tier_class: str) -> tuple[LedgerEvent, ...]:
-        """The `approve` events for exactly this tree hash and tier, oldest first, if the chain
-        verifies up to and including the last of them; `LedgerTampered` otherwise (S12G-4).
+        """The `approve` events for exactly this tree hash and tier that stand, oldest first (a
+        later `remove` of the same kind, name and hash withdraws one), if the chain verifies up
+        to and including the last approving row or removal; `LedgerTampered` otherwise (S12G-4).
 
-        The mirror line of that last row is always required, the head included (S12G-4, fail
-        closed): a head approval whose line is missing raises `LedgerTampered` (`mirror_truncated`,
-        naming that row). That also refuses an approval whose append crashed before its mirror
-        write, until the next append writes the line. An append that is still writing is waited
-        for; `StoreError` when its lock is not released in time."""
+        The mirror line of the last row verified is always required, the head included (S12G-4,
+        fail closed): a head approval or removal whose line is missing raises `LedgerTampered`
+        (`mirror_truncated`, naming that row). That also refuses an append that crashed before
+        its mirror write, until the next append writes the line. An append that is still writing
+        is waited for; `StoreError` when its lock is not released in time."""
         newest = self._newest_approval(folder_hash, tier_class)
         if newest is None:
             return ()
-        reading = self._verify(upto=newest, anchor=None, settled=True)
+        upto = max([newest, *self._removal_ids(folder_hash)])
+        reading = self._verify(upto=upto, anchor=None, settled=True)
         report = reading.report
         if report.tampered:
             raise _tampered(report.reason or ROW_MALFORMED, report.bad_id)
-        checked = (_parse(raw) for raw in reading.rows)
-        events = tuple(
-            event
-            for event in checked
-            if event is not None
-            and (event.event, event.folder_hash, event.tier) == ("approve", folder_hash, tier_class)
-        )
-        if not events or events[-1].id != newest:
+        events = tuple(event for event in map(_parse, reading.rows) if event is not None)
+        if newest not in {each.id for each in events if _approves(each, folder_hash, tier_class)}:
             raise _tampered(ROWS_CHANGED, newest)
+        if events[-1].id != upto:
+            raise _tampered(MIRROR_EXTRA, upto)
         _require_linked(reading.later, report.head_hash)
-        return events
+        return _standing(events, folder_hash, tier_class)
+
+    def _removal_ids(self, folder_hash: str) -> list[str]:
+        """The ids of the removals of this hash, as the rows and the mirror name them: how far
+        the chain must verify. Nothing else of them is believed here."""
+        try:
+            cursor = self._conn.execute(
+                "SELECT id FROM sec_ledger WHERE event = 'remove' AND folder_hash = ?",
+                (folder_hash,),
+            )
+            in_rows = [str(row[0]) for row in cursor.fetchall()]
+        except sqlite3.Error as exc:
+            raise StoreError(_WHERE_TABLE, "cannot be read") from exc
+        lines, _torn = _read_mirror(self._mirror_path)
+        in_mirror = (_removal_in_line(line, folder_hash) for line in lines)
+        return [*in_rows, *(each for each in in_mirror if each is not None)]
 
     def _newest_approval(self, folder_hash: str, tier_class: str) -> str | None:
-        """The id of the last `approve` row of this hash and tier: how far the chain must verify.
+        """The id of the last `approve` row of this hash and tier: the least the chain must verify.
         Nothing else of this SELECT is believed."""
         try:
             cursor = self._conn.execute(
