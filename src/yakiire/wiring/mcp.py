@@ -12,8 +12,8 @@ command asks for it.
 - The command runner is `context.runner_for` over those roots, with its fixed command shapes.
 - The environment of the Codex command of `register` is `context.child_environ` over those
   roots, the one the runner starts its programs with: the picked names, then `HOME` and the
-  folder variables, and no gateway variable. `register` adds `CODEX_HOME` for the folder it
-  read.
+  folder variables, and no gateway variable. `CODEX_HOME` is one of them when the Codex folder
+  is not `~/.codex`, or when the user set it to that folder; otherwise it stays unset.
 
 The client factory, the audit events and the function that drives a coroutine stay those of
 `default_deps`.
