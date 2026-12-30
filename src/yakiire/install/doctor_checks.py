@@ -16,7 +16,9 @@ Six checks, with the short ids of `CHECK_IDS` (`core.doctor` stamps the module n
                        (one exception: `.claude/skills` as the link to the shared folder root of
                        the same scope), and the link and the shared folder must both resolve to
                        `<real scope root>/.agents/skills/<name>`. A row past the cap is never a
-                       pass: the check warns and counts the rows it did not verify
+                       pass: the check warns and counts the rows it did not verify. A problem with
+                       a copy or a link is listed by the skill name and the agent, redacted, and
+                       one with a native row by its published folder
     lock-consistent    PROPOSAL: every key of `installed-skills.json` has a row in
                        `install-state.json` and the other way round
     duplicates         the disagreement notes `install_state_document` wrote, with the scope roots
@@ -47,6 +49,7 @@ from typing import Final, Literal, Protocol
 from yakiire.core.clock import Clock, SystemClock, parse_utc
 from yakiire.core.doctor import DoctorContext, Outcome, Status
 from yakiire.core.folderhash import FolderHasher, HashRefused, TreeManifest
+from yakiire.core.redact import redact_text
 from yakiire.core.safeio import UnsafeFile, read_untrusted_text
 from yakiire.core.terminal import printable
 from yakiire.install.state_file import SCHEMA, StateFiles
@@ -401,6 +404,25 @@ def _is_published(record: Mapping[str, object], root: str) -> bool:
     )
 
 
+def _install_label(record: Mapping[str, object]) -> str:
+    """How a problem row is listed: `<name> (<agent>)`, or a native row by its folder.
+
+    The name is the skill key (`<plugin>:<skill>` for a plugin member); a row without one is named
+    by the last part of its folder. Name and agent come from a state file, so they are redacted.
+    """
+    target = record.get("target_path")
+    folder = target if isinstance(target, str) else ""
+    if record.get("mode") == "native":
+        return folder if len(folder) <= SHOWN_CHARS else f"{folder[:SHOWN_CHARS]}..."
+    name = record.get("skill_key")
+    if not (isinstance(name, str) and name):
+        name = os.path.basename(folder) or "(no name)"
+    agent = record.get("agent")
+    if not (isinstance(agent, str) and agent):
+        agent = "unknown agent"
+    return f"{redact_text(name)} ({redact_text(agent)})"
+
+
 def _check_drift(files: _Files, hasher: _Manifester, home: Path) -> Outcome:
     if (gone := _unavailable(DRIFT_CHECK, files.install_state)) is not None:
         return gone
@@ -420,10 +442,8 @@ def _check_drift(files: _Files, hasher: _Manifester, home: Path) -> Outcome:
     seen: dict[_Seen, list[str]] = {}
     note = ""
     for record in reached:
-        target = record.get("target_path")
-        shown = target if isinstance(target, str) else "(no path)"
         state = _observe(record, hasher)
-        seen.setdefault(state, []).append(shown)
+        seen.setdefault(state, []).append(_install_label(record))
         if record.get("mode") == "native" and state in _CHANGED:
             note = READS_OTHER_NOTE
     more = (
@@ -435,8 +455,9 @@ def _check_drift(files: _Files, hasher: _Manifester, home: Path) -> Outcome:
     if not detail:
         message = f"{len(reached)} recorded install(s) match{more}"
         return Outcome(DRIFT_CHECK, Status.WARN if unverified else Status.PASS, message)
-    paths = [path for state in _PROBLEMS for path in seen.get(state, [])]
-    message = f"{detail} of {len(reached)} recorded install(s): {_listed(paths)}{note}{more}"
+    labels = [label for state in _PROBLEMS for label in seen.get(state, [])]
+    listing = _listed(labels, NOTE_CHARS)
+    message = f"{detail} of {len(reached)} recorded install(s): {listing}{note}{more}"
     if seen.get("hostile"):
         return Outcome(DRIFT_CHECK, Status.FAIL, message, LOOK_FIRST_HINT)
     return Outcome(DRIFT_CHECK, Status.WARN, message, RESTORE_HINT)
