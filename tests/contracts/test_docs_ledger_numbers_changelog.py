@@ -163,6 +163,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("a YAML [1.2] boolean (`true`", R_NAME),
     # the five bullets after `config.yaml`: the statistics helpers, the two rules, the stores of
     # browsers, the fold of look-alike letters and the version of the ruleset
+    prose("and prints [single] Wilson bounds", R_ORDINARY),
     prose("agreement of [two] raters, also", R_ORDINARY),
     prose("is exactly [zero] for equal", R_VALUE),
     prose("a high [one], in prose", R_DET),
@@ -178,7 +179,7 @@ CHANGELOG_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("follow the [second] half of", R_ORDINARY),
     prose("the second [half] of that", R_ORDINARY),
     # the bullet that adds the two commands
-    prose("command withdraws [one].", R_DET),
+    prose("command withdraws [one]. Removing a", R_DET),
     # the section "Changed": the bullet on the command of a plugin hook, with its scores
     prose("a real [one], so a", R_DET),
     prose("plugin with [one] hook, scored", R_DET),

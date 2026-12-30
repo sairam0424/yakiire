@@ -45,6 +45,8 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("gives you [three] commands: `yakiire`,", t.N_SCRIPTS),
     prose("or bring [one] up to", "a pronoun in the help of `agent`, not a count"),
     tie("exit status [2] and changes", exit_status("E_MARKETPLACE_INVALID")),
+    prose("also makes [two] lock files,", R_COUNT),
+    tie("(exit status [5]) when the", exit_status("E_FROZEN_MISMATCH")),
     # line 35
     prose("looks in [three] places: your", R_COUNT),
     # line 52
@@ -392,6 +394,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("have read [500] files or", t.LINT_READ_FILES),
     tie("files or [16] MiB, has", t.LINT_READ_MIB),
     prose("input from [one] that runs", R_DET),
+    prose("and prints [one] bound of", R_ORDINARY),
     # line 284
     tie("and exits [0] within 5", t.EXIT_OK),
     tie("0 within [5] seconds: it", t.HOOK_SECONDS),

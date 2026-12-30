@@ -29,6 +29,7 @@ from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
+from yakiire.install.lock_record import PROJECT_LOCK_MODE
 from yakiire.security.rules.logical import JOIN_CAP
 
 R_SLOW_TEST: Final = (
@@ -62,7 +63,10 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     tie("`config.yaml`, the [16] bytes at", len(SQLITE_HEADER)),
     tie("at most [256] KiB, UTF-8", MAX_CONFIG_BYTES // KIB),
     prose("256 KiB, UTF-[8] without a", R_NAME),
+    prose("also make [two] lock files,", R_COUNT),
     # line 29
+    tie("installs (mode [0600]), and in", t.MODE_FILE),
+    tie("repository (mode [0644], written inside", f"{PROJECT_LOCK_MODE:04o}"),
     prose("except the [one] you ask", R_DET),
     tie("it gets [30] seconds (10", t.CLAUDE_SECONDS),
     tie("30 seconds ([10] for `--version`),", t.CLAUDE_VERSION_SECONDS),
@@ -416,10 +420,12 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 108
     prose("approval needs [both] standard input", R_ORDINARY),
     prose("script) passes [both] checks. That", R_ORDINARY),
+    prose("tier, so [one] under another", R_DET),
+    prose("to the [one] before it,", R_DET),
     # line 114
     prose("chain of [10,000] events was", R_SLOW_TEST),
     prose("at under [0.1] seconds to", R_SLOW_TEST),
-    prose("to, under [0.2] seconds to", R_SLOW_TEST),
+    prose("to, under [0.3] seconds to", R_SLOW_TEST),
     prose("and under [0.2] seconds to", R_SLOW_TEST),
     prose("fails above [2], 5 and", R_SLOW_TEST),
     prose("above 2, [5] and 5", R_SLOW_TEST),

@@ -21,7 +21,8 @@ A row of event `baseline` with any other shape (another key set, a subject that 
 hash, a folder hash or a tier column, a tier outside the two, a wrong type) is ignored: it approves
 nothing. Only the exact shape, for exactly this hash, tier and ruleset, is an approval.
 
-`is_baseline_approved` is not `approvals_for`: that one is bound to the last approving row. This one
+`is_baseline_approved` is not `approvals_for`: that one verifies as far as the last approving row
+or removal of the hash and checks only the links of the rows after it. This one
 fails closed on the WHOLE chain, in six steps. (1) One read-only SELECT of the ten ledger columns
 of every `baseline` row, in id order. (2) `Ledger.verify_chain`: a tampered chain raises
 `LedgerTampered`, and so does the warning `mirror_behind` (a head row whose mirror line is missing

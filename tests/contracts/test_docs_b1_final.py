@@ -1,6 +1,7 @@
 """The final pass over the three documents: what wave B1 built, each sentence shown by the code.
 
-The statistics helpers of `core.stats` are library code that no command calls; two rules (a reverse
+The statistics helpers of `core.stats` are library code, of which the marketplace modules use only
+the Wilson interval (`market gates` prints single bounds of it); two rules (a reverse
 shell and a recursive delete of the home folder), the cookie and login stores of browsers and a fold
 of look-alike letters joined the scan; a continued command is joined up to a cap; short options of
 `curl` that are written together are not read; and the ruleset keeps its version although the
@@ -92,8 +93,9 @@ README_CLAIMS: Final[tuple[Scoped, ...]] = (
     in_bullet(
         README,
         NOT_BUILT,
-        "and a command that reports a confidence interval for a count (the calculation exists as "
-        "library code that no command calls yet). `lint` and `scan` work without any of them.",
+        "and a command that reports a confidence interval for a count (`market gates` computes "
+        "Wilson bounds and prints one bound of a count, the lower or the upper, not the whole "
+        "interval). `lint` and `scan` work without any of them.",
         "the statistics helpers exist, and no command reports a confidence interval yet",
     ),
     in_section(
@@ -155,9 +157,8 @@ def test_the_reader_of_imports_finds_every_form_of_a_use_of_the_module(
 
 
 # The marketplace modules read the Wilson interval for their gate rows, the demotion rule and the
-# quality score. They are library code that no command calls (the marketplace commands are not
-# registered), so the sentence "no command calls it" still holds. Any other module that names the
-# statistics module, and any of these three that stops doing so, turns the test below red.
+# quality score, and `market gates` prints the bounds of the gate rows. Any other module that names
+# the statistics module, and any of these three that stops doing so, turns the test below red.
 MARKET_STATS_USERS: Final = (
     "market/demotion.py",
     "market/gate_rows.py",
@@ -214,8 +215,10 @@ def test_the_changelog_says_what_the_helpers_decide_and_that_no_command_calls_th
     claim = in_bullet(
         CHANGELOG,
         STATS_BULLET,
-        "statistics helpers as library code that no command calls yet, so nothing reports a "
-        "confidence interval for a count; `wilson_interval` is the Wilson score interval of a "
+        "statistics helpers as library code; `market gates` computes and prints single Wilson "
+        "bounds with `wilson_interval`, no command reports a whole confidence interval for a "
+        "count, and no command calls the other helpers yet; `wilson_interval` is the Wilson score "
+        "interval of a "
         "count, with the lower and the upper end clamped to the proportion (the interval always "
         "holds it, and a run with no failure or no success never gets an end outside the range "
         "of a proportion, which the plain formula breaks by a rounding error) and the whole "

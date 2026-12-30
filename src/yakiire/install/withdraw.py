@@ -1,14 +1,17 @@
 """The writer side of D-7a: a removal withdraws the approval that let the item in.
 
-An approval is the ledger event `approve` of a subject (`<kind>:<name>@<marketplace>`) at a folder
-hash. A `remove` event on the same subject says that approval no longer stands, so the next install
-of the item must ask again instead of riding on the old answer.
+An approval is the ledger event `approve` of a subject (`<kind>:<name>@<origin>`) at a folder hash.
+`lock add` files one under the origin it is given (`local` when it is given none), while removing an
+installed item writes the marketplace name as the origin. A `remove` event says that the approvals
+of that name at that hash no longer stand, so the next install of the item must ask again instead
+of riding on an old answer.
 
-WRITER SIDE ONLY (D-7a, writer side). Nothing on main reads a `remove` event yet:
-`supplychain.ledger.Ledger.approvals_for` selects only `approve`, `supplychain.gate._approvers`
-keeps only `approve`, and the installer's `ScanGate` reads no approvals. This module writes the
-event; the reader that turns it into "ask again" is a separate follow-up. Every test that says a
-later install asks again proves it against a recording gate double, not against the real gate.
+THE READER is `supplychain.ledger.Ledger.approvals_for`: it leaves out an approval that a later
+`remove` event of the same name and folder hash follows, whatever kind, origin or tier the removal
+names, so an install or a `lock check` that needs an approval asks for it again. `lock remove`
+writes the same event. The reader does not compare agents: removing an item from one agent
+withdraws its approvals for all of them. Approvals are keyed by hash and tier, so another name
+approved with an identical tree still passes that hash.
 
 `install` does not import `supplychain`: `LedgerAppender` is the one method of
 `supplychain.ledger.Ledger` that is used, and the real ledger satisfies it structurally (a mypy

@@ -130,6 +130,12 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "install", "agent run", "agent detect", "plugin", "skill"),
             code("local.yaml", "sync.auto_update", "codex", "opencode", "gemini"),
             code("cursor-agent", "agent"),
+            cmd("", "mcp register --agent codex", args=("codex",)),
+            external("the command of Codex that mcp register starts", "codex mcp add"),
+            code("yakiire"),
+            opt("mcp register", "--dry-run"),
+            val("mcp register", "--scope project", allowed=("user", "project")),
+            external("the command of git that a change in project scope starts", "git rev-parse"),
         ),
     ),
     Entry(

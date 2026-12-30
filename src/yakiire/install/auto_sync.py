@@ -47,9 +47,9 @@ its text) and never fails the user's command; `maybe_spawn_sync` then returns Fa
 
 PROPOSALS (the spec text is silent): `now` is epoch SECONDS (the caller divides `Clock.now_ms()` by
 1000); the child starts in `roots.home` and logs to `<yakiire home>/state/sync.log`; its environment
-is `HOME` and `YAKIIRE_HOME` from `roots`, plus `PATH`, `LANG`, `LC_ALL`, `TMPDIR` and the agent
-config variables when the injected `environ` has them, and nothing else (no token, no proxy, no
-`PYTHON*`); a future record counts as stale, so a wrong clock heals itself at the next sync.
+is `HOME` and `YAKIIRE_HOME` from `roots`, plus the names of `child_env.PICKED_NAMES` and the
+agent config variables when the injected `environ` has them, and nothing else (no token, no proxy,
+no `PYTHON*`); a future record counts as stale, so a wrong clock heals itself at the next sync.
 """
 
 from __future__ import annotations
@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING, Final
 from yakiire.core import proc
 from yakiire.core.clock import parse_utc
 from yakiire.core.safeio import UnsafeFile, read_untrusted_text
+from yakiire.install.child_env import PICKED_NAMES
 from yakiire.install.cli_deps import SyncSpawn, SyncSpawnRequest
 from yakiire.install.errors import scrub_text
 from yakiire.install.roots import AGENT_DIR_VARIABLES
@@ -105,7 +106,7 @@ MS_PER_SECOND: Final = 1000
 MAX_SYNC_MINUTES: Final = 24 * 60
 MIN_SYNC_MINUTES: Final = 15
 # What the child may inherit besides `HOME` and `YAKIIRE_HOME`, which come from `roots`.
-ENV_PASS_THROUGH: Final = ("PATH", "LANG", "LC_ALL", "TMPDIR", *AGENT_DIR_VARIABLES)
+ENV_PASS_THROUGH: Final = (*PICKED_NAMES, *AGENT_DIR_VARIABLES)
 HOME_VARIABLE: Final = "YAKIIRE_HOME"
 START_FAILED_NOTICE: Final = "notice: the background sync could not be started ({kind})"
 

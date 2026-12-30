@@ -61,7 +61,7 @@ class ApprovalGate:
     """A gate double that asks until a subject is approved; a withdrawal takes the approval away.
 
     It is both the gate and the withdraw sink, so the flows prove "a later install asks again"
-    against a recording double (D-7a, writer side: nothing on main reads a `remove` event yet).
+    against a recording double (D-7a); the real gate has its own test file.
     """
 
     def __init__(self, approved: set[tuple[str, str]]) -> None:

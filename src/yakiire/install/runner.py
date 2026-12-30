@@ -1,13 +1,16 @@
-"""The agent command runner (S03 step 11, D-S03-29): `<bin> --version`, `claude|codex plugin ...`.
+"""The agent command runner (S03 step 11, D-S03-29): `<bin> --version`, `claude|codex plugin ...`
+and `codex mcp add`.
 
 Every command is an argv list given to `core.proc.run` (IC-30): no shell, the environment is the
 mapping the caller built (never inherited), the program leads a process group that a timeout or an
-output cap ends. Only two command shapes may run, `<bin> --version` under 10 s and
-`claude|codex plugin ...` under 120 s (both injectable for tests); anything else, and any argv that
-holds `FORBIDDEN_FLAG`, is refused before a process exists. A program that cannot start, runs too
-long or prints too much is `E_AGENT_CMD_FAILED`; a nonzero exit is data for `Runner.run` (detection
-reads 137 and -9 from it) and an `E_AGENT_CMD_FAILED` for `require_success`, with the last 500
-characters of stderr, URL userinfo removed and `core.redact` applied BEFORE the cut.
+output cap ends. Only three command shapes may run: `<bin> --version` under 10 s, and `claude|codex
+plugin ...` and `codex mcp add NAME --url URL --bearer-token-env-var VAR` under 120 s (both limits
+injectable for tests). That last shape is the gateway entry of `mcp register`: the program is the
+name `codex` and each value is one the entry accepts. Anything else, and any argv that holds
+`FORBIDDEN_FLAG`, is refused before a process exists. A program that cannot start, runs too long or
+prints too much is `E_AGENT_CMD_FAILED`; a nonzero exit is data for `Runner.run` (detection reads
+137 and -9 from it) and an `E_AGENT_CMD_FAILED` for `require_success`, with the last 500 characters
+of stderr, URL userinfo removed and `core.redact` applied BEFORE the cut.
 """
 
 import os
@@ -32,6 +35,8 @@ SHOWN_CHARS: Final = 40
 # tests/install/test_catalog_hostile.py requires that no file of the package names it.
 FORBIDDEN_FLAG: Final = "--accept-" + "command"
 PLUGIN_PROGRAMS: Final = frozenset({"claude", "codex"})
+CODEX_MCP_ADD: Final = ("codex", "mcp", "add")
+CODEX_MCP_ADD_WORDS: Final = 8
 ARGV_NAME_RE: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 USERINFO_RE: Final = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/\s]*@")
 
@@ -123,6 +128,29 @@ def _failed(program: str, reason: str, message: str) -> InstallError:
     )
 
 
+def _is_codex_mcp_add(command: tuple[str, ...]) -> bool:
+    """Whether `command` is `codex mcp add NAME --url URL --bearer-token-env-var VAR` with a plain
+    NAME and a URL and a VAR that the gateway entry accepts."""
+    # Imported here: the adapters package imports this module.
+    from yakiire.install.adapters.base import (
+        ENV_NAME_RE,
+        GATEWAY_URL_RE,
+        MAX_GATEWAY_URL_CHARS,
+    )
+
+    if len(command) != CODEX_MCP_ADD_WORDS or command[: len(CODEX_MCP_ADD)] != CODEX_MCP_ADD:
+        return False
+    name, url_option, url, variable_option, variable = command[len(CODEX_MCP_ADD) :]
+    return (
+        (url_option, variable_option) == ("--url", "--bearer-token-env-var")
+        and len(name) <= MAX_NAME_CHARS
+        and ARGV_NAME_RE.fullmatch(name) is not None
+        and len(url) <= MAX_GATEWAY_URL_CHARS
+        and GATEWAY_URL_RE.fullmatch(url) is not None
+        and ENV_NAME_RE.fullmatch(variable) is not None
+    )
+
+
 def _path_folders(env: Mapping[str, str]) -> tuple[str, ...]:
     """The absolute folders of the PATH in `env`: where a program given by its path may live.
 
@@ -197,6 +225,10 @@ class Runner:
             return self._version_timeout_s
         if program in PLUGIN_PROGRAMS and len(command) >= 3 and command[1] == "plugin":
             return self._command_timeout_s
+        if _is_codex_mcp_add(command):
+            return self._command_timeout_s
         raise _failed(
-            program, "refused", "was refused: only `<bin> --version` and `plugin ...` may run"
+            program,
+            "refused",
+            "was refused: only `<bin> --version`, `plugin ...` and `codex mcp add` may run",
         )

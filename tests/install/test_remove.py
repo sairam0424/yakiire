@@ -1,7 +1,8 @@
 """remove, prune and purge (W8-U8): the destructive verbs, the withdraw writer and the jail.
 
-D-7a is closed on the WRITER side only: nothing on main reads a `remove` ledger event, so every
-"asks again" test below is proven against a recording gate double, not against the real gate.
+D-7a: this file tests the writer of the `remove` ledger event, and every "asks again" test below is
+proven against a recording gate double. The reader is `Ledger.approvals_for`;
+`test_remove_withdraws_the_approval.py` proves the same against the real gate.
 
 The world is the real one of the gated applier tests (real roots on a temp tree, the real schema,
 the real recorder and the real directory adapter); the only doubles are the withdraw sinks.
@@ -287,7 +288,7 @@ def test_a_sink_that_fails_leaves_the_item_installed_and_its_folder_present(
 def test_a_later_install_asks_again_against_a_recording_gate_double(
     apply_world: aw.ApplyWorld,
 ) -> None:
-    """Proven against the double only: the real gate does not read withdrawals yet (D-7a)."""
+    """Proven against a recording double; the real gate has its own test file (D-7a)."""
     (op,) = install(apply_world, [("codex", SKILL)])
     assert op.source_sha256 is not None
     double = GateDouble({(subject_key_of(op), op.source_sha256)})

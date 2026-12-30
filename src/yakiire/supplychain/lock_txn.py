@@ -20,8 +20,10 @@ through. A failure of the FILE write, after the rows: once the flock is released
 `fail` row (stage `lock_write`, `ref` = id of the first row, `error` = the CLASS NAME only, never
 its message) and `LockWriteFailed`; no event. Ledger rows are append-only, so a failed write leaves
 the rows and the `fail` row: an approval stands even when the lock write failed (S12G-10, a known
-limit stated in the help). A `StoreError` after a row was committed (the mirror line) leaves the row
-stored (`Ledger.append` heals the line on the next append) and no event is published.
+limit stated in the help). A removal row that `lock remove` wrote stays too, so that approval is
+withdrawn although the entry is still in `skills.lock`. A `StoreError` after a row was committed
+(the mirror line) leaves the row stored (`Ledger.append` heals the line on the next append) and no
+event is published.
 
 The `Announcement` says what the event is about and what a `fail` row refers to. Engine modules
 (`lockfile`, `events`) are imported inside the functions, so importing this module loads neither

@@ -15,8 +15,9 @@ running child behind.
 - `core.proc._open_log` opens the same path again with O_NOFOLLOW only (B2, recorded: a FIFO
   swapped in after this check could still block `spawn_detached`; only a process of the same user
   can do that, and the jail has no other seam to close it).
-- The child gets `PATH`, `HOME`, `LANG`, `LC_ALL` and `YAKIIRE_HOME` and nothing else, picked with
-  `proc.pick_env`; the module never reads the real environment itself.
+- The child gets `HOME`, `YAKIIRE_HOME`, the agent folder variables and the names of
+  `child_env.PICKED_NAMES`, and nothing else, picked with `proc.pick_env`; the module never reads
+  the real environment itself.
 - `background_sync_argv` starts the running Python as `python -I -m yakiire ...`: `core.proc`
   refuses the running Python without `-I` as its first flag (PROC-4, `_vet_python`), so the flag
   is required, not chosen. Under `-I` the working folder and PYTHONPATH are not on sys.path, so
@@ -32,8 +33,10 @@ from pathlib import Path
 from typing import Final
 
 from yakiire.core import proc
+from yakiire.install.child_env import PICKED_NAMES
 from yakiire.install.errors import InstallError
 from yakiire.install.fsjail import FsJail
+from yakiire.install.roots import AGENT_DIR_VARIABLES
 
 __all__ = [
     "BACKGROUND_ENV_NAMES",
@@ -56,7 +59,7 @@ SYNC_LOG_NAME_PATTERN: Final = re.compile(r"[a-z0-9-]{1,32}")
 SYNC_TRIGGER_PATTERN: Final = re.compile(r"[a-z]{1,16}")
 DEFAULT_TRIGGER: Final = "opportunistic"
 PYTHON_ISOLATED_FLAG: Final = "-I"
-BACKGROUND_ENV_NAMES: Final = ("PATH", "HOME", "LANG", "LC_ALL", "YAKIIRE_HOME")
+BACKGROUND_ENV_NAMES: Final = ("HOME", "YAKIIRE_HOME", *AGENT_DIR_VARIABLES, *PICKED_NAMES)
 
 
 def background_sync_argv(trigger: str = DEFAULT_TRIGGER) -> list[str]:
@@ -76,7 +79,8 @@ def background_sync_argv(trigger: str = DEFAULT_TRIGGER) -> list[str]:
 
 
 def background_env(source: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The five variables the child needs, taken from `source` (the real environment when None)."""
+    """The variables of `BACKGROUND_ENV_NAMES` that `source` (the real environment when None)
+    has."""
     return proc.pick_env(BACKGROUND_ENV_NAMES, source=source)
 
 

@@ -1,8 +1,8 @@
 """`telemetry serve`: the receiver, the spool drain and the rollup as one command (S05 2.4).
 
-Not registered: `register_serve_command` is called by the later wave that registers the pipeline
-commands. The listening module is imported inside the command, so importing this one loads no
-server library.
+`yakiire.cli` calls `register_serve_command` when it builds the commands it adds to its `telemetry`
+group, next to the pipeline commands. The listening module is imported inside the command, so
+importing this module loads no server library.
 
 A start creates the token files it needs (mode 0600), prints shell lines that load the ingest token
 from its file into a variable (never the token itself), and serves until Ctrl-C, SIGTERM or SIGHUP

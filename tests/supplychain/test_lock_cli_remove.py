@@ -7,9 +7,8 @@ asserts that it stayed untouched. What is pinned: the `remove` row, the golden
 byte-identical, the empty lock left valid; an unknown key, a bad text, an unsafe home, an unknown
 option and a tampered ledger end in exit 2 with the lock as it was; a lock that cannot be written
 after the row leaves the `remove` row, one `fail` row and no event; the guard of the change under
-the flock; and the S12G-10 known limit, which is documented and not fixed: a remove does not cancel
-an earlier approval, so the gate still allows the same hash at the same tier. The code under test
-is imported inside the test bodies.
+the flock; and the withdrawal (S12G-10): a remove withdraws the approval of the entry, so the gate
+asks for the same folder again. The code under test is imported inside the test bodies.
 """
 
 import os
@@ -224,22 +223,21 @@ def test_the_change_refuses_an_entry_that_vanished_or_changed_since_it_was_read(
 # --- the known limit ---------------------------------------------------------------------------
 
 
-def test_known_limit_remove_does_not_cancel_the_approval(tmp_path: Path) -> None:
-    """S12G-10, DOCUMENTED and NOT fixed: this pins today's behaviour on purpose.
-
-    `gate.py` is an existing file with no owner row, and it reads an approval by folder hash and
-    tier only, so a `remove` (or a `revoke`) does not cancel an `approve` row written earlier: the
-    same folder at the same tier is allowed again after the remove. When the gate learns to honour
-    `remove` rows, this is the test to change, together with the help text that states the limit.
-    """
+def test_remove_withdraws_the_approval_of_the_entry(tmp_path: Path) -> None:
+    """`remove` withdraws the approval (S12G-10): the gate allowed the folder by the `approve` row,
+    and after the `remove` row it asks for the same folder at the same tier again, with exit 3."""
     import json
 
     skill, entry = skill_entry(tmp_path, "external")
     session = Session(tmp_path, entries=(entry,))
     assert session.approve(key=entry.key, hash_hex=entry.folder_hash).exit_code == 0
+    before = session.invoke("check", str(skill), "--json")
+    assert before.exit_code == 0, before.stderr
+    document = json.loads(before.stdout)
+    assert (document["decision"], document["reason"]) == ("allow", "approved_exact_hash")
     assert session.invoke("remove", entry.key).exit_code == 0
     assert [row["event"] for row in session.rows()] == ["approve", "remove"]
     check = session.invoke("check", str(skill), "--json")
-    assert check.exit_code == 0, check.stderr
+    assert check.exit_code == 3, check.stderr
     document = json.loads(check.stdout)
-    assert (document["decision"], document["reason"]) == ("allow", "approved_exact_hash")
+    assert (document["decision"], document["reason"]) == ("ask", "external_source_tofu")

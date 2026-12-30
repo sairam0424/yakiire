@@ -12,8 +12,9 @@ Four things are pinned here.
 3. The sentences that must be said plainly, each as a test of its own: the terminal rule prevents
    accidents and a program that drives a pseudo-terminal passes it (S12G-1); the typed per-call
    challenge; the configuration key that is accepted and inert; the home check and the callers it
-   does not cover (S12G-2); remove and revoke leave an earlier approval standing (S12G-10); the
-   write order, what a failed write leaves behind and the file modes (S12G-12); the exit codes.
+   does not cover (S12G-2); a remove withdraws an earlier approval and a revoke withdraws none
+   (S12G-10); the write order, what a failed write leaves behind and the file modes (S12G-12); the
+   exit codes.
 4. The closed table of reasons (`lock_cli_support.REASONS`) against the words of `lock_help.py`,
    and the R-INERT rule over every new module, which only holds once the help is final.
 
@@ -265,8 +266,16 @@ HOME_LIMIT: Final = (
     "which is a known limit."
 )
 EARLIER_APPROVAL: Final = (
-    "lock remove and lock revoke do not cancel an approval given earlier: its row stays in the "
-    "ledger, and the gate reads an approval by folder hash and tier only."
+    "lock remove, and removing an installed item, withdraw the approvals of the same name at the "
+    "same folder hash, of either kind, from any origin and at any tier: their rows stay in the "
+    "ledger and are no longer honoured, so the next time that folder needs an approval it is asked "
+    "for again. The gate reads an approval by folder hash and tier only, so an approval under "
+    "another name still counts for the same folder. lock revoke withdraws no approval: a revoked "
+    "hash, name, publisher or signer is denied before any approval is read."
+)
+REMOVE_WITHDRAWS: Final = (
+    "The remove row withdraws the approvals of the same name at the hash of the entry: "
+    "see the notes in lock --help."
 )
 KEPT_FOR_LATER: Final = (
     "The ruleset version and the report hash that an approval also stores are kept for a later "
@@ -276,7 +285,8 @@ WRITE_ORDER_ADD: Final = (
     "Write order. lock add and lock remove write the ledger rows and skills.lock under one lock, "
     "and the change is announced only after both succeeded. When skills.lock cannot be written "
     "after the ledger rows were, the rows stay, a fail row follows them and the command exits 2 "
-    "with lock_write_failed: an approval stands even then (a known limit)."
+    "with lock_write_failed: an approval that lock add wrote stands even then (a known limit), "
+    "and so does a withdrawal that lock remove wrote."
 )
 WRITE_ORDER_REVOKE: Final = (
     "lock revoke writes the revocation store first and the ledger row second; if the row fails "
@@ -316,7 +326,7 @@ SENTENCES: Final[tuple[tuple[str, str, str], ...]] = (
     ("S12G-2 other callers", "baseline", HOME_LIMIT),
     ("S12G-2 missing home", "lock", "a read of a home that does not exist yet"),
     ("S12G-10 earlier approval", "lock", EARLIER_APPROVAL),
-    ("S12G-10 earlier approval", "lock remove", "It does not cancel an approval given earlier"),
+    ("S12G-10 earlier approval", "lock remove", REMOVE_WITHDRAWS),
     ("S12G-10 kept for later", "lock", KEPT_FOR_LATER),
     ("write order add", "lock", WRITE_ORDER_ADD),
     ("write order revoke", "lock", WRITE_ORDER_REVOKE),

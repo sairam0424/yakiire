@@ -1322,6 +1322,166 @@ T29: Final = Tranche(
     tests=MappingProxyType({}),
 )
 
+# Tranche T30 (29 December 2026): follow-ups after the command switch: a removal withdraws the
+# approval, mcp register for Codex runs codex, and two comments. The owner's answer of 29
+# December 2026 (all four follow-ups). The base is main as merged with PR #70.
+T30: Final = Tranche(
+    name="T30",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/withdraw.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, a removal says that it "
+                "withdraws the approval"
+            ),
+            "src/yakiire/install/remove.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, a removal says that it "
+                "withdraws the approval"
+            ),
+            "src/yakiire/wiring/mcp.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, mcp register for Codex "
+                "runs codex mcp add"
+            ),
+            "src/yakiire/install/adapters/gemini.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, the docstring says how "
+                "the adapter is reached"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/sync/test_acceptance_sync_b.py": (
+                "OD25: owner-approved 29 December 2026, tranche T30, the docstring says the "
+                "acceptance part is deferred"
+            ),
+        }
+    ),
+)
+
+# Tranche T31 (30 December 2026): the files the follow-ups after the command switch still need:
+# the help and tests that say what a removal withdraws, the Codex registration test, and two
+# comments. The owner's answers of 30 December 2026. The base is main as merged with PR #71.
+T31: Final = Tranche(
+    name="T31",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/lock_help.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the help says that lock "
+                "remove withdraws the approval"
+            ),
+            "src/yakiire/supplychain/lock_write_cmd.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the docstring says that "
+                "lock remove withdraws the approval"
+            ),
+            "src/yakiire/install/adapters/cursor.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the docstring says how "
+                "the adapter is reached"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/supplychain/test_lock_cli_remove.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the removal test expects "
+                "that the approval is asked for again"
+            ),
+            "tests/supplychain/test_lock_cli_help.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the pinned help "
+                "sentences follow the new wording"
+            ),
+            "tests/supplychain/test_lock_render.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the pinned note follows "
+                "the new wording"
+            ),
+            "tests/supplychain/lock_help_golden.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the golden help text "
+                "follows the new wording"
+            ),
+            "tests/wiring/test_mcp.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, mcp register for Codex "
+                "runs codex mcp add with a moved CODEX_HOME"
+            ),
+            "tests/install/test_remove.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the docstrings say that "
+                "the gate reads removals"
+            ),
+        }
+    ),
+)
+
+# Tranche T32 (30 December 2026): three comments that say what a removal withdraws. The
+# owner's answer of 30 December 2026. The base is main as merged with PR #71.
+T32: Final = Tranche(
+    name="T32",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/lock_txn.py": (
+                "OD25: owner-approved 30 December 2026, tranche T32, the docstring says what "
+                "stands after a failed lock write"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_acceptance_flows_b.py": (
+                "OD25: owner-approved 30 December 2026, tranche T32, the docstring says that "
+                "the gate reads removals"
+            ),
+            "tests/install/support/flow_world.py": (
+                "OD25: owner-approved 30 December 2026, tranche T32, the docstring says that "
+                "the gate reads removals"
+            ),
+        }
+    ),
+)
+
+# Tranche T33 (30 December 2026): the background sync hands its child the group, persona and
+# agent folder names, so it reads the same layers and folders as a sync in the terminal. The
+# owner's answer of 30 December 2026. The base is main as merged with PR #71.
+T33: Final = Tranche(
+    name="T33",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/auto_sync.py": (
+                "OD25: owner-approved 30 December 2026, tranche T33, the background sync "
+                "child gets the group and persona names"
+            ),
+            "src/yakiire/install/sync/spawn.py": (
+                "OD25: owner-approved 30 December 2026, tranche T33, the background sync "
+                "child gets the group, persona and agent folder names"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/sync/test_spawn.py": (
+                "OD25: owner-approved 30 December 2026, tranche T33, the expected names "
+                "include the group, persona and agent folder names"
+            ),
+        }
+    ),
+)
+
+# Tranche T34 (30 December 2026): install writes lock.json, so the test that lists the files an
+# install leaves behind names one more. The owner's answer of 30 December 2026. The base is
+# main as merged with PR #71.
+T34: Final = Tranche(
+    name="T34",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/wiring/test_root_commands.py": (
+                "OD25: owner-approved 30 December 2026, tranche T34, the files an install "
+                "leaves behind include lock.json"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1352,6 +1512,11 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T27,
     T28,
     T29,
+    T30,
+    T31,
+    T32,
+    T33,
+    T34,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
