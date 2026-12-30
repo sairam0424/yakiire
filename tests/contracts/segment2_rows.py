@@ -1410,6 +1410,33 @@ T31: Final = Tranche(
     ),
 )
 
+# Tranche T32 (30 December 2026): three comments that say what a removal withdraws. The
+# owner's answer of 30 December 2026. The base is main as merged with PR #71.
+T32: Final = Tranche(
+    name="T32",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/lock_txn.py": (
+                "OD25: owner-approved 30 December 2026, tranche T32, the docstring says what "
+                "stands after a failed lock write"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_acceptance_flows_b.py": (
+                "OD25: owner-approved 30 December 2026, tranche T32, the docstring says that "
+                "the gate reads removals"
+            ),
+            "tests/install/support/flow_world.py": (
+                "OD25: owner-approved 30 December 2026, tranche T32, the docstring says that "
+                "the gate reads removals"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1442,6 +1469,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T29,
     T30,
     T31,
+    T32,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
