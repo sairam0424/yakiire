@@ -14,10 +14,10 @@ The legs reuse the builders of the feed tests (`sync_feed_kit`, `sync_gate_doubl
 copy of the feed logic and one statement of rows G5 and G6 in the tests of this lane. The legs
 a, b, c and g of the same row belong to the pure lane (`core.arms`) and are not repeated here.
 
-AT-S03-32 (the end to end sync with a real updater) is NOT in this module: a candidate update is
-refused by `gate_plan` with `plan_gate_mismatch` until the experiment-aware gate exists (CT-08,
-plan step 22), so the oracle `slugify` body `candidate` cannot hold in this wave and the part
-stays PENDING in `acceptance/sync.py`.
+AT-S03-32 (the end to end sync with a real updater) is NOT in this module: the gate scans the
+release tree of the catalog and wave 2 adds no gate step for a candidate tree, so `gate_plan`
+refuses a candidate update with `plan_gate_mismatch`. The owner deferred the part
+(`acceptance/deferred.py`), so it has no test and no PENDING row.
 
 Mutants this module is written against (each turns a named test red): the control check is
 ignored; the hash check is ignored; the unknown-skill check is dropped; the raw declared tier is

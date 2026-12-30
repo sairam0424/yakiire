@@ -145,6 +145,7 @@ class GeminiAdapter(SkillsDirAdapter):
 
 
 def gemini_factory(deps: AdapterDeps) -> AgentAdapter:
-    """The factory for `registered(table, "gemini", gemini_factory)`; the shipped table is
-    unchanged until a later wave wires it."""
+    """A factory for `registered(table, "gemini", gemini_factory)`. The package does not call it:
+    `ADAPTER_FACTORIES` builds a plain `SkillsDirAdapter` for gemini, and `wiring.sync.adapters_of`
+    registers a factory of its own, which builds a `GeminiAdapter` with `gemini_home`."""
     return GeminiAdapter(deps.runner, applier=deps.applier)
