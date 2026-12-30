@@ -1358,6 +1358,58 @@ T30: Final = Tranche(
     ),
 )
 
+# Tranche T31 (30 December 2026): the files the follow-ups after the command switch still need:
+# the help and tests that say what a removal withdraws, the Codex registration test, and two
+# comments. The owner's answers of 30 December 2026. The base is main as merged with PR #71.
+T31: Final = Tranche(
+    name="T31",
+    base="30589acbac58486573306832387e30cca4fd99f5",
+    src=MappingProxyType(
+        {
+            "src/yakiire/supplychain/lock_help.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the help says that lock "
+                "remove withdraws the approval"
+            ),
+            "src/yakiire/supplychain/lock_write_cmd.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the docstring says that "
+                "lock remove withdraws the approval"
+            ),
+            "src/yakiire/install/adapters/cursor.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the docstring says how "
+                "the adapter is reached"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/supplychain/test_lock_cli_remove.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the removal test expects "
+                "that the approval is asked for again"
+            ),
+            "tests/supplychain/test_lock_cli_help.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the pinned help "
+                "sentences follow the new wording"
+            ),
+            "tests/supplychain/test_lock_render.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the pinned note follows "
+                "the new wording"
+            ),
+            "tests/supplychain/lock_help_golden.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the golden help text "
+                "follows the new wording"
+            ),
+            "tests/wiring/test_mcp.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, mcp register for Codex "
+                "runs codex mcp add with a moved CODEX_HOME"
+            ),
+            "tests/install/test_remove.py": (
+                "OD25: owner-approved 30 December 2026, tranche T31, the docstrings say that "
+                "the gate reads removals"
+            ),
+        }
+    ),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1389,6 +1441,7 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T28,
     T29,
     T30,
+    T31,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))
