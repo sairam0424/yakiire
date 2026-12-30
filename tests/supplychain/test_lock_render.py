@@ -434,7 +434,14 @@ def test_the_other_shared_paragraphs_say_what_they_are_pinned_to_say() -> None:
     assert "unsafe_home" in lock_help.HOME_NOTE and "known limit" in lock_help.HOME_NOTE
     for caller in ("scan --record", "installer", "doctor"):
         assert caller in lock_help.HOME_NOTE
-    assert "do not cancel an approval given earlier" in lock_help.REVOKE_REMOVE_NOTE
+    for text in (
+        "withdraw the approvals of the same kind and name at the same folder hash",
+        "removing an installed item",
+        "an approval under another name still counts",
+        "lock revoke withdraws no approval",
+    ):
+        assert text in lock_help.REVOKE_REMOVE_NOTE
+    assert "so does a withdrawal that lock remove wrote" in lock_help.WRITE_ORDER_NOTE
     for text in ("0644", "0664", "0666", "022", "002", "000", "lock_write_failed", "umask"):
         assert text in lock_help.WRITE_ORDER_NOTE
     assert "0600" in lock_help.WRITE_ORDER_NOTE and "0700" in lock_help.WRITE_ORDER_NOTE

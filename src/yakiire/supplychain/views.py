@@ -115,10 +115,11 @@ class ApprovalSource(Protocol):
     """What the gate may ask of the ledger (S12 5.8)."""
 
     def approvals_for(self, folder_hash: str, tier_class: str) -> tuple[LedgerEventView, ...]:
-        """The `approve` events for exactly this tree hash and exactly this tier, oldest first.
+        """The `approve` events for exactly this tree hash and exactly this tier that no later
+        `remove` withdrew, oldest first.
 
-        An event is returned only if the chain verifies up to and including it (S12G-4): when it
-        does not, this raises `LedgerTampered`, and a gate treats that as a denial, never as "no
-        approval needed".
+        An event is returned only if the chain verifies up to and including it, and up to every
+        removal of the hash (S12G-4): when it does not, this raises `LedgerTampered`, and a gate
+        treats that as a denial, never as "no approval needed".
         """
         ...

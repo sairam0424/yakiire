@@ -10,8 +10,9 @@ frozen byte for byte, so a word changed here is a decision, not an accident.
 
 The shared paragraphs state the limits plainly: the terminal rule prevents accidents and is not a
 defense against a program that drives a pseudo-terminal (S12G-1); the new commands refuse an unsafe
-home and the other callers of the home are a known limit (S12G-2); an approval is not cancelled by
-a later remove or revoke and the gate reads it by hash and tier only (S12G-10).
+home and the other callers of the home are a known limit (S12G-2); a later remove withdraws the
+approvals of the same kind and name at the same hash, a revoke withdraws none, and the gate reads
+an approval by hash and tier only (S12G-10).
 """
 
 from typing import Final
@@ -63,19 +64,22 @@ HOME_NOTE: Final = (
 )
 
 REVOKE_REMOVE_NOTE: Final = (
-    "lock remove and lock revoke do not cancel an approval given earlier: its row stays in the "
-    "ledger, and the gate reads an approval by folder hash and tier only. After a remove, the "
-    "same folder at the same tier is allowed again by that row when it needs an approval; a "
-    "revoked hash, name, publisher or signer is denied before any approval is read. The ruleset "
-    "version and the report hash that an approval also stores are kept for a later gate and are "
-    "not read today (a known limit)."
+    "lock remove, and removing an installed item, withdraw the approvals of the same kind and "
+    "name at the same folder hash, from any origin and at any tier: their rows stay in the ledger "
+    "and are no longer honoured, so the next time that folder needs an approval it is asked for "
+    "again. The gate reads an approval by folder hash and tier only, so an approval under another "
+    "name still counts for the same folder. lock revoke withdraws no approval: a revoked hash, "
+    "name, publisher or signer is denied before any approval is read. The ruleset version and the "
+    "report hash that an approval also stores are kept for a later gate and are not read today (a "
+    "known limit)."
 )
 
 WRITE_ORDER_NOTE: Final = (
     "Write order. lock add and lock remove write the ledger rows and skills.lock under one lock, "
     "and the change is announced only after both succeeded. When skills.lock cannot be written "
     "after the ledger rows were, the rows stay, a fail row follows them and the command exits 2 "
-    "with lock_write_failed: an approval stands even then (a known limit). lock approve writes "
+    "with lock_write_failed: an approval that lock add wrote stands even then (a known limit), "
+    "and so does a withdrawal that lock remove wrote. lock approve writes "
     "one ledger row and no lock bytes. lock revoke writes the revocation store first and the "
     "ledger row second; if the row fails the revocation stays. scan baseline add writes the "
     "baseline file first and its ledger event second; a file without a verified event approves "
@@ -201,8 +205,9 @@ APPROVE_HELP: Final = (
 REMOVE_SUMMARY: Final = "Remove one entry from skills.lock."
 REMOVE_HELP: Final = (
     "Remove the entry KEY from skills.lock and write a remove row to the ledger, under one lock. "
-    "It needs no terminal, because it only tightens. It does not cancel an approval given earlier: "
-    "see the notes in lock --help. Exit status: 0 removed; 2 for a bad option, an unknown key, an "
+    "It needs no terminal, because it only tightens. The remove row withdraws the approvals of the "
+    "same kind and name at the hash of the entry: see the notes in lock --help. Exit status: 0 "
+    "removed; 2 for a bad option, an unknown key, an "
     "unsafe home, or a lock or ledger that cannot be written."
 )
 

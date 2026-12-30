@@ -25,9 +25,11 @@ REMOVE needs no terminal, because it tightens. It checks the entry exists, then
 `lock_txn.commit_change` removes it from the lock and appends the `remove` row under the one flock,
 and publishes `security.lock.changed` (action `remove`) once both succeeded.
 
-KNOWN LIMIT (S12G-10), documented and not fixed: `remove` and `revoke` do not cancel an `approve`
-row written earlier. The gate (`gate.py`, an existing file with no owner row) reads an approval by
-folder hash and tier only, so the same folder at the same tier is allowed again after a remove.
+WITHDRAWAL (D-7a). The `remove` row withdraws the approvals of the same kind and name at the hash
+of the entry, whatever their origin or tier (`Ledger.approvals_for`), so the same folder is asked
+for again when it needs an approval. The gate reads an approval by folder hash and tier only, so
+one under another name for the same folder still counts (S12G-10). `lock revoke` writes no
+`remove` row: a revoked value is denied before any approval is read.
 
 Neither command reads a configuration file or any setting (R-INERT, contract section 11): nothing a
 project writes can turn the approval off. Standard library, `lock_errors`, `lock_read` and `render`
