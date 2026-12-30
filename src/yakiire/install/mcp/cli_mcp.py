@@ -7,8 +7,9 @@ module only when the group is built. This is the one file of the lane that may i
 
 Everything the commands read from the process arrives through `McpCliDeps`: the settings, the
 environment mapping, the roots, the command runner, the client factory, the audit events and the
-function that drives a coroutine. `default_deps()` is inert in wave 2: it holds no ambient state
-(its settings are the empty `McpConfig`, its environment is an empty mapping and never the
+function that drives a coroutine. `command_env`, when given, is the environment of the Codex command
+of `register` (see `install.mcp.register`). `default_deps()` is inert in wave 2: it holds no ambient
+state (its settings are the empty `McpConfig`, its environment is an empty mapping and never the
 process one, its factory refuses with `E_GATEWAY_UNSUPPORTED`), and the roots and the runner are
 lazy callables that nothing calls before the settings, URL and token checks have passed, with one
 exception: an absolute token file needs `roots()` first, for the yakiire home.
@@ -98,6 +99,7 @@ class McpCliDeps:
     factory: GatewayClientFactory
     events: Callable[[], CallEvents | None]
     run: Callable[[Coroutine[Any, Any, Any]], Any] = asyncio.run
+    command_env: Callable[[], Mapping[str, str]] | None = None
 
 
 def _inert_settings() -> McpSettings:
@@ -329,7 +331,13 @@ def _run_register(deps: McpCliDeps, agent_value: str, scope_value: str, dry_run:
     server = server_record(_company_settings(deps))
     roots = deps.roots()
     outcome = register_agent(
-        agent, deps.runner(), server, _scope_ref(roots, scope), roots, dry_run=dry_run
+        agent,
+        deps.runner(),
+        server,
+        _scope_ref(roots, scope),
+        roots,
+        dry_run=dry_run,
+        command_env=None if deps.command_env is None else deps.command_env(),
     )
     if outcome.action == "refused":
         typer.echo(outcome.snippet)
