@@ -131,6 +131,8 @@ def _executable_candidate(name: str, env: Mapping[str, str]) -> Path | None:
 
 
 def cursor_factory(deps: AdapterDeps) -> AgentAdapter:
-    """The factory for `registered(table, "cursor", cursor_factory)`; the shipped table is
-    unchanged until a later wave wires it."""
+    """The factory for `registered(table, "cursor", cursor_factory)`. The shipped table builds a
+    plain `SkillsDirAdapter` for Cursor, and the commands do not call this function:
+    `yakiire.wiring.sync.adapters_of` registers a factory of its own that builds this class, and
+    `yakiire.install.mcp.register` builds it directly."""
     return CursorAdapter(deps.runner, applier=deps.applier)

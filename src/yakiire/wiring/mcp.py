@@ -10,6 +10,10 @@ command asks for it.
   the reading and no other name.
 - The roots are those of a command without `--home` and `--cwd`, looked up once.
 - The command runner is `context.runner_for` over those roots, with its fixed command shapes.
+- The environment of the Codex command of `register` is `context.child_environ` over those
+  roots, the one the runner starts its programs with: the picked names, then `HOME` and the
+  folder variables, and no gateway variable. `register` adds `CODEX_HOME` for the folder it
+  read.
 
 The client factory, the audit events and the function that drives a coroutine stay those of
 `default_deps`.
@@ -45,6 +49,7 @@ class McpMembers(TypedDict):
     env: Callable[[], Mapping[str, str]]
     roots: Callable[[], Roots]
     runner: Callable[[], CommandRunner]
+    command_env: Callable[[], Mapping[str, str]]
 
 
 def _settings(ambient: Ambient, roots: Callable[[], Roots]) -> McpSettings:
@@ -62,6 +67,10 @@ def _runner(ambient: Ambient, roots: Callable[[], Roots]) -> CommandRunner:
     return runner_for(ambient, roots())
 
 
+def _command_env(ambient: Ambient, roots: Callable[[], Roots]) -> Mapping[str, str]:
+    return child_environ(ambient, roots())
+
+
 def mcp_members(ambient: Ambient) -> McpMembers:
     """The members for the process `ambient` was read from."""
     roots = cache(partial(roots_for, ambient, None, None))
@@ -70,4 +79,5 @@ def mcp_members(ambient: Ambient) -> McpMembers:
         env=partial(_gateway_variables, ambient),
         roots=roots,
         runner=partial(_runner, ambient, roots),
+        command_env=partial(_command_env, ambient, roots),
     )
