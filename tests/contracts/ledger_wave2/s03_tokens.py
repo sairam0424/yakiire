@@ -23,7 +23,9 @@ _READERS: Final = (
     "config path",
     "persona list",
 )
-_CODEX_PRINTED: Final = "the command of Codex that mcp register --dry-run prints"
+_CODEX_COMMAND: Final = "the command of Codex that mcp register starts, or prints with --dry-run"
+# the entry name, the variable and the folder that decide whether that command starts
+_CODEX_NAMES: Final = ("yakiire", "CODEX_HOME", ".codex")
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
@@ -66,7 +68,8 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("mcp", "list", "search"),
             code("local.yaml", "config.yaml", ".cursor/mcp.json"),
             opt("mcp register", "--dry-run"),
-            external(_CODEX_PRINTED, "codex mcp add"),
+            external(_CODEX_COMMAND, "codex mcp add"),
+            code(*_CODEX_NAMES),
         ),
     ),
 )
@@ -82,7 +85,8 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             opt("install", "--no-scan", "--yes"),
             code("local.yaml", "user.yaml", "config.yaml", ".cursor/mcp.json", "claude plugin"),
             opt("mcp register", "--dry-run"),
-            external(_CODEX_PRINTED, "codex mcp add"),
+            external(_CODEX_COMMAND, "codex mcp add"),
+            code(*_CODEX_NAMES),
         ),
     ),
 )
@@ -95,6 +99,16 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "install", "agent run", "agent detect", *_READERS, "mcp call"),
             cmd("mcp", "list", "search"),
             code("local.yaml", "claude plugin"),
+        ),
+    ),
+    Entry(
+        "- `yakiire mcp register --ag",
+        (
+            cmd("", "yakiire mcp register --agent codex", args=("codex",)),
+            external(_CODEX_COMMAND, "codex mcp add"),
+            code(*_CODEX_NAMES),
+            opt("mcp register", "--dry-run"),
+            val("mcp register", "--scope project", allowed=("user", "project")),
         ),
     ),
     Entry(

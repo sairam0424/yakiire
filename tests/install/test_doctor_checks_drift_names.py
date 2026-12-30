@@ -2,7 +2,7 @@
 
 A doctor report gets pasted into issues and chats, so the line for such a problem says which
 install it is, not where on this computer it lives. The names come from a state file, so they are
-redacted and escaped like any other stored text.
+redacted and escaped before they are shown.
 """
 
 import os

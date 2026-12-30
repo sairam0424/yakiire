@@ -130,6 +130,10 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "install", "agent run", "agent detect", "plugin", "skill"),
             code("local.yaml", "sync.auto_update", "codex", "opencode", "gemini"),
             code("cursor-agent", "agent"),
+            cmd("", "mcp register --agent codex", args=("codex",)),
+            external("the command of Codex that mcp register starts", "codex mcp add"),
+            code(".codex", "yakiire"),
+            opt("mcp register", "--dry-run"),
         ),
     ),
     Entry(

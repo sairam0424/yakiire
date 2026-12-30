@@ -50,6 +50,8 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "plugin add", "plugin remove", "skill add", "skill remove"),
             cmd("", "persona set", "persona unset"),
             cmd("", "mcp register", "mcp register --agent cursor", args=("cursor",)),
+            cmd("", "mcp register --agent codex", args=("codex",)),
+            external("the command of Codex that mcp register starts", "codex mcp add"),
             code("local.yaml", "sync.auto_update"),
         ),
     ),
