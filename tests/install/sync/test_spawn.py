@@ -45,7 +45,17 @@ PICKED: Final = {
     "HOME": "/tmp/h",
     "LANG": "C",
     "LC_ALL": "C",
+    "LC_CTYPE": "C",
+    "TERM": "dumb",
+    "TMPDIR": "/tmp/t",
     "YAKIIRE_HOME": "/tmp/y",
+    "YAKIIRE_GROUP": "platform",
+    "YAKIIRE_PERSONAS": "data-scientist",
+    "CLAUDE_CONFIG_DIR": "/tmp/claude",
+    "CODEX_HOME": "/tmp/codex",
+    "GEMINI_CLI_HOME": "/tmp/gemini",
+    "CURSOR_CONFIG_DIR": "/tmp/cursor",
+    "XDG_CONFIG_HOME": "/tmp/xdg",
 }
 LEAKY: Final = {
     "GIT_DIR": "/g",
