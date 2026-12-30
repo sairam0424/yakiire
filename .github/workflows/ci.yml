@@ -92,7 +92,7 @@ jobs:
   timing:
     name: timing tests (reported, not gating)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,8 +101,21 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Install the locked environment
         run: uv sync --locked --python 3.13
+      # The three files left out here run a garbage collection before each timing. Its cost grows
+      # with what the process already holds, so they run in a process of their own, below.
       - name: Slow tests
-        run: uv run --python 3.13 pytest -m slow -s -rs
+        run: >-
+          uv run --python 3.13 pytest -m slow -s -rs
+          --ignore=tests/contracts/test_ratio_slow.py
+          --ignore=tests/security/test_cost.py
+          --ignore=tests/security/test_hook_commands_cost.py
+      - name: Slow speed tests
+        if: success() || failure()
+        run: >-
+          uv run --python 3.13 pytest -m slow -s -rs
+          tests/contracts/test_ratio_slow.py
+          tests/security/test_cost.py
+          tests/security/test_hook_commands_cost.py
 
   windows:
     # The README says Windows has not been tried. This job runs the same non-slow tests there so
