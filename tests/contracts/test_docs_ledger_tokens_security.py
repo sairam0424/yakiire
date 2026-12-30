@@ -132,8 +132,9 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             code("cursor-agent", "agent"),
             cmd("", "mcp register --agent codex", args=("codex",)),
             external("the command of Codex that mcp register starts", "codex mcp add"),
-            code(".codex", "yakiire"),
+            code("yakiire"),
             opt("mcp register", "--dry-run"),
+            val("mcp register", "--scope project", allowed=("user", "project")),
         ),
     ),
     Entry(

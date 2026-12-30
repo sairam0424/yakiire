@@ -24,8 +24,8 @@ _READERS: Final = (
     "persona list",
 )
 _CODEX_COMMAND: Final = "the command of Codex that mcp register starts, or prints with --dry-run"
-# the entry name, the variable and the folder that decide whether that command starts
-_CODEX_NAMES: Final = ("yakiire", "CODEX_HOME", ".codex")
+# the entry name that decides whether that command starts
+_CODEX_NAMES: Final = ("yakiire",)
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
