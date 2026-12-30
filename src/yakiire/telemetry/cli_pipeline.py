@@ -1,17 +1,17 @@
-"""The telemetry pipeline commands as one UNREGISTERED Typer app (S05 M3, plan steps 11-12).
+"""The telemetry pipeline commands (S05 M3, plan steps 11-12).
 
-`pipeline_app` is not registered in the root CLI and nothing imports this module except tests and
-the later docs-queue wave that registers it (`register_pipeline_commands`, which refuses to
-replace a command that already exists). `import yakiire.cli` and `import yakiire.telemetry.hook`
-never load it.
+`yakiire.cli` adds these commands to its `telemetry` group with `register_pipeline_commands`, which
+refuses to replace a command that already exists. `pipeline_app` is the same set as an app of its
+own, which the root CLI does not mount. `import yakiire.cli` and `import yakiire.telemetry.hook`
+do not load this module.
 
 This part holds the plumbing every command shares, `ingest` (a replay of one OTLP/JSON file, or
 a drain of the hook spool), `rollup` (rebuild the invocations and the stored measures), `prune`
 (delete database rows past retention; the spool day files are never deleted, OD-W2-26 option A)
 `measures` and `leaders` (reads of the stored data), `doctor` (health checks, `dash.doctor`) and
 the two commands that ship before the network gate (S05-15): `otel-env` and `token create`.
-The command table is frozen by the M3 contract; the commands of later units are bound in
-`_register` only.
+The command table is frozen by the M3 contract; `_register` binds these commands, and
+`cli_serve.register_serve_command` adds `serve`.
 
 Exit codes (R10): 0 ok; 1 runtime failure (an operating system error as `cannot <action>:
 <reason> (<file>)`, a busy database, an undecodable file); 2 usage or environment refusal (Typer

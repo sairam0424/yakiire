@@ -1,7 +1,7 @@
 """`scan baseline add`: turn a scan report into a baseline file and approve it (wave 2, S12-C, U10).
 
-DECLARED AND NOT REGISTERED: `build_baseline_app` makes the Typer app with one command, `add`;
-mounting it as `scan baseline` is a later step of the plan. `typer` is imported inside the factory
+`build_baseline_app` makes the Typer app with one command, `add`; `yakiire.cli` mounts it as
+`scan baseline` and builds it only when the group is needed. `typer` is imported inside the factory
 only, and so is every engine module (contract section 10), so importing this module loads neither
 `typer`, `sqlite3` nor `ruamel`.
 
