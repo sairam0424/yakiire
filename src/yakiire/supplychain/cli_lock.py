@@ -1,7 +1,7 @@
 """The `lock` command group of yakiire: `build_lock_app` makes the Typer app (wave 2, S12-C).
 
-DECLARED AND NOT REGISTERED: the root CLI does not import this module, and registration is a later
-step of the plan. `typer` is imported inside the factories only, so importing this module loads
+`yakiire.cli` mounts the group as `lock` and imports this module when a `lock` command is run.
+`typer` is imported inside the factories only, so importing this module loads
 neither `typer`, `sqlite3` nor `ruamel` (contract section 10).
 
 Each command is a thin wrapper: it builds the dependencies when the command RUNS (so the

@@ -1,4 +1,4 @@
-"""The six installer apps behind one assembler: built on demand and registered nowhere (W9 step 17).
+"""The six installer apps behind one assembler, built on demand (W9 step 17).
 
 `build_install_apps(deps)` returns the install app (ONE command, `yakiire install [REF...]`, with
 no command word) and the plugin, skill, agent, config and persona apps. Each `cli_*` module is
@@ -6,9 +6,8 @@ imported inside the function, so importing this module loads typer and nothing e
 install engine (apply, gate, adapters, store, layers and the rest) loads only when a command runs
 and asks its injected dependencies for it.
 
-Nothing here registers an app. `src/yakiire/cli.py` is not edited and no hook mounts these apps in
-the root command; a later wave mounts `install_command` of `cli_install` with
-`app.command("install")` and the five groups with `add_typer`, built from real dependencies.
+This module registers no app. The root command (`yakiire.cli`) mounts what it returns, built over
+`yakiire.wiring.apps.wired_apps`.
 `deps` None means the inert `default_deps()`: every command refuses with "not wired in this build",
 the background sync does nothing and the exec function refuses.
 """

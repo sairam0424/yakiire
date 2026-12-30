@@ -457,6 +457,8 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         "The settings file is `config",
         (
             code("config.yaml"),
+            opt("scan skill", "--skillspector"),
+            opt("scan plugin", "--skillspector"),
             path(".yakiire"),
             external(YAML_WORDS, "true", "false", "True", "TRUE", "False", "FALSE"),
             external(YAML_WORDS, "yes", "on", '"false"'),
@@ -468,7 +470,7 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
         ),
     ),
     Entry(
-        "- **Not built yet:** an inst",
+        "- **Not built yet:** a comma",
         (
             opt("scan skill", "--home", "--json", "--skillspector"),
             opt("scan plugin", "--home", "--json", "--skillspector"),

@@ -6,8 +6,8 @@ string in a test, loads nothing else. The apps (`install`, `plugin`, `skill`, `a
 
 Wording rules (S12G-1): a terminal prompt or an approval is never called a safety limit of the
 tool; the text says what the option does and what it does not do. No string holds square brackets
-(Rich would read them as markup). `--yes` answers an ordinary question only; `--no-scan` asks for
-one extra override approval and the security gate still runs.
+(Rich would read them as markup). `--yes` answers an ordinary question only; the security gate
+still runs with `--no-scan` and refuses an item that was not scanned.
 """
 
 from collections.abc import Mapping
@@ -20,9 +20,7 @@ INSTALL_HELP: Final = (
 )
 PLUGIN_HELP: Final = "Add, remove, list and inspect plugins."
 SKILL_HELP: Final = "Add, remove, list and inspect skills."
-AGENT_HELP: Final = (
-    "List the known agents, detect the installed ones, or bring one up to date and run it."
-)
+AGENT_HELP: Final = "List the known agents, detect the installed ones, or bring one up to date."
 CONFIG_HELP: Final = "Show, check and locate the effective configuration."
 PERSONA_HELP: Final = "List, show, set and unset the persona."
 
@@ -54,8 +52,7 @@ COMMAND_HELP: Final[Mapping[str, str]] = MappingProxyType(
         "agent list": "List the agents this tool knows.",
         "agent detect": "Detect which agents are installed here and where each one is.",
         "agent run": (
-            "Bring one agent in line with the configuration, then start it. "
-            "Arguments after -- go to the agent."
+            "Bring one agent in line with the configuration. This version starts no agent."
         ),
         "config show": "Show the effective configuration.",
         "config validate": "Check the configuration layers and report every problem.",
@@ -74,13 +71,10 @@ OPTION_HELP: Final[Mapping[str, str]] = MappingProxyType(
         "--json": "Print machine-readable JSON.",
         "--format": "Output format: text or json.",
         "-q": "Print only the result and errors.",
-        "--yes": (
-            "Answer yes to an ordinary question. "
-            "It never gives the extra override approval that --no-scan asks for."
-        ),
+        "--yes": ("Answer yes to an ordinary question. With --no-scan the item is still refused."),
         "--no-scan": (
-            "Ask to install without the security scan. This asks for an extra override approval "
-            "from a prompt, and the security gate still runs."
+            "Ask to install without the security scan. The security gate still runs "
+            "and refuses an item that was not scanned."
         ),
         "--agent": "Target this agent; repeat for more than one.",
         "--scope": "Where to install: user or project.",

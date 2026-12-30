@@ -1,9 +1,9 @@
 """The agent app: `list`, `detect` and `run AGENT` (W9-U6).
 
-NOT REGISTERED: `src/yakiire/cli.py` is not edited. `build_agent_app(deps)` returns a Typer app of
-three commands over the injected dependencies (`deps` None is the inert `default_deps()`, so every
-command ends in the refusal "not wired in this build" until a later wave writes the composition
-root). Every command takes its own `--home`, `--cwd`, `--json` or `--format` and `-q`, and every
+`build_agent_app(deps)` returns a Typer app of three commands over the injected dependencies. The
+root command passes those of `yakiire.wiring.apps`; `deps` None is the inert `default_deps()`,
+so every command ends in the refusal "not wired in this build".
+Every command takes its own `--home`, `--cwd`, `--json` or `--format` and `-q`, and every
 one resolves its roots through `deps.roots_for`, so a bad `--home` or `--cwd` is refused the same
 way everywhere.
 
@@ -671,7 +671,7 @@ def _start(
 
 
 def run_agent(deps: InstallCliDeps, flags: RunFlags) -> None:
-    """Bring one agent in line with the configuration, then start it (see the module)."""
+    """Bring one agent in line with the configuration; this version starts no agent."""
     as_json = _is_json(flags.fmt, flags.as_json)
     agent = parse_agent(flags.agent)
     _refuse_option_pairs(flags, agent)

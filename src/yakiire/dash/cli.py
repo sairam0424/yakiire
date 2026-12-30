@@ -1,9 +1,9 @@
 """`yakiire dash build --out DIR`: the one command of the dashboard group (S05 M3, unit U7).
 
-The Typer app is NOT registered in the root CLI: registration is a later docs-queue wave, and
-`yakiire.cli` never imports this module. The command reads the stored measures through a
+The `dash` group of the root command is built by `yakiire.telemetry.cli_dash_serve`, which takes
+`build` from here and adds `serve`. The command reads the stored measures through a
 read-only connection and writes a static site into `--out`; it opens no browser, no socket and
-starts no process. `serve` does not exist (held by owner decision OD-W2-4).
+starts no process.
 
 Exit codes (R10): 0 built; 2 for a usage error, a missing database and every refusal of the
 writer (a foreign folder, a link, a file, a missing parent); 1 for an operating system error

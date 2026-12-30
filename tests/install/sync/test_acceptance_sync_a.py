@@ -336,6 +336,7 @@ class RecordingSpawner:
 def test_at_s03_18_background_prints_the_pid_at_once_without_building_the_engine(
     world: TempWorld,
 ) -> None:
+    world.yakiire_home.chmod(0o700)
     spawner = RecordingSpawner()
     app = build_sync_app(never_built, spawner, env={"PATH": SYSTEM_PATH})
     began = time.monotonic()
@@ -351,6 +352,7 @@ def test_at_s03_18_background_prints_the_pid_at_once_without_building_the_engine
 def test_at_s03_18_a_real_background_child_returns_in_under_a_second_and_leaks_nothing(
     world: TempWorld, leak_sweep: Sweep
 ) -> None:
+    world.yakiire_home.chmod(0o700)
     env = {
         "PATH": SYSTEM_PATH,
         "HOME": str(world.home),

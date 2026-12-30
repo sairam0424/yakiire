@@ -1,7 +1,7 @@
 """S12G-1: no help or message text calls a terminal or approval prompt a safety limit.
 
-`--yes` answers an ordinary question only; `--no-scan` asks for one extra override approval and
-the security gate still runs. Mutation check: putting the word of the rule into the `--no-scan`
+`--yes` answers an ordinary question only; with `--no-scan` the security gate still runs and
+refuses the item. Mutation check: putting the word of the rule into the `--no-scan`
 help turns the first and the wording tests red.
 """
 
@@ -102,10 +102,11 @@ def test_no_help_text_can_be_read_as_a_home_path_or_rich_markup() -> None:
         assert "[" not in text and "]" not in text, key
 
 
-def test_no_scan_asks_for_an_extra_approval_and_the_gate_still_runs() -> None:
+def test_no_scan_says_the_item_is_refused_and_the_gate_still_runs() -> None:
     text = cli_help.OPTION_HELP["--no-scan"]
 
-    assert "extra override approval" in text
+    assert "refuses an item that was not scanned" in text
+    assert "override approval" not in text
     assert "security gate still runs" in text
     assert "skip" not in text.lower()
 
@@ -114,8 +115,8 @@ def test_yes_answers_an_ordinary_question_only() -> None:
     text = cli_help.OPTION_HELP["--yes"]
 
     assert "ordinary question" in text
-    assert "--no-scan" in text
-    assert "override" in text
+    assert "With --no-scan the item is still refused" in text
+    assert "override approval" not in text
 
 
 def test_the_ephemeral_help_promises_only_what_no_exec_gives() -> None:

@@ -9,9 +9,9 @@ test hands in doubles and nothing real starts.
 `default_deps()` is INERT, like `mcp.cli_mcp.default_deps`: the environment is an empty mapping
 and never the process one, every builder (`roots_for`, `config_for`, `engine_for`, `runner_for`)
 raises the typed refusal "not wired in this build", `spawn` does nothing and `exec_fn` refuses, so
-a forgotten injection can neither start a process nor replace the test run. No W9 wave builds the
-ambient dependencies (real roots, detection, database, scan gate, adapters, recorder, state
-files): the commands run with injected dependencies only, until a later wave writes that root.
+a forgotten injection can neither start a process nor replace the test run. This module builds
+none of the ambient dependencies (real roots, detection, database, scan gate, adapters, recorder,
+state files): `yakiire.wiring` does, and the root command hands them to the apps.
 
 ONE HOME FOR THE GATE ANSWERS. `engine_for(roots, choice)` returns the `InstallDeps` built FROM
 the choice (the gate with `no_scan`, `asker` and `override` of the `GateChoice`); every later step
@@ -123,8 +123,8 @@ class InstallCliDeps:
 
     `marketplace_dir_for` is the one cheap lookup of the marketplace copy (`<mk>`, where the persona
     files live): it reads no layer and loads no configuration, so `persona set` and `persona unset`
-    still work while another layer is broken. PROPOSAL: the later wave that builds the real
-    dependencies fills it; the default answers None (the shipped personas only).
+    still work while another layer is broken. `yakiire.wiring` fills it; the default answers None
+    (the shipped personas only).
     """
 
     environ: Callable[[], Mapping[str, str]]

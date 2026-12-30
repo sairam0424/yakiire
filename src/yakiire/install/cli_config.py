@@ -1,9 +1,9 @@
 """The config app: `show`, `validate` and `path` (W9-U8).
 
-NOT REGISTERED: `src/yakiire/cli.py` is not edited. `build_config_app(deps)` returns a Typer app of
-three commands over the injected dependencies (`deps` None is the inert `default_deps()`, so every
-command ends in the refusal "not wired in this build" until a later wave writes the composition
-root). Every command takes its own `--home`, `--cwd`, `--json` or `--format` and `-q`.
+`build_config_app(deps)` returns a Typer app of three commands over the injected dependencies. The
+root command passes those of `yakiire.wiring.apps`; `deps` None is the inert `default_deps()`,
+so every command ends in the refusal "not wired in this build".
+Every command takes its own `--home`, `--cwd`, `--json` or `--format` and `-q`.
 
 All three commands only read. They write nothing, spawn no sync (the app is not one of the three
 commands that may), open no database and load no catalog (`ConfigBundle.catalog_for` is never

@@ -1147,6 +1147,181 @@ T24: Final = Tranche(
 )
 
 
+# Tranche T25 (29 December 2026): the last wiring step switches the installer, sync and MCP
+# commands on. The owner's answers of 29 December 2026 ("Yes, merge when green", "Fix the
+# help text", docstrings "Yes", "Write nothing"). The base is main as merged with PR #70.
+T25: Final = Tranche(
+    name="T25",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/cli_help.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the --no-scan and --yes "
+                "help say what the gate does"
+            ),
+            "src/yakiire/install/cli.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_agent.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_config.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_items.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_persona.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_deps.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says the "
+                "commands are connected"
+            ),
+            "src/yakiire/install/cli_doctor.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the docstring says why "
+                "the install hints are left out"
+            ),
+            "src/yakiire/wiring/engine.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, a command that only "
+                "reads creates no state database"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/test_cli_registration_install.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the installer commands "
+                "give their wired answers, each pinned exactly"
+            ),
+            "tests/contracts/ledger_wave2/s03_tokens.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the ledger rows follow "
+                "the sentences about the installer commands"
+            ),
+            "tests/test_root_aliases.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the pinned root help "
+                "sentence follows the commands that exist"
+            ),
+            "tests/install/test_cli_help_frozen.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the pinned --no-scan and "
+                "--yes help follow the corrected text"
+            ),
+            "tests/install/cli_help_golden.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the golden help follows "
+                "the corrected --no-scan and --yes text"
+            ),
+            "tests/install/test_cli_help_wording.py": (
+                "OD25: owner-approved 29 December 2026, tranche T25, the wording check asks "
+                "that --no-scan says the item is refused"
+            ),
+        }
+    ),
+)
+
+# Tranche T26 (29 December 2026): install and sync refuse an unsafe state folder, and a program
+# named agent is run only when it is cursor-agent. The owner's answers of 29 December 2026
+# ("Yes, before switch-on", to both). The base is main as merged with PR #70.
+T26: Final = Tranche(
+    name="T26",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/wiring/sync.py": (
+                "OD25: owner-approved 29 December 2026, tranche T26, sync refuses a state "
+                "folder that is not safe before it reads or changes it"
+            ),
+            "src/yakiire/install/detect.py": (
+                "OD25: owner-approved 29 December 2026, tranche T26, a program named agent is "
+                "run only when it is cursor-agent"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
+# Tranche T27 (29 December 2026): the acceptance parts the owner deferred. The owner's answers of
+# 29 December 2026 ("Defer four, build 32", then "Defer 32 too"). The base is main as merged
+# with PR #70.
+T27: Final = Tranche(
+    name="T27",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType({}),
+    tests=MappingProxyType(
+        {
+            "tests/install/acceptance/deferred.py": (
+                "OD25: owner-approved 29 December 2026, tranche T27, records the "
+                "acceptance parts the owner deferred"
+            ),
+        }
+    ),
+)
+
+# Tranche T28 (29 December 2026): a background sync refuses an unsafe state folder, and two
+# detection tests set up agent as a link to cursor-agent. The owner's answers of 29 December
+# 2026 ("detect.py + test setup", "Yes"). The base is main as merged with PR #70.
+T28: Final = Tranche(
+    name="T28",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/cli_sync.py": (
+                "OD25: owner-approved 29 December 2026, tranche T28, a background sync "
+                "refuses a state folder that is not safe before it creates anything"
+            ),
+        }
+    ),
+    tests=MappingProxyType(
+        {
+            "tests/install/skillstore/test_detect.py": (
+                "OD25: owner-approved 29 December 2026, tranche T28, the agent of two "
+                "detection tests is a link to cursor-agent"
+            ),
+            "tests/install/sync/test_acceptance_sync_a.py": (
+                "OD25: owner-approved 29 December 2026, tranche T28, two temporary state "
+                "folders are created private"
+            ),
+        }
+    ),
+)
+
+# Tranche T29 (29 December 2026): comments that said a command was not yet mounted or connected.
+# The owner's answer of 29 December 2026 ("Yes, all six"); a package init can hold no row, so
+# five files are listed. Comments only. The base is main as merged with PR #70.
+T29: Final = Tranche(
+    name="T29",
+    base="5daebac2a5c5fe284400805b07091dbbdf5e138a",
+    src=MappingProxyType(
+        {
+            "src/yakiire/install/cli_install.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says how "
+                "the command is reached"
+            ),
+            "src/yakiire/install/native_apply.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says who "
+                "passes the native policy"
+            ),
+            "src/yakiire/install/cli_ask.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says what "
+                "--no-scan does with the gate"
+            ),
+            "src/yakiire/supplychain/cli_lock.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says how "
+                "the command is reached"
+            ),
+            "src/yakiire/dash/cli.py": (
+                "OD25: owner-approved 29 December 2026, tranche T29, the docstring says how "
+                "the command is reached"
+            ),
+        }
+    ),
+    tests=MappingProxyType({}),
+)
+
 TRANCHES: Final[tuple[Tranche, ...]] = (
     T1,
     T2,
@@ -1172,6 +1347,11 @@ TRANCHES: Final[tuple[Tranche, ...]] = (
     T22,
     T23,
     T24,
+    T25,
+    T26,
+    T27,
+    T28,
+    T29,
 )
 
 SEGMENT2_SRC_EDITS: Final[Mapping[str, str]] = union(tuple(t.src for t in TRANCHES))

@@ -267,6 +267,41 @@ PINS: Final = {
         "test_rows": 1,
         "test_digest": "cf6495553bb8cb4894ae4209dd4df761323d8e7058650feae52debc8bc44ac7d",
     },
+    "T25": {
+        "base": "5daebac2a5c5fe284400805b07091dbbdf5e138a",
+        "src_rows": 9,
+        "src_digest": "26cc3d5e6e94e4206191f68fcc3cf492f219b2893662b37666924b73ca21f9c4",
+        "test_rows": 6,
+        "test_digest": "59c5c108f76973391dec237d13bc24136d434828ef9403be9b26c2edea8c884d",
+    },
+    "T26": {
+        "base": "5daebac2a5c5fe284400805b07091dbbdf5e138a",
+        "src_rows": 2,
+        "src_digest": "aa038596e3458387f225fb729cf2f2def8064c9e838b164913b75368064e36d9",
+        "test_rows": 0,
+        "test_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    },
+    "T27": {
+        "base": "5daebac2a5c5fe284400805b07091dbbdf5e138a",
+        "src_rows": 0,
+        "src_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "test_rows": 1,
+        "test_digest": "9f417cb397f2f40a3bb28ade370ae21d82c19fcfaa59fedfc244cc4fdcd9412e",
+    },
+    "T28": {
+        "base": "5daebac2a5c5fe284400805b07091dbbdf5e138a",
+        "src_rows": 1,
+        "src_digest": "e96e1660084664b828e3de2577f441ed62b8db02a82b1c440a019d5b1d8813f4",
+        "test_rows": 2,
+        "test_digest": "f9db4fe0d03dca5241fd7015fd981688ff8b8940c0503c8bf852d84b810954b1",
+    },
+    "T29": {
+        "base": "5daebac2a5c5fe284400805b07091dbbdf5e138a",
+        "src_rows": 5,
+        "src_digest": "f12efc53d3724ebaf12d9c981c14448d7db67a7ba0d83ef2e4dc1c63cd8ea3fe",
+        "test_rows": 0,
+        "test_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    },
 }
 
 # The JSON files a tranche may name, each written out: never a suffix, never a folder.

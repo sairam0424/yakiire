@@ -28,7 +28,7 @@ from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
-from yakiire.install.exitmap import EXIT_FAILURE
+from yakiire.install.exitmap import exit_status
 
 README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 5
@@ -44,7 +44,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     # line 19
     tie("gives you [three] commands: `yakiire`,", t.N_SCRIPTS),
     prose("or bring [one] up to", "a pronoun in the help of `agent`, not a count"),
-    tie("exit status [1], and changes", EXIT_FAILURE),
+    tie("exit status [2] and changes", exit_status("E_MARKETPLACE_INVALID")),
     # line 35
     prose("looks in [three] places: your", R_COUNT),
     # line 52

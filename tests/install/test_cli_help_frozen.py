@@ -50,12 +50,9 @@ GATE_COMMANDS: Final = frozenset({"install", "plugin add", "skill add"})
 # app itself is on no page. The test below pins that, so a later change shows up as a red test.
 NOT_SHOWN: Final = frozenset({"app:install"})
 BOX: Final = str.maketrans(dict.fromkeys("\u2502\u256d\u2570\u2500\u256e\u256f", " "))
-NO_SCAN_SENTENCE: Final = (
-    "This asks for an extra override approval from a prompt, and the security gate still runs."
-)
+NO_SCAN_SENTENCE: Final = "The security gate still runs and refuses an item that was not scanned."
 YES_SENTENCE: Final = (
-    "Answer yes to an ordinary question. "
-    "It never gives the extra override approval that --no-scan asks for."
+    "Answer yes to an ordinary question. With --no-scan the item is still refused."
 )
 
 HELP_FROZEN_SECTION_PATTERN: Final = re.compile(

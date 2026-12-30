@@ -44,7 +44,6 @@ EIGHT_FORMS: Final = (
     "a double-quoted value of `allowed-tools`",
 )
 DEFERRED: Final = (
-    "install gate",
     "records or withdraws the approval of a baseline",
     "is the default folder",
     "confidence interval",
@@ -152,6 +151,15 @@ def test_security_names_each_of_the_eight_forms_the_scan_reader_misses(form: str
 @pytest.mark.parametrize("item", DEFERRED)
 def test_the_readme_says_what_is_not_built_yet(item: str) -> None:
     assert item in squash(section(read_doc(README), "Limits you should know"))
+
+
+def test_the_readme_says_what_the_install_gate_does() -> None:
+    readme = read_doc(README)
+    assert "install gate" not in squash(section(readme, "Limits you should know"))
+    assert (
+        "Everything that is installed passes the install gate, and an item that was not scanned "
+        "is refused."
+    ) in squash(readme)
 
 
 @pytest.mark.parametrize("words", [("scan", "doctor")])

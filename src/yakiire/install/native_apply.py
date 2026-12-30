@@ -42,7 +42,7 @@ from yakiire.install.registry_guard import DISTRUSTED_STATUSES
 from yakiire.install.seam import InstalledRow, PlannedOp
 
 SHIPPED_NATIVE_POLICY: Final[NativePolicy] = "refuse"
-"""What the composition root (not yet written) must pass as `ApplyOptions.native_policy`.
+"""What the composition root passes as `ApplyOptions.native_policy`.
 
 Direct Claude plugin install stays refused until the owner has run the probe with the real
 `claude` program (owner decision of 26 December 2026, lead-1). The tests of this package use a

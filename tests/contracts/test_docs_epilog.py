@@ -14,13 +14,15 @@ import pytest
 
 from tests.contracts.test_docs_support import help_text, option_names, run_in_repo, squash
 from yakiire.cli import app
+from yakiire.install.auto_sync import SYNC_CALLERS
 
 PROPOSED: Final = (
     "top, unused and scan only read, and lint also only reads, unless you pass --output or "
     "--record to lint check, scan skill or scan plugin. "
-    "The experimental hook collector (yakiire telemetry init, enable, disable, hooks, status) is "
-    "the only part that writes without being asked, and only to its own state folder "
-    "(~/.yakiire by default)."
+    "Apart from the background sync that install and agent run may start where the company "
+    "settings of a marketplace turn sync.auto_update on, the experimental hook collector "
+    "(yakiire telemetry init, enable, disable, hooks, status) is the only part that writes "
+    "without being asked, and only to its own state folder (~/.yakiire by default)."
 )
 WRITING_COMMANDS: Final = (("lint", "check"), ("scan", "skill"), ("scan", "plugin"))
 WRITING_OPTIONS: Final = ("--output", "--record", "--baseline", "--tier", "--skillspector")
@@ -43,6 +45,11 @@ def test_the_epilog_names_the_commands_that_write_and_they_have_the_options(
 ) -> None:
     assert " ".join(words) in PROPOSED
     assert {"--output", "--record"} <= option_names(*words)
+
+
+def test_the_epilog_names_every_command_that_may_start_the_background_sync() -> None:
+    assert SYNC_CALLERS - {"sync"} == {"install", "agent run"}
+    assert "the background sync that install and agent run may start" in PROPOSED
 
 
 @pytest.mark.parametrize("command", SCAN_COMMANDS)

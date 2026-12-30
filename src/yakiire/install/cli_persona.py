@@ -1,9 +1,9 @@
 """The persona app: `list`, `show`, `set` and `unset` (W9-U7).
 
-NOT REGISTERED: `src/yakiire/cli.py` is not edited. `build_persona_app(deps)` returns a Typer app
-of four commands over the injected dependencies (`deps` None is the inert `default_deps()`, so
-every command ends in the refusal "not wired in this build" until a later wave writes the
-composition root). Every command takes its own `--home`, `--cwd`, `--json` or `--format` and `-q`.
+`build_persona_app(deps)` returns a Typer app of four commands over the injected dependencies. The
+root command passes those of `yakiire.wiring.apps`; `deps` None is the inert `default_deps()`, so
+every command ends in the refusal "not wired in this build". Every command takes its own `--home`,
+`--cwd`, `--json` or `--format` and `-q`.
 
 WHERE: the user layer file is `<roots.state_home>/user.yaml` (the folder `auto_sync` and the state
 files use too) and the marketplace copy comes from `deps.marketplace_dir_for(roots)`. Neither
