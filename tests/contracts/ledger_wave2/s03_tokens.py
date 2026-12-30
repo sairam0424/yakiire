@@ -8,7 +8,16 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from tests.contracts.test_docs_ledger_checks import cmd, code, external, of, opt, val
+from tests.contracts.test_docs_ledger_checks import (
+    cmd,
+    code,
+    external,
+    literal,
+    of,
+    opt,
+    path,
+    val,
+)
 from tests.contracts.test_docs_ledger_support import Entry
 from yakiire.core.doctor import REGISTRY, UNBUILT_MODULES
 
@@ -24,6 +33,8 @@ _READERS: Final = (
     "persona list",
 )
 _CODEX_PRINTED: Final = "the command of Codex that mcp register --dry-run prints"
+_GIT_STARTED: Final = "the command of git that a change in project scope starts"
+_MARKERS: Final = ("# BEGIN yakiire managed entries", "# END yakiire managed entries")
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
@@ -50,6 +61,23 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
                 allowed=("auto", "native", "skills-dir"),
             ),
             code("local.yaml", "user.yaml", ".claude/skills"),
+        ),
+    ),
+    Entry(
+        "In project scope (`--scope p",
+        (
+            val("install", "--scope project", allowed=("user", "project")),
+            opt("install", "--dry-run"),
+            cmd("", "install", "plugin", "skill", "agent run", "sync"),
+            external(_GIT_STARTED, "git rev-parse"),
+            code(*_MARKERS, ".yakiire/apply.lock", ".yakiire/install.lock"),
+            path(
+                ".git/info/exclude",
+                ".agents/skills/<name>/",
+                ".claude/skills/<name>",
+                ".yakiire/tmp/",
+            ),
+            literal("a file that the sentence says is not touched", ".gitignore"),
         ),
     ),
     Entry(
@@ -83,6 +111,17 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             code("local.yaml", "user.yaml", "config.yaml", ".cursor/mcp.json", "claude plugin"),
             opt("mcp register", "--dry-run"),
             external(_CODEX_PRINTED, "codex mcp add"),
+            code(*_MARKERS),
+            path(
+                "apply.lock",
+                "install.lock",
+                ".yakiire",
+                "~/.yakiire",
+                "<project>/.yakiire",
+                ".yakiire/tmp/",
+                ".git/info/exclude",
+                "info",
+            ),
         ),
     ),
 )

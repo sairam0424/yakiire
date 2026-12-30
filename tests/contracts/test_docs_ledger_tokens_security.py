@@ -130,6 +130,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "install", "agent run", "agent detect", "plugin", "skill"),
             code("local.yaml", "sync.auto_update", "codex", "opencode", "gemini"),
             code("cursor-agent", "agent"),
+            external("the command of git that a change in project scope starts", "git rev-parse"),
         ),
     ),
     Entry(

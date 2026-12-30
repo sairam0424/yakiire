@@ -460,6 +460,7 @@ CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
         "- `yakiire.core.stats`: stat",
         (
             module("yakiire.core.stats"),
+            cmd("", "market gates"),
             of(
                 STATS_HELPERS,
                 "wilson_interval",
