@@ -321,8 +321,9 @@ def test_the_documents_say_what_frozen_compares() -> None:
     readme = _said("README.md")
     for sentence in (
         "A file is rebuilt from what is installed on this machine, after a run in which no item "
-        "failed; a run that changes nothing leaves it as it is while it agrees in what `--frozen` "
-        "compares, and `--dry-run` and the background update do not rewrite it.",
+        "failed; a run that changes nothing writes no lock file while the lock files agree with it "
+        "in what `--frozen` compares, and `--dry-run` and the background update do not rewrite "
+        "them.",
         "`install --frozen` ends with `E_FROZEN_MISMATCH` (exit status 5) when the run would "
         "change something or an installed copy has drifted, or when `lock.json` does not list a "
         "planned item that the run does not skip, or records another source or installed hash "
@@ -344,9 +345,10 @@ def test_the_documents_say_what_frozen_compares() -> None:
     for sentence in (
         "and a user item against the state folder's, or against the repository's when the state "
         "folder's file does not list it.",
-        "the background updater (`require_live_row`) does not rewrite them. `--frozen` reports "
-        "what it updated for a skill; a plugin installed as skill links is checked for presence "
-        "only, so a run of noops that the files confirm leaves its entry as it was.",
+        "the background updater (`require_live_row`) does not rewrite them. `--frozen` compares "
+        "a skill by its hashes and not by its version, so it reports an update that changed the "
+        "content of a skill; a plugin installed as skill links is checked for presence only, so "
+        "a run of noops that the files confirm leaves its entry as it was.",
     ):
         assert sentence in module
 
