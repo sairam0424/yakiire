@@ -1,13 +1,13 @@
 """The writer side of D-7a: a removal withdraws the approval that let the item in.
 
 An approval is the ledger event `approve` of a subject (`<kind>:<name>@<origin>`) at a folder hash.
-`lock add` files one under the origin `local`, while removing an installed item writes the
-marketplace name as the origin. A `remove` event says that the approvals of that kind and name at
-that hash no longer stand, so the next install of the item must ask again instead of riding on an
-old answer.
+`lock add` files one under the origin it is given (`local` when it is given none), while removing an
+installed item writes the marketplace name as the origin. A `remove` event says that the approvals
+of that name at that hash no longer stand, so the next install of the item must ask again instead
+of riding on an old answer.
 
 THE READER is `supplychain.ledger.Ledger.approvals_for`: it leaves out an approval that a later
-`remove` event of the same kind, name and folder hash follows, whatever origin or tier the removal
+`remove` event of the same name and folder hash follows, whatever kind, origin or tier the removal
 names, so an install or a `lock check` that needs an approval asks for it again. `lock remove`
 writes the same event. The reader does not compare agents: removing an item from one agent
 withdraws its approvals for all of them. Approvals are keyed by hash and tier, so another name

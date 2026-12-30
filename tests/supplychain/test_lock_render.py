@@ -435,7 +435,7 @@ def test_the_other_shared_paragraphs_say_what_they_are_pinned_to_say() -> None:
     for caller in ("scan --record", "installer", "doctor"):
         assert caller in lock_help.HOME_NOTE
     for text in (
-        "withdraw the approvals of the same kind and name at the same folder hash",
+        "withdraw the approvals of the same name at the same folder hash, of either kind",
         "removing an installed item",
         "an approval under another name still counts",
         "lock revoke withdraws no approval",

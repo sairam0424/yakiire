@@ -1,7 +1,7 @@
-"""A `remove` row withdraws the approvals of the same kind and name at the same folder hash.
+"""A `remove` row withdraws the approvals of that name at the same folder hash.
 
-`Ledger.approvals_for` leaves out an approval that a later removal of its kind, name and hash
-follows, whatever origin or tier the removal names, and it verifies a removal row as it verifies an
+`Ledger.approvals_for` leaves out an approval that a later removal of its name and hash follows,
+whatever kind, origin or tier the removal names, and it verifies a removal row as it verifies an
 approving row. An approval is keyed by hash and tier, so another name approved with the same hash
 keeps its own.
 """
@@ -30,6 +30,7 @@ SUBJECT: Final = "skill:basic@local"
 OTHER: Final = "skill:other@local"
 OTHER_HASH: Final = "c" * 64
 MARKET: Final = "skill:basic@yakiire-marketplace"
+PLUGIN_MARKET: Final = "plugin:basic@yakiire-marketplace"
 GIT_PORT: Final = "skill:basic@git:github.com:443/acme/skills"
 
 
@@ -91,9 +92,12 @@ def test_another_subject_with_the_same_hash_keeps_its_approval(tmp_path: Path) -
         (MARKET, SUBJECT),
         (GIT_PORT, SUBJECT),
         (SUBJECT, GIT_PORT),
+        (SUBJECT, "plugin:basic@local"),
+        (SUBJECT, PLUGIN_MARKET),
+        (PLUGIN_MARKET, SUBJECT),
     ],
 )
-def test_a_removal_withdraws_the_approval_of_that_kind_and_name_from_any_origin(
+def test_a_removal_withdraws_the_approval_of_that_name_from_any_kind_and_origin(
     tmp_path: Path, approval: str, removal: str
 ) -> None:
     ledger = open_ledger(make_store(tmp_path))
@@ -114,12 +118,13 @@ def test_one_removal_withdraws_the_approvals_of_every_origin_of_the_name(tmp_pat
 @pytest.mark.parametrize(
     "removal",
     [
-        "plugin:basic@local",
+        "plugin:basicx@local",
         "skill:basicx@local",
         "skill:basic:x@local",
         "skill:basic@x@local",
         "skill:basic",
         "basic@local",
+        "basic",
         "skill:other@git:github.com/basic/basic",
     ],
 )
@@ -130,7 +135,9 @@ def test_a_removal_of_another_subject_leaves_the_approval(tmp_path: Path, remova
     assert approved(ledger) == (first,)
 
 
-@pytest.mark.parametrize("key", ["skill:basic@x@local", "skill:basic:x@local", "skill:basic"])
+@pytest.mark.parametrize(
+    "key", ["skill:basic@x@local", "skill:basic:x@local", "skill:basic", "basic"]
+)
 def test_a_key_outside_the_lock_grammar_is_withdrawn_by_that_exact_key_only(
     tmp_path: Path, key: str
 ) -> None:

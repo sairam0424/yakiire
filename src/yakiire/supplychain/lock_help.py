@@ -11,7 +11,7 @@ frozen byte for byte, so a word changed here is a decision, not an accident.
 The shared paragraphs state the limits plainly: the terminal rule prevents accidents and is not a
 defense against a program that drives a pseudo-terminal (S12G-1); the new commands refuse an unsafe
 home and the other callers of the home are a known limit (S12G-2); a later remove withdraws the
-approvals of the same kind and name at the same hash, a revoke withdraws none, and the gate reads
+approvals of the same name at the same hash, a revoke withdraws none, and the gate reads
 an approval by hash and tier only (S12G-10).
 """
 
@@ -64,14 +64,14 @@ HOME_NOTE: Final = (
 )
 
 REVOKE_REMOVE_NOTE: Final = (
-    "lock remove, and removing an installed item, withdraw the approvals of the same kind and "
-    "name at the same folder hash, from any origin and at any tier: their rows stay in the ledger "
-    "and are no longer honoured, so the next time that folder needs an approval it is asked for "
-    "again. The gate reads an approval by folder hash and tier only, so an approval under another "
-    "name still counts for the same folder. lock revoke withdraws no approval: a revoked hash, "
-    "name, publisher or signer is denied before any approval is read. The ruleset version and the "
-    "report hash that an approval also stores are kept for a later gate and are not read today (a "
-    "known limit)."
+    "lock remove, and removing an installed item, withdraw the approvals of the same name at the "
+    "same folder hash, of either kind, from any origin and at any tier: their rows stay in the "
+    "ledger and are no longer honoured, so the next time that folder needs an approval it is asked "
+    "for again. The gate reads an approval by folder hash and tier only, so an approval under "
+    "another name still counts for the same folder. lock revoke withdraws no approval: a revoked "
+    "hash, name, publisher or signer is denied before any approval is read. The ruleset version "
+    "and the report hash that an approval also stores are kept for a later gate and are not read "
+    "today (a known limit)."
 )
 
 WRITE_ORDER_NOTE: Final = (
@@ -206,7 +206,7 @@ REMOVE_SUMMARY: Final = "Remove one entry from skills.lock."
 REMOVE_HELP: Final = (
     "Remove the entry KEY from skills.lock and write a remove row to the ledger, under one lock. "
     "It needs no terminal, because it only tightens. The remove row withdraws the approvals of the "
-    "same kind and name at the hash of the entry: see the notes in lock --help. Exit status: 0 "
+    "same name at the hash of the entry: see the notes in lock --help. Exit status: 0 "
     "removed; 2 for a bad option, an unknown key, an "
     "unsafe home, or a lock or ledger that cannot be written."
 )

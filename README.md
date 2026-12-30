@@ -267,7 +267,7 @@ The settings file is `config.yaml` directly inside the state folder, and nowhere
 
 ### Lock the skills you reviewed
 
-`yakiire lock` keeps `skills.lock`, the record of the skills you reviewed and approved, and checks what is installed against it. Every approval and change is also written to an append-only ledger in the state folder. A lock entry records a review; it does not show that a skill is harmless, because the scan behind it is static. An approval needs your own terminal and a challenge typed back: that prevents accidents and is not a security boundary ([SECURITY.md](SECURITY.md) says what it does not stop). Removing a lock entry, or an installed item, withdraws the approvals of the same kind and name at the same folder hash; an approval under another name for the same folder still counts. The help of `yakiire lock` lists the rules in full.
+`yakiire lock` keeps `skills.lock`, the record of the skills you reviewed and approved, and checks what is installed against it. Every approval and change is also written to an append-only ledger in the state folder. A lock entry records a review; it does not show that a skill is harmless, because the scan behind it is static. An approval needs your own terminal and a challenge typed back: that prevents accidents and is not a security boundary ([SECURITY.md](SECURITY.md) says what it does not stop). Removing a lock entry, or an installed item, withdraws the approvals of the same name at the same folder hash, whether the name was approved as a skill or as a plugin; an approval under another name for the same folder still counts. The help of `yakiire lock` lists the rules in full.
 
 | command | what it does |
 |---|---|

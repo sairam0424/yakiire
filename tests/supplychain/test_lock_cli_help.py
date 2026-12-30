@@ -266,15 +266,15 @@ HOME_LIMIT: Final = (
     "which is a known limit."
 )
 EARLIER_APPROVAL: Final = (
-    "lock remove, and removing an installed item, withdraw the approvals of the same kind and "
-    "name at the same folder hash, from any origin and at any tier: their rows stay in the ledger "
-    "and are no longer honoured, so the next time that folder needs an approval it is asked for "
-    "again. The gate reads an approval by folder hash and tier only, so an approval under another "
-    "name still counts for the same folder. lock revoke withdraws no approval: a revoked hash, "
-    "name, publisher or signer is denied before any approval is read."
+    "lock remove, and removing an installed item, withdraw the approvals of the same name at the "
+    "same folder hash, of either kind, from any origin and at any tier: their rows stay in the "
+    "ledger and are no longer honoured, so the next time that folder needs an approval it is asked "
+    "for again. The gate reads an approval by folder hash and tier only, so an approval under "
+    "another name still counts for the same folder. lock revoke withdraws no approval: a revoked "
+    "hash, name, publisher or signer is denied before any approval is read."
 )
 REMOVE_WITHDRAWS: Final = (
-    "The remove row withdraws the approvals of the same kind and name at the hash of the entry: "
+    "The remove row withdraws the approvals of the same name at the hash of the entry: "
     "see the notes in lock --help."
 )
 KEPT_FOR_LATER: Final = (

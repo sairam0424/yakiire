@@ -14,7 +14,7 @@ is healed and nothing is repaired on request (defect S-15): a mirror two lines b
 line or an extra line is `LedgerTampered` for an append and a named reason for `verify_chain`.
 
 A `remove` row withdraws approvals: `approvals_for` leaves out an approval that a later removal of
-the same kind and name at the same folder hash follows, whatever origin or tier the removal names,
+the same name at the same folder hash follows, whatever kind, origin or tier the removal names,
 and an approval written after the removal stands. A subject key outside the key grammar of
 `skills.lock` is withdrawn only by a removal of exactly that key. An approval is keyed by hash and
 tier, so another name approved with the same hash (identical content) still passes it.
@@ -383,21 +383,21 @@ def _approves(event: LedgerEvent, folder_hash: str, tier_class: str) -> bool:
     return (event.event, event.folder_hash, event.tier) == ("approve", folder_hash, tier_class)
 
 
-def _named_by(subject_key: str) -> tuple[str, ...]:
-    """What a subject key names for a withdrawal: the kind and the name of a `skills.lock` key
-    (`<kind>:<name>@<origin>`), whatever its origin; any other key names only itself. In that
-    grammar a name holds no `@` or `:`, so where it ends is never in doubt."""
+def _named_by(subject_key: str) -> tuple[str, str]:
+    """What a subject key names for a withdrawal: the name of a `skills.lock` key
+    (`<kind>:<name>@<origin>`), whatever its kind and origin; any other key names only itself. In
+    that grammar a name holds no `@` or `:`, so where it ends is never in doubt."""
     from yakiire.supplychain.lockfile import _KEY
 
     matched = _KEY.fullmatch(subject_key)
-    return (subject_key,) if matched is None else (matched[1], matched[2])
+    return ("key", subject_key) if matched is None else ("name", matched[2])
 
 
 def _standing(
     events: tuple[LedgerEvent, ...], folder_hash: str, tier_class: str
 ) -> tuple[LedgerEvent, ...]:
-    """The approvals of this hash and tier that no later removal of the same kind and name at this
-    hash follows. `events` are in id order; neither the origin nor the tier of a removal is
+    """The approvals of this hash and tier that no later removal of the same name at this hash
+    follows. `events` are in id order; the kind, the origin and the tier of a removal are not
     compared."""
     standing: tuple[LedgerEvent, ...] = ()
     for event in events:
@@ -574,7 +574,7 @@ class Ledger:
 
     def approvals_for(self, folder_hash: str, tier_class: str) -> tuple[LedgerEvent, ...]:
         """The `approve` events for exactly this tree hash and tier that stand, oldest first (a
-        later `remove` of the same kind, name and hash withdraws one), if the chain verifies up
+        later `remove` of the same name and hash withdraws one), if the chain verifies up
         to and including the last approving row or removal; `LedgerTampered` otherwise (S12G-4).
 
         The mirror line of the last row verified is always required, the head included (S12G-4,

@@ -14,8 +14,13 @@ closed: a removal must be able to say so in the ledger or it does not happen). T
 happen and is accepted: a withdraw followed by a delete that then fails leaves the item installed
 with its approvals withdrawn, so the next install that needs an approval asks again, unless an
 approval of the same hash and tier stands under another name.
+The withdrawal is made at the hash the row records and at the hash of every other row of the same
+item (the same marketplace, and the same skill, or the same plugin for a native item) that is not
+removed, of any agent and scope, read from the database, not from the state the caller passed:
+when an update for one agent rewrites a shared folder, the row of the other agent keeps the hash
+of the earlier content.
 `Ledger.approvals_for` reads the withdrawal (see `withdraw`): removing an item from one agent
-withdraws its approvals, from every origin, for all agents.
+withdraws the approvals of its name at those hashes, from every origin, for all agents.
 
 - `remove_items` removes what the caller named (`plan_remove`: `E_REQUIRED_BY_LAYER` for an item a
   layer asks for, `E_UNKNOWN_*` for an item that is not installed, both before any write).
@@ -31,7 +36,7 @@ withdraws its approvals, from every origin, for all agents.
 
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
@@ -40,6 +45,7 @@ from yakiire.install.apply_report import ApplyReport
 from yakiire.install.catalog_model import Catalog
 from yakiire.install.errors import InstallError
 from yakiire.install.events import Actor
+from yakiire.install.gate_plan import NATIVE_MODE
 from yakiire.install.layers import EffectiveConfig
 from yakiire.install.plan_model import InstallPlan
 from yakiire.install.reconcile import _remove_op, plan_reconcile, plan_remove
@@ -47,12 +53,14 @@ from yakiire.install.roots import Scope
 from yakiire.install.seam import (
     AgentDetection,
     AgentId,
+    InstalledRow,
     InstalledState,
     ItemRequest,
     PlannedOp,
     PlanOptions,
 )
 from yakiire.install.skillstore.swap import sweep_leftovers
+from yakiire.install.store import read_install_rows
 from yakiire.install.withdraw import WithdrawSink, subject_key_of
 
 type AdaptersFor = Callable[[DirectoryApplier], Mapping[AgentId, AgentAdapter]]
@@ -138,19 +146,38 @@ def _apply_removals(
         raise ValueError("the removal verbs own ctx.before_remove: pass a context without one")
     hooked = replace(
         ctx,
-        before_remove=_withdraw_hook(withdraw, options.actor),
+        before_remove=_withdraw_hook(withdraw, options.actor, db),
         options=replace(ctx.options, actor=options.actor, dry_run=options.dry_run),
     )
     return apply_plan(plan, adapters_for, db, ctx=hooked)
 
 
-def _withdraw_hook(withdraw: WithdrawSink, actor: Actor) -> Callable[[PlannedOp], None]:
+def _withdraw_hook(
+    withdraw: WithdrawSink, actor: Actor, db: sqlite3.Connection
+) -> Callable[[PlannedOp], None]:
     def hook(op: PlannedOp) -> None:
         if op.source_sha256 is None:
             raise ValueError("a remove op has no source hash, so its approval cannot be named")
-        withdraw.withdraw(subject_key_of(op), op.source_sha256, None, actor, agent=op.agent)
+        subject = subject_key_of(op)
+        for source in _recorded_hashes(op, op.source_sha256, read_install_rows(db)):
+            withdraw.withdraw(subject, source, None, actor, agent=op.agent)
 
     return hook
+
+
+def _recorded_hashes(op: PlannedOp, own: str, rows: Iterable[InstalledRow]) -> tuple[str, ...]:
+    """`own`, then the hash of every row of the op's item that is not removed, each hash once."""
+    others = (row.source_sha256 for row in rows if row.status != "removed" and _same_item(op, row))
+    return tuple(dict.fromkeys((own, *others)))
+
+
+def _same_item(op: PlannedOp, row: InstalledRow) -> bool:
+    """Whether `row` records the item of `op`, whatever its agent and scope: the marketplace, and
+    the plugin of a native item or the skill of a directory one."""
+    native = op.mode == NATIVE_MODE
+    if row.marketplace != op.marketplace or (row.mode == NATIVE_MODE) != native:
+        return False
+    return row.plugin == (op.plugin or op.name) if native else row.skill == op.skill
 
 
 def _swept(
