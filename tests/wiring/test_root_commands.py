@@ -30,6 +30,7 @@ NOT_WIRED: Final = "not wired in this build"
 STATE_FILES: Final = (
     f"{STATE}/apply.lock",
     f"{STATE}/install.lock",
+    f"{STATE}/lock.json",
     f"{STATE}/state/install-state.json",
     f"{STATE}/state/installed-skills.json",
     f"{STATE}/state/sync-status.json",

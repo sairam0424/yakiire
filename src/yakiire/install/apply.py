@@ -102,7 +102,7 @@ from pathlib import Path
 from typing import Final, Literal, Protocol
 
 from yakiire.core.ids import UlidGenerator
-from yakiire.install import native_apply, native_policy
+from yakiire.install import lock_record, native_apply, native_policy
 from yakiire.install.adapters.base import AgentAdapter, DirectoryApplier
 from yakiire.install.adapters.claude import RegisteredPlugin, RegistryRead
 from yakiire.install.apply_locks import APPLY_LOCK_TIMEOUT_S, removed_meanwhile, take_apply_lock
@@ -258,7 +258,9 @@ def apply_plan(
     )
     adapters = adapters_for(applier)
     _require_adapters(tuple(op for op in checked.ops if op not in checked.held), adapters)
-    return _execute(checked, adapters, ctx)
+    report = _execute(checked, adapters, ctx)
+    lock_record.record_lock(checked.ops, report, ctx)  # only when no op failed
+    return report
 
 
 # --- preflight --------------------------------------------------------------------------------

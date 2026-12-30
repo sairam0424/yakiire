@@ -6,16 +6,19 @@ inputs are values: the parsed `lock.json` (`lock_from_document`) and a `LockVeri
 `skills.lock` (None when the file does not exist, which skips that check). A skipped item is not a
 change and is not compared. `lock.json` carries one source hash per plugin entry, so the members
 of a flattened plugin are checked for presence only; their per-skill hash is bound by `skills.lock`.
+In a run inside a project a user-scope item is looked up in the state folder's `lock.json` first
+(`LockSnapshot.user_lock`) and then in the project's.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final
 
 from yakiire.install.errors import InstallError, install_error
 from yakiire.install.plan_model import CHANGE_OPS, DRIFTED_NOTE, InstallPlan
+from yakiire.install.roots import Scope
 from yakiire.install.seam import LockVerifier, PlannedOp
 
 LOCK_JSON: Final = "lock.json"
@@ -51,8 +54,17 @@ class LockEntry:
 @dataclass(frozen=True, slots=True)
 class LockSnapshot:
     entries: tuple[LockEntry, ...] = ()
+    # read when a user-scope item is looked up; only a run inside a project has one
+    user_lock: Callable[[], "LockSnapshot | None"] | None = field(default=None, compare=False)
 
-    def find(self, kind: str, name: str, marketplace: str) -> LockEntry | None:
+    def find(
+        self, kind: str, name: str, marketplace: str, scope: Scope | None = None
+    ) -> LockEntry | None:
+        if scope == "user" and self.user_lock is not None:
+            state = self.user_lock()
+            found = None if state is None else state.find(kind, name, marketplace)
+            if found is not None:
+                return found
         return next(
             (
                 entry
@@ -153,7 +165,7 @@ def _check_lock_json(ops: tuple[PlannedOp, ...], lock: LockSnapshot | None) -> N
     if lock is None:
         raise _mismatch(LOCK_JSON, "absent")
     for op in ops:
-        _check_entry(op, lock.find(op.kind, op.name, op.marketplace))
+        _check_entry(op, lock.find(op.kind, op.name, op.marketplace, op.scope))
 
 
 def _check_skills_lock(ops: tuple[PlannedOp, ...], verifier: LockVerifier) -> None:

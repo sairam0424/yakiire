@@ -37,6 +37,15 @@ _CODEX_COMMAND: Final = "the command of Codex that mcp register starts, or print
 _CODEX_NAMES: Final = ("yakiire",)
 _GIT_STARTED: Final = "the command of git that a change in project scope starts"
 _MARKERS: Final = ("# BEGIN yakiire managed entries", "# END yakiire managed entries")
+# the commands that write lock.json
+_WRITERS: Final = (
+    "install",
+    "plugin add",
+    "plugin remove",
+    "skill add",
+    "skill remove",
+    "agent run",
+)
 # the program names the adapters ask for a version
 _PROGRAMS: Final = ("claude", "codex", "opencode", "gemini", "cursor-agent", "agent")
 
@@ -83,6 +92,14 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "skill remove", "plugin remove", "install --prune"),
             literal("the ignore file: yours is not changed, the kept copies get one", ".gitignore"),
             literal("the only line of the ignore file of the kept copies", "*"),
+        ),
+    ),
+    Entry(
+        "`install`, `plugin add`, `pl",
+        (
+            cmd("", *_WRITERS, "install --frozen"),
+            opt("install", "--frozen", "--dry-run"),
+            code("lock.json", ".yakiire/lock.json", "E_FROZEN_MISMATCH"),
         ),
     ),
     Entry(
@@ -133,9 +150,24 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
             ),
         ),
     ),
+    Entry(
+        "- **`lock.json`.** `install`",
+        (
+            cmd("", *_WRITERS),
+            code("lock.json", ".yakiire/lock.json", ".yakiire"),
+            literal("the shape of an address that names its scheme", "scheme://"),
+        ),
+    ),
 )
 
 CHANGELOG_TOKENS: Final[tuple[Entry, ...]] = (
+    Entry(
+        "- `lock.json` is written by",
+        (
+            cmd("", *_WRITERS, "install --frozen"),
+            code("lock.json", ".yakiire/lock.json", "E_FROZEN_MISMATCH"),
+        ),
+    ),
     Entry(
         "- `yakiire install`, `plugin",
         (

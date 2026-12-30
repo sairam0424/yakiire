@@ -46,6 +46,7 @@ README_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("or bring [one] up to", "a pronoun in the help of `agent`, not a count"),
     tie("exit status [2] and changes", exit_status("E_MARKETPLACE_INVALID")),
     prose("also makes [two] lock files,", R_COUNT),
+    tie("(exit status [5]) when the", exit_status("E_FROZEN_MISMATCH")),
     # line 35
     prose("looks in [three] places: your", R_COUNT),
     # line 52

@@ -29,6 +29,7 @@ from tests.contracts.test_docs_ledger_support import NumberEntry, prose, tie
 from tests.contracts.test_docs_support import KIB
 from yakiire.core.doctor_core import SQLITE_HEADER
 from yakiire.core.settings_file import MAX_CONFIG_BYTES
+from yakiire.install.lock_record import PROJECT_LOCK_MODE
 from yakiire.security.rules.logical import JOIN_CAP
 
 R_SLOW_TEST: Final = (
@@ -64,6 +65,8 @@ SECURITY_NUMBERS: Final[tuple[NumberEntry, ...]] = (
     prose("256 KiB, UTF-[8] without a", R_NAME),
     prose("also make [two] lock files,", R_COUNT),
     # line 29
+    tie("installs (mode [0600]), and in", t.MODE_FILE),
+    tie("repository (mode [0644], written inside", f"{PROJECT_LOCK_MODE:04o}"),
     prose("except the [one] you ask", R_DET),
     tie("it gets [30] seconds (10", t.CLAUDE_SECONDS),
     tie("30 seconds ([10] for `--version`),", t.CLAUDE_VERSION_SECONDS),

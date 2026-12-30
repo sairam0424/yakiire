@@ -23,8 +23,9 @@ synced copy, the gate and the lock verifier are both given the capped catalog, t
 names it has for an item; the lock verifier also finds in it the trees that hold the planned
 content.
 
-LOCK FILES. A run inside a project reads the lock files of that project, any other run those of
-the state folder. A `lock.json` that cannot be read is reported and stands for an empty lock.
+LOCK FILES. A run inside a project reads the `skills.lock` of that project, any other run that of
+the state folder. `lock.json` is read by scope (`install.lock_record`): one that cannot be read is
+reported and stands for an empty lock.
 
 Every engine import stays inside a function, so importing this module loads no engine module.
 """
@@ -32,7 +33,6 @@ Every engine import stays inside a function, so importing this module loads no e
 from __future__ import annotations
 
 import functools
-import json
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from functools import partial
@@ -272,18 +272,9 @@ def _lock_place(roots: Roots) -> tuple[Scope, Path]:
 
 
 def _lock_snapshot(roots: Roots, warn: Callable[[str], None]) -> LockSnapshot | None:
-    from yakiire.install.errors import InstallError
-    from yakiire.install.frozen import LockSnapshot, lock_from_document
-    from yakiire.install.lockfile import lock_path, lock_to_bytes, read_lock
+    from yakiire.install.lock_record import frozen_view
 
-    scope, scope_root = _lock_place(roots)
-    path = lock_path(scope, scope_root, state_folder(roots))
-    try:
-        lock = read_lock(path)
-    except InstallError as exc:
-        warn(f"lock.json was not read: {exc}")
-        return LockSnapshot(())
-    return None if lock is None else lock_from_document(json.loads(lock_to_bytes(lock)))
+    return frozen_view(roots, state_folder(roots), warn)
 
 
 def _skills_lock(
