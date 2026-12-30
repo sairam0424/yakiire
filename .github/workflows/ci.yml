@@ -17,8 +17,9 @@ jobs:
     name: checks (${{ matrix.os }}, python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     # The suite took 10 to 14 minutes on ubuntu at wave B1 and grows with every wave: about 17 minutes
-    # at wave 2, and one macOS run passed 30 minutes on a slow runner (19 December 2026).
-    timeout-minutes: 45
+    # at wave 2, and one macOS run passed 30 minutes on a slow runner (19 December 2026). At the end of
+    # wave 2 the macOS leg took 41.5 minutes (30 December 2026).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
