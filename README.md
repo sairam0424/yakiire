@@ -273,7 +273,7 @@ The settings file is `config.yaml` directly inside the state folder, and nowhere
 
 `yakiire lock` keeps `skills.lock`, the record of the skills you reviewed and approved, and checks what is installed against it. Every approval and change is also written to an append-only ledger in the state folder. A lock entry records a review; it does not show that a skill is harmless, because the scan behind it is static. An approval needs your own terminal and a challenge typed back: that prevents accidents and is not a security boundary ([SECURITY.md](SECURITY.md) says what it does not stop). Removing a lock entry, or an installed item, withdraws the approvals of the same name at the same folder hash, whether the name was approved as a skill or as a plugin; an approval under another name for the same folder still counts. The help of `yakiire lock` lists the rules in full.
 
-`skills.lock` is not `lock.json`. `skills.lock` records what you reviewed and approved with `yakiire lock`; `lock.json` records what the installer commands installed. `install --frozen` compares with `lock.json`. When there is also a `skills.lock` in the scope of the run, a planned item that it records has to match it by the hash of its source; an item that it does not record is not checked against it.
+`skills.lock` is not `lock.json`. `skills.lock` records what you reviewed and approved with `yakiire lock`; `lock.json` records what the installer commands installed. `install --frozen` compares with `lock.json`. When there is also a `skills.lock` in the scope of the run, every planned item that the run does not skip has to be recorded there too and match it by the hash of its source; an item that it does not record fails the run, as a mismatch does.
 
 | command | what it does |
 |---|---|
