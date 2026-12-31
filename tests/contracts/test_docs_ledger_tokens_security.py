@@ -186,7 +186,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Make them write anywhere",
         (
-            cmd("", "scan", "lint"),
+            cmd("", "scan", "lint", "scan baseline add"),
             opt("lint check", "--output", "--record"),
             opt("scan skill", "--output", "--record", "--skillspector"),
             opt("scan plugin", "--output", "--record", "--skillspector"),
