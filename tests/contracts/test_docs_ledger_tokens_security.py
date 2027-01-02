@@ -71,7 +71,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- `lint check` and the `scan",
         (
-            cmd("", "lint check", "scan", "lint"),
+            cmd("", "lint check", "scan", "lint", "scan baseline add"),
             code("yakiire-lint.toml", "claude", "settings.json", "yakiire.db"),
             opt("lint check", "--claude-validate", "--output", "--record", "--home"),
             opt("scan skill", "--output", "--record", "--skillspector"),
@@ -186,7 +186,7 @@ SECURITY_TOKENS: Final[tuple[Entry, ...]] = (
     Entry(
         "- **Make them write anywhere",
         (
-            cmd("", "scan", "lint"),
+            cmd("", "scan", "lint", "scan baseline add"),
             opt("lint check", "--output", "--record"),
             opt("scan skill", "--output", "--record", "--skillspector"),
             opt("scan plugin", "--output", "--record", "--skillspector"),

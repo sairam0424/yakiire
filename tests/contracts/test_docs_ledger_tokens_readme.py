@@ -53,6 +53,7 @@ README_TOKENS: Final[tuple[Entry, ...]] = (
             cmd("", "mcp register --agent codex", args=("codex",)),
             external("the command of Codex that mcp register starts", "codex mcp add"),
             code("local.yaml", "sync.auto_update"),
+            cmd("", "lock", "scan baseline add", "lock verify"),
         ),
     ),
     Entry(

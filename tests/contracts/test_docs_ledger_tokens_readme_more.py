@@ -622,7 +622,14 @@ README_TOKENS_MORE: Final[tuple[Entry, ...]] = (
     ),
     Entry(
         "The tests marked `slow` (red",
-        (of(t.PYTEST_MARKERS, "slow"),),
+        (
+            of(t.PYTEST_MARKERS, "slow"),
+            exists(
+                "tests/contracts/test_ratio_slow.py",
+                "tests/security/test_cost.py",
+                "tests/security/test_hook_commands_cost.py",
+            ),
+        ),
     ),
     Entry(
         "Apache-2.0, see `LICENSE`. T",
